@@ -28,12 +28,6 @@ def client(moto_server: str) -> S3Client:
     return S3Client(moto_server, "testing", "testing", verify=False)
 
 
-def test_s3_client_passes_a_ca_bundle_path_to_boto3() -> None:
-    with patch("txstore._s3_client.boto3.resource") as resource:
-        S3Client("https://s3.example.invalid", "ak", "sk", verify="/ca.pem")
-    assert resource.call_args.kwargs["verify"] == "/ca.pem"
-
-
 @pytest.fixture
 def bucket(client: S3Client) -> Iterator[str]:
     name = f"client-{uuid.uuid4().hex[:12]}"
@@ -153,6 +147,14 @@ _AUTH_READ = {"Grantee": {"Type": "Group", "URI": _AUTH_USERS}, "Permission": "R
 def test_grants_all_users_read(grants: list[dict[str, object]], expected: bool) -> None:
     """An AllUsers READ grant is found in any position and with extra grantee keys; not WRITE."""
     assert grants_all_users_read(grants) is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("verify", "passed"), [(True, None), (False, False)])
+def test_s3_client_passes_verify_to_boto3(verify: bool, passed: bool | None) -> None:
+    """True reaches boto3 as None, the only value for which botocore runs its CA lookup."""
+    with patch("txstore._s3_client.boto3.resource") as resource:
+        S3Client("https://s3.example.invalid", "ak", "sk", verify=verify)
+    assert resource.call_args.kwargs["verify"] is passed
 
 
 # Buckets

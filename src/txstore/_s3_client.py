@@ -144,7 +144,7 @@ class S3Client:
         endpoint: str,
         access_key: str,
         secret_key: str,
-        verify: bool | str = True,
+        verify: bool = True,
     ) -> None:
         """Connect to `endpoint` with static credentials.
 
@@ -153,8 +153,7 @@ class S3Client:
             access_key: Access key id.
             secret_key: Secret access key.
             verify: True verifies TLS against botocore's CA lookup →
-                [CONFIG.md](CONFIG.md#secrets); False disables verification; a string is the
-                path of a CA bundle.
+                [CONFIG.md](CONFIG.md#secrets); False disables verification.
         """
         config = Config(
             connect_timeout=_TIMEOUT_S,
@@ -168,7 +167,7 @@ class S3Client:
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
             # botocore resolves the CA bundle variables only for None; True means certifi alone.
-            verify=None if verify is True else verify,
+            verify=None if verify else False,
             config=config,
         )
 

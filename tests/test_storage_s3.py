@@ -116,19 +116,20 @@ def test_storage_s3_refuses_an_endpoint_with_a_query_or_fragment(endpoint: str) 
     assert "hunter2" not in str(raised.value)
 
 
-@pytest.mark.parametrize(("verify", "passed"), [(True, None), (False, False)])
-def test_storage_s3_passes_verify_to_boto3(verify: bool, passed: bool | None) -> None:
-    """The fixtures run with verification off, so only this pins both hops to boto3.
-
-    True reaches boto3 as None, the only value for which botocore reads the CA bundle variables.
-    """
-    with patch("txstore._s3_client.boto3.resource") as resource:
+@pytest.mark.parametrize("verify", [True, False])
+def test_storage_s3_passes_verify_to_its_client(verify: bool) -> None:
+    """The fixtures run with verification off, so only this pins the setting to `S3Client`."""
+    with patch("txstore.storage_s3.S3Client") as client:
         StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify=verify)
-    assert resource.call_args.kwargs["verify"] is passed
+    assert client.call_args.kwargs["verify"] is verify
 
 
 def _tls_verify(storage: StorageS3) -> bool | str:
-    """The verify value botocore's HTTP session will use for every request."""
+    """The verify value botocore's HTTP session sends every request with.
+
+    Reads botocore internals on purpose: no public attribute exposes the resolved CA store, and
+    this is what catches a botocore upgrade that changes the lookup → CONFIG.md#secrets.
+    """
     verify: bool | str = storage._s3_client._client._endpoint.http_session._verify  # type: ignore[attr-defined]
     return verify
 
@@ -145,9 +146,10 @@ def test_storage_s3_honours_ca_bundle_variables(
     assert _tls_verify(storage) == str(bundle)
 
 
-def test_storage_s3_ca_bundle_variable_never_enables_verification(
+def test_storage_s3_verify_false_outranks_a_ca_bundle_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """botocore reads the CA bundle variables only for None, so False stays off."""
     monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "ca.pem"))
     storage = StorageS3(
         "https://s3.example.invalid", "b", "ak", "sk", verify=False, verify_public_acl=False

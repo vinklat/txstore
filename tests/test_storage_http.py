@@ -104,6 +104,20 @@ def test_storage_http_follows_the_requests_ca_lookup(
 
 
 @pytest.mark.parametrize(
+    "bundle", ["/nonexistent/ca.pem", "  "], ids=["missing-path", "whitespace-only"]
+)
+def test_storage_http_wraps_an_unusable_ca_bundle(
+    bundle: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """requests raises a bare `OSError` for the path; it reaches the caller chained →
+    STORAGE.md#construction."""
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", bundle)
+    with pytest.raises(StorageException) as excinfo:
+        StorageHTTP("https://repo.example.com").get("Release")
+    assert type(excinfo.value.__cause__) is OSError
+
+
+@pytest.mark.parametrize(
     ("method", "verb"),
     [
         ("get", responses.GET),

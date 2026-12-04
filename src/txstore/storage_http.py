@@ -182,9 +182,11 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
             )
-        except requests.exceptions.RequestException as exc:
-            # The library's text may quote the URL; `url` holds no credentials, but its query or
-            # a malformed form still never reaches the message.
+        except OSError as exc:
+            # `RequestException` is an `OSError`; a CA bundle path that does not resolve raises a
+            # bare `OSError` → [STORAGE.md](STORAGE.md#construction). The library's text may quote
+            # the URL; `url` holds no credentials, but its query or a malformed form still never
+            # reaches the message.
             raise StorageException(f"HTTP {method} {shown} failed: {type(exc).__name__}") from exc
 
         # Every 3xx, not just `is_redirect`: a 300 or 304, or one without `Location`, too.

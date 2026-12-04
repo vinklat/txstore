@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-import boto3
 import pytest
 from botocore.exceptions import (
     ClientError,
@@ -128,7 +127,7 @@ def _tls_verify(storage: StorageS3) -> bool | str:
     """The verify value botocore's HTTP session sends every request with.
 
     Reads botocore internals on purpose: no public attribute exposes the resolved CA store, and
-    this is what catches a botocore upgrade that changes the lookup → CONFIG.md#secrets.
+    this is what catches a botocore upgrade that changes the lookup → CONFIG.md#tls-trust.
     """
     verify: bool | str = storage._s3_client._client._endpoint.http_session._verify  # type: ignore[attr-defined]
     return verify
@@ -138,7 +137,7 @@ def _tls_verify(storage: StorageS3) -> bool | str:
 def test_storage_s3_honours_ca_bundle_variables(
     variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A private CA is trusted through the CA bundle variables → CONFIG.md#secrets (issue #13)."""
+    """A private CA is trusted through the CA bundle variables → CONFIG.md#tls-trust."""
     bundle = tmp_path / "ca.pem"
     bundle.write_text("")
     monkeypatch.setenv(variable, str(bundle))
@@ -157,18 +156,38 @@ def test_storage_s3_verify_false_outranks_a_ca_bundle_variable(
     assert _tls_verify(storage) is False
 
 
+def test_storage_s3_aws_ca_bundle_outranks_requests_ca_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`AWS_CA_BUNDLE` comes before `REQUESTS_CA_BUNDLE` in the S3 lookup → CONFIG.md#tls-trust."""
+    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "aws.pem"))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "requests.pem"))
+    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert _tls_verify(storage) == str(tmp_path / "aws.pem")
+
+
 def _use_aws_config(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point botocore at an AWS config file holding `text`, past boto3's cached session."""
+    """Point botocore at an AWS config file holding `text`."""
     config = tmp_path / "aws-config"
     config.write_text(text)
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
-    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+
+
+def test_storage_s3_reads_the_aws_config_file_on_each_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit to the config file reaches the next construction → CONFIG.md#tls-trust."""
+    _use_aws_config("[default]\nca_bundle = /first.pem\n", tmp_path, monkeypatch)
+    StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    _use_aws_config("[default]\nca_bundle = /second.pem\n", tmp_path, monkeypatch)
+    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert _tls_verify(storage) == "/second.pem"
 
 
 def test_storage_s3_honours_the_aws_profile_ca_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`AWS_PROFILE` picks the config `ca_bundle` even with static keys → CONFIG.md#secrets."""
+    """`AWS_PROFILE` picks the config `ca_bundle` even with static keys → CONFIG.md#tls-trust."""
     _use_aws_config("[profile corp]\nca_bundle = /corp/ca.pem\n", tmp_path, monkeypatch)
     monkeypatch.setenv("AWS_PROFILE", "corp")
     storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
@@ -178,7 +197,7 @@ def test_storage_s3_honours_the_aws_profile_ca_bundle(
 def test_storage_s3_aws_default_profile_outranks_aws_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`AWS_DEFAULT_PROFILE` wins over `AWS_PROFILE` → CONFIG.md#secrets."""
+    """`AWS_DEFAULT_PROFILE` wins over `AWS_PROFILE` → CONFIG.md#tls-trust."""
     config = "[profile corp]\nca_bundle = /corp/ca.pem\n[profile other]\nca_bundle = /other.pem\n"
     _use_aws_config(config, tmp_path, monkeypatch)
     monkeypatch.setenv("AWS_PROFILE", "other")

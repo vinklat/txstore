@@ -6,7 +6,7 @@ variables, resolution order, defaults, and secrets. Routing →
 
 txstore's own configuration is keyword arguments and `TXSTORE_*` variables only; an application that
 exposes its own flags maps them to the keyword arguments below. The HTTP and S3 clients also honour
-their libraries' standard environment → [Secrets](#secrets).
+their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-trust).
 
 ## Resolution
 
@@ -82,22 +82,26 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   or chained cause quotes the credentials.
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`.
-- Each backend keeps its library's CA store lookup, and no variable in it turns verification off;
-  the two differ, and neither reads `SSL_CERT_FILE`.
-- HTTP (`requests`): `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is
-  skipped.
-- S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the `ca_bundle` of the AWS config
-  profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select (even with
-  static keys), then `REQUESTS_CA_BUNDLE`, else certifi. An empty value refuses construction →
-  [STORAGE.md](STORAGE.md#construction).
-- S3 backends share boto3's default session: each construction reads the profile and CA bundle
-  variables again, but the AWS config file is parsed once per process, at the first construction, so
-  a later `AWS_CONFIG_FILE` change or file edit is ignored.
 - The S3 backend also follows botocore's other variables, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included.
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
   backend warns at construction when such a URL carries userinfo, and once per instance when it
   sends netrc credentials. Use `https://` for an authenticated server.
+
+## TLS trust
+
+- Each backend keeps its library's CA store lookup, and no variable in it turns verification off;
+  the two differ, and neither reads `SSL_CERT_FILE`.
+- HTTP (`requests`): `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is
+  skipped →
+  [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification).
+- S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the `ca_bundle` of the AWS config
+  profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select (even with
+  static keys), then `REQUESTS_CA_BUNDLE`, else certifi →
+  [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). An
+  empty value refuses construction → [STORAGE.md](STORAGE.md#construction).
+- Each S3 construction reads the AWS config file and these variables again, in a boto3 session of
+  its own.
 
 ## Maintenance
 

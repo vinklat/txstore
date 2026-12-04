@@ -84,7 +84,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 never read `TXSTORE_*` variables, which apply only through `make_storage`. The HTTP and S3 backends
 still follow their libraries' own variables (proxies, netrc, CA bundles, the AWS profile), and a bad
 CA bundle, AWS profile, or AWS config file refuses S3 construction →
-[CONFIG.md](../../CONFIG.md#secrets).
+[CONFIG.md](../../CONFIG.md#secrets), [TLS trust](../../CONFIG.md#tls-trust).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix is rejected, and a redirect is refused rather than

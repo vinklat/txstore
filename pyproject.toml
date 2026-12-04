@@ -24,7 +24,7 @@ classifiers = [
 dependencies = [
     "boto3>=1.40,<2",
     # 1.43.54 refuses an empty CA bundle, which older botocore reads as no verification
-    # → CONFIG.md#secrets.
+    # → CONFIG.md#tls-trust.
     "botocore>=1.43.54,<2",
     "pyxattr>=0.8.1,<0.9",
     "requests>=2.32,<3",

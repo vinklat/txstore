@@ -38,7 +38,7 @@ def pytest_configure(config: pytest.Config) -> None:
     backends.STRICT = bool(config.getoption("--strict-backends"))
 
 
-# Variables that pick botocore's profile or the CA store of either backend → CONFIG.md#secrets.
+# Variables that pick botocore's profile or the CA store of either backend → CONFIG.md#tls-trust.
 _PROFILE_AND_CA_VARS = (
     "AWS_PROFILE",
     "AWS_DEFAULT_PROFILE",
@@ -59,15 +59,13 @@ def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test with no AWS profile, AWS config file, or CA bundle variable.
-
-    The config files stay empty from the first test on, so boto3's cached default session never
-    holds the caller's ``~/.aws`` settings.
-    """
+    """Start every test in us-east-1 with no AWS profile, config file, or CA bundle variable."""
     for name in _PROFILE_AND_CA_VARS:
         monkeypatch.delenv(name, raising=False)
     for name in _AWS_FILE_VARS:
         monkeypatch.setenv(name, os.devnull)
+    # The moto server creates buckets in the default region; the caller's would break them.
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
 
 
 @pytest.fixture(scope="session")
@@ -95,7 +93,6 @@ def moto_server() -> Iterator[str]:
     saved = {k: os.environ.pop(k, None) for k in proxy_keys}
     os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
     os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
     server = moto_server_module.ThreadedMotoServer(port=0, verbose=False)
     server.start()
     assert server._server is not None

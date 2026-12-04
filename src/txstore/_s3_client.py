@@ -153,7 +153,7 @@ class S3Client:
             access_key: Access key id.
             secret_key: Secret access key.
             verify: True verifies TLS against botocore's CA lookup →
-                [CONFIG.md](CONFIG.md#secrets); False disables verification.
+                [CONFIG.md](CONFIG.md#tls-trust); False disables verification.
         """
         config = Config(
             connect_timeout=_TIMEOUT_S,
@@ -161,7 +161,9 @@ class S3Client:
             max_pool_connections=_POOL_SIZE,
             retries={"total_max_attempts": _TOTAL_MAX_ATTEMPTS},
         )
-        self._s3: S3ServiceResource = boto3.resource(
+        # A session of its own, not boto3's process-wide default, so each construction reads the
+        # AWS config file and variables again → [CONFIG.md](CONFIG.md#tls-trust).
+        self._s3: S3ServiceResource = boto3.session.Session().resource(
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,

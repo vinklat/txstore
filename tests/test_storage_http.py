@@ -95,7 +95,7 @@ def test_storage_http_passes_verify_to_requests(verify: bool) -> None:
 def test_storage_http_follows_the_requests_ca_lookup(
     verify: bool, env: dict[str, str], sent: bool | str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The CA store `requests` sends with → CONFIG.md#secrets."""
+    """The CA store `requests` sends with → CONFIG.md#tls-trust."""
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     responses.add(responses.GET, "https://repo.example.com/Release", body=b"x", status=200)

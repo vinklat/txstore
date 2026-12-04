@@ -167,7 +167,7 @@ class StorageS3(FootmarkMixin, Storage):
             secret_token: Secret key.
             prefix: Optional key prefix applied to every operation; trailing slashes are
                 dropped → VALIDATION.md.
-            verify: Verify TLS certificates; the CA store → [CONFIG.md](CONFIG.md#secrets).
+            verify: Verify TLS certificates; the CA store → [CONFIG.md](CONFIG.md#tls-trust).
             create_bucket: Auto-create the bucket if missing.
             bucket_acl: Canned ACL to set on bucket creation.
             verify_public_acl: When True (default), every successful `put` / `put_stream`
@@ -209,9 +209,7 @@ class StorageS3(FootmarkMixin, Storage):
             self.prefix,
         )
 
-        # botocore reads the AWS profile and CA bundle variables here, and the AWS config file on
-        # the first construction in the process; it raises on a bad one →
-        # [STORAGE.md](STORAGE.md#construction).
+        # botocore rejects a bad AWS environment here → [STORAGE.md](STORAGE.md#construction).
         with s3_errors("Cannot configure S3 client"):
             self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
         # Full key → the verbatim canned ACL written to it in the active transaction, so its

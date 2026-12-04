@@ -100,7 +100,8 @@ txstore is packaged for Debian, so its dependencies stay installable from Debian
 | Rule | Detail |
 | -- | -- |
 | Floors | Every runtime dependency's lower bound is available in Debian testing (forky until its release, then the next testing). |
-| Floor check | The `debian-testing` job fails when a Debian version is below a runtime floor. It checks txstore's own requirements, not `pip check`: Debian pairs boto3 with a newer botocore than boto3's metadata allows. |
+| Floor check | The `debian-testing` job fails when a Debian version falls outside a txstore runtime requirement, floor or ceiling. |
+| Floor check scope | txstore's own requirements, not `pip check`: Debian pairs boto3 with a newer botocore than boto3's metadata allows. |
 | Floor-only dependencies | `urllib3` 2.6 or later, declared only for that floor. |
 | Python | Every Python version Debian testing ships is supported and in CI. |
 | Typing | Stub and typing-only packages are imported only under `TYPE_CHECKING` and stay in the `dev` group. |

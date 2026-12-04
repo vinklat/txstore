@@ -1,8 +1,8 @@
 # Configuration contract
 
 Owns: `make_storage` and `HistoryRetention.from_env` settings, their `TXSTORE_*` environment
-variables, resolution order, defaults, and secrets. Routing →
-[AGENTS.md](AGENTS.md#canonical-sources).
+variables, resolution order, defaults, secrets, and the TLS trust settings the HTTP and S3 libraries
+read. Routing → [AGENTS.md](AGENTS.md#canonical-sources).
 
 txstore's own configuration is keyword arguments and `TXSTORE_*` variables only; an application that
 exposes its own flags maps them to the keyword arguments below. The HTTP and S3 clients also honour
@@ -82,29 +82,24 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   or chained cause quotes the credentials.
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`.
-- The S3 backend also follows botocore's other variables, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
-  included.
+- The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
+  included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
   backend warns at construction when such a URL carries userinfo, and once per instance when it
   sends netrc credentials. Use `https://` for an authenticated server.
 
 ## TLS trust
 
-- Each backend keeps its library's CA store lookup, and no variable in it turns verification off;
-  the two differ, and neither reads `SSL_CERT_FILE`.
-- HTTP (`requests`): `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is
-  skipped →
-  [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification).
-- S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the profile's `ca_bundle`, then
-  `REQUESTS_CA_BUNDLE`, else certifi →
-  [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html).
-- S3 profile: the AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and
-  `AWS_CONFIG_FILE` select, even with static keys.
-- S3 empty value: an empty or whitespace-only one refuses construction →
-  [STORAGE.md](STORAGE.md#construction).
-- S3 with `verify_ssl` false: botocore reads none of the CA settings above.
-- Each S3 construction opens a boto3 session of its own: it reads the AWS config file and the
-  variables above again, and neither reads nor changes boto3's process-wide default session.
+| Setting | Rule |
+| -- | -- |
+| Lookup | Each backend keeps its library's CA store lookup, and no variable in it turns verification off; the two lookups differ. |
+| `SSL_CERT_FILE` | Neither backend reads it. |
+| HTTP lookup | `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is skipped → [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification). |
+| S3 lookup | With `verify_ssl` true: `AWS_CA_BUNDLE`, then the profile's `ca_bundle`, then `REQUESTS_CA_BUNDLE`, else certifi → [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). |
+| S3 profile | The AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select, even with static keys. |
+| S3 empty value | → [STORAGE.md](STORAGE.md#construction). |
+| S3 `verify_ssl` false | botocore reads none of the CA settings above. |
+| S3 session | Each S3 construction opens a boto3 session of its own: it reads the AWS config file and the variables above again, and neither reads nor changes boto3's process-wide default session. |
 
 ## Maintenance
 

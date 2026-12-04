@@ -11,8 +11,9 @@ not copied here.
   `moto_server` fixture; HTTP tests use `responses`.
 - `tests/conftest.py` clears every `TXSTORE_*` variable before each test; a test sets one with
   `monkeypatch.setenv`.
-- `tests/conftest.py` also clears the AWS profile and CA bundle variables and points the AWS config
-  and credentials files at an empty file, so no test reads the caller's `~/.aws` or trust store.
+- `tests/conftest.py` also clears the AWS profile and CA bundle variables, points the AWS config and
+  credentials files at an empty file, and pins `AWS_DEFAULT_REGION` to `us-east-1`, so no test reads
+  the caller's `~/.aws`, region, or trust store.
 - Shared stubs, the in-memory `MemoryTxnStorage` backend, and history helpers live in
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
 - Build moto-backed storages with `s3_bucket` / `s3_storage` and botocore errors with `client_error`
@@ -47,7 +48,7 @@ not copied here.
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | Construction | URL dispatch, missing-host and empty-URL refusal, `create_path`, credential resolution and refusal, a default ACL never becoming the bucket ACL, `NO_ACL`, and URL credential redaction, chained causes included. |
-| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, and the S3 CA bundle variables, an empty or whitespace-only one refused → [CONFIG.md](CONFIG.md#tls-trust). |
+| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, the S3 CA bundle variables → [CONFIG.md](CONFIG.md#tls-trust), and the empty CA bundle refusal → [STORAGE.md](STORAGE.md#construction). |
 | HTTP backend | Redirects refused for every read method, header allowlist, credentials absent from `repr`, logs, and messages. |
 | Transaction wiring | `maybe_transaction` commits on success, discards on failure, is a no-op on a non-transactional storage, and passes its retention policy to the prune. |
 | History records | Appended only for non-empty commits and removed on revert; a malformed record, including one that is no real instant, rejected on load; an id outside the [Record](STORAGE.md#record) `id` range or a bool refused with `ValueError` by `TransactionModel` and `transaction_begin`. |

@@ -72,7 +72,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, AWS settings botocore rejects (an unknown profile, a config file that does not parse, an invalid region), or (with `verify_ssl` on) an empty or whitespace-only CA bundle setting → [STORAGE.md](../../STORAGE.md#construction), or any backend failure. |
+| `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, AWS settings botocore rejects (an unknown profile, a config file that does not parse, an invalid region), or, for S3 with `verify_ssl` on, an empty or whitespace-only CA bundle setting that wins the lookup → [STORAGE.md](../../STORAGE.md#construction), or any backend failure. |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
@@ -84,9 +84,8 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 never read `TXSTORE_*` variables, which apply only through `make_storage`. The HTTP and S3 backends
 still follow their libraries' own variables: `requests`' proxies, netrc, and CA bundles for HTTP;
 botocore's proxies, AWS profile, and CA bundles for S3 → [CONFIG.md](../../CONFIG.md#secrets),
-[TLS trust](../../CONFIG.md#tls-trust). AWS settings botocore rejects (such as an unknown profile or
-an invalid region), or an empty CA bundle setting while verifying TLS, refuse S3 construction →
-[STORAGE.md](../../STORAGE.md#construction).
+[TLS trust](../../CONFIG.md#tls-trust). Which AWS settings refuse S3 construction →
+[Errors you will see](#errors-you-will-see).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix is rejected, and a redirect is refused rather than

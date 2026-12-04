@@ -100,8 +100,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   static keys), then `REQUESTS_CA_BUNDLE`, else certifi →
   [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). An
   empty value refuses construction → [STORAGE.md](STORAGE.md#construction).
-- Each S3 construction reads the AWS config file and these variables again, in a boto3 session of
-  its own.
+- Each S3 construction opens a boto3 session of its own: it reads the AWS config file and these
+  variables again, and neither reads nor changes boto3's process-wide default session.
 
 ## Maintenance
 

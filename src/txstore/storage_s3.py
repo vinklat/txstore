@@ -209,7 +209,6 @@ class StorageS3(FootmarkMixin, Storage):
             self.prefix,
         )
 
-        # botocore rejects a bad AWS environment here → [STORAGE.md](STORAGE.md#construction).
         with s3_errors("Cannot configure S3 client"):
             self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
         # Full key → the verbatim canned ACL written to it in the active transaction, so its

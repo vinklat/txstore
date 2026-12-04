@@ -21,6 +21,7 @@ from botocore.exceptions import (
     ConfigParseError,
     EndpointConnectionError,
     InvalidConfigError,
+    InvalidRegionError,
     ProfileNotFound,
     ResponseStreamingError,
 )
@@ -115,55 +116,20 @@ def test_storage_s3_refuses_an_endpoint_with_a_query_or_fragment(endpoint: str) 
     assert "hunter2" not in str(raised.value)
 
 
-@pytest.mark.parametrize("verify", [True, False])
-def test_storage_s3_passes_verify_to_its_client(verify: bool) -> None:
-    """The fixtures run with verification off, so only this pins the setting to `S3Client`."""
-    with patch("txstore.storage_s3.S3Client") as client:
-        StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify=verify)
-    assert client.call_args.kwargs["verify"] is verify
+def _offline_storage(**kwargs: Any) -> StorageS3:
+    """A `StorageS3` that is built but never sends a request."""
+    return StorageS3("https://s3.example.invalid", "b", "ak", "sk", **kwargs)
 
 
 def _tls_verify(storage: StorageS3) -> bool | str:
     """The verify value botocore's HTTP session sends every request with.
 
     Reads botocore internals on purpose: no public attribute exposes the resolved CA store, and
-    this is what catches a botocore upgrade that changes the lookup → CONFIG.md#tls-trust.
+    this is what catches a botocore upgrade that changes the lookup → CONFIG.md#tls-trust. Certifi
+    shows as True: botocore picks it later, per request.
     """
     verify: bool | str = storage._s3_client._client._endpoint.http_session._verify  # type: ignore[attr-defined]
     return verify
-
-
-@pytest.mark.parametrize("variable", ["AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"])
-def test_storage_s3_honours_ca_bundle_variables(
-    variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A private CA is trusted through the CA bundle variables → CONFIG.md#tls-trust."""
-    bundle = tmp_path / "ca.pem"
-    bundle.write_text("")
-    monkeypatch.setenv(variable, str(bundle))
-    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert _tls_verify(storage) == str(bundle)
-
-
-def test_storage_s3_verify_false_outranks_a_ca_bundle_variable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """botocore reads the CA bundle variables only for None, so False stays off."""
-    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "ca.pem"))
-    storage = StorageS3(
-        "https://s3.example.invalid", "b", "ak", "sk", verify=False, verify_public_acl=False
-    )
-    assert _tls_verify(storage) is False
-
-
-def test_storage_s3_aws_ca_bundle_outranks_requests_ca_bundle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`AWS_CA_BUNDLE` comes before `REQUESTS_CA_BUNDLE` in the S3 lookup → CONFIG.md#tls-trust."""
-    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "aws.pem"))
-    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "requests.pem"))
-    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert _tls_verify(storage) == str(tmp_path / "aws.pem")
 
 
 def _use_aws_config(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,73 +139,131 @@ def _use_aws_config(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
 
 
+_PROFILES = "[default]\nca_bundle = /default.pem\n[profile corp]\nca_bundle = /corp.pem\n"
+
+
+@pytest.mark.parametrize(
+    ("env", "config", "expected"),
+    [
+        pytest.param({}, None, True, id="certifi"),
+        pytest.param({"AWS_CA_BUNDLE": "/aws.pem"}, None, "/aws.pem", id="aws-ca-bundle"),
+        pytest.param(
+            {"REQUESTS_CA_BUNDLE": "/requests.pem"}, None, "/requests.pem", id="requests-ca-bundle"
+        ),
+        pytest.param({}, _PROFILES, "/default.pem", id="config-ca-bundle"),
+        pytest.param(
+            {"AWS_CA_BUNDLE": "/aws.pem", "REQUESTS_CA_BUNDLE": "/requests.pem"},
+            None,
+            "/aws.pem",
+            id="aws-over-requests",
+        ),
+        pytest.param({"AWS_CA_BUNDLE": "/aws.pem"}, _PROFILES, "/aws.pem", id="aws-over-config"),
+        pytest.param(
+            {"REQUESTS_CA_BUNDLE": "/requests.pem"},
+            _PROFILES,
+            "/default.pem",
+            id="config-over-requests",
+        ),
+        pytest.param({"AWS_PROFILE": "corp"}, _PROFILES, "/corp.pem", id="aws-profile"),
+        pytest.param(
+            {"AWS_PROFILE": "default", "AWS_DEFAULT_PROFILE": "corp"},
+            _PROFILES,
+            "/corp.pem",
+            id="default-profile-over-profile",
+        ),
+        pytest.param(
+            {"CURL_CA_BUNDLE": "/curl.pem", "SSL_CERT_FILE": "/ssl.pem"},
+            None,
+            True,
+            id="curl-and-ssl-cert-file-ignored",
+        ),
+    ],
+)
+def test_storage_s3_follows_the_botocore_ca_lookup(
+    env: dict[str, str],
+    config: str | None,
+    expected: bool | str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The S3 CA lookup order, with static keys → CONFIG.md#tls-trust."""
+    if config is not None:
+        _use_aws_config(config, tmp_path, monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _tls_verify(_offline_storage()) == expected
+
+
+def test_storage_s3_verify_false_outranks_a_ca_bundle_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """botocore reads the CA bundle variables only for None, so False stays off."""
+    monkeypatch.setenv("AWS_CA_BUNDLE", "/aws.pem")
+    assert _tls_verify(_offline_storage(verify=False)) is False
+
+
 def test_storage_s3_reads_the_aws_config_file_on_each_construction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An edit to the config file reaches the next construction → CONFIG.md#tls-trust."""
     _use_aws_config("[default]\nca_bundle = /first.pem\n", tmp_path, monkeypatch)
-    StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    _offline_storage()
     _use_aws_config("[default]\nca_bundle = /second.pem\n", tmp_path, monkeypatch)
-    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert _tls_verify(storage) == "/second.pem"
+    assert _tls_verify(_offline_storage()) == "/second.pem"
 
 
-def test_storage_s3_honours_the_aws_profile_ca_bundle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`AWS_PROFILE` picks the config `ca_bundle` even with static keys → CONFIG.md#tls-trust."""
-    _use_aws_config("[profile corp]\nca_bundle = /corp/ca.pem\n", tmp_path, monkeypatch)
-    monkeypatch.setenv("AWS_PROFILE", "corp")
-    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert _tls_verify(storage) == "/corp/ca.pem"
-
-
-def test_storage_s3_aws_default_profile_outranks_aws_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`AWS_DEFAULT_PROFILE` wins over `AWS_PROFILE` → CONFIG.md#tls-trust."""
-    config = "[profile corp]\nca_bundle = /corp/ca.pem\n[profile other]\nca_bundle = /other.pem\n"
-    _use_aws_config(config, tmp_path, monkeypatch)
-    monkeypatch.setenv("AWS_PROFILE", "other")
-    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "corp")
-    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert _tls_verify(storage) == "/corp/ca.pem"
-
-
+@pytest.mark.parametrize("verify", [True, False])
 @pytest.mark.parametrize(
-    ("env", "config", "cause"),
+    ("env", "config", "cause", "trust_only"),
     [
-        ({"AWS_CA_BUNDLE": ""}, None, InvalidConfigError),
-        ({"REQUESTS_CA_BUNDLE": ""}, None, InvalidConfigError),
-        ({}, "[default]\nca_bundle =\n", InvalidConfigError),
-        ({"AWS_PROFILE": "txstore-missing"}, None, ProfileNotFound),
-        ({}, "not an ini file\n", ConfigParseError),
-    ],
-    ids=[
-        "empty-aws-ca-bundle",
-        "empty-requests-ca-bundle",
-        "empty-config-ca-bundle",
-        "unknown-profile",
-        "unparseable-config",
+        pytest.param(
+            {"AWS_CA_BUNDLE": ""}, None, InvalidConfigError, True, id="empty-aws-ca-bundle"
+        ),
+        pytest.param(
+            {"REQUESTS_CA_BUNDLE": ""},
+            None,
+            InvalidConfigError,
+            True,
+            id="empty-requests-ca-bundle",
+        ),
+        pytest.param(
+            {}, "[default]\nca_bundle =\n", InvalidConfigError, True, id="empty-config-ca-bundle"
+        ),
+        pytest.param(
+            {"AWS_PROFILE": "txstore-missing"}, None, ProfileNotFound, False, id="unknown-profile"
+        ),
+        pytest.param({}, "not an ini file\n", ConfigParseError, False, id="unparseable-config"),
+        pytest.param(
+            {"AWS_DEFAULT_REGION": "us east 1"},
+            None,
+            InvalidRegionError,
+            False,
+            id="invalid-region",
+        ),
     ],
 )
 def test_storage_s3_refuses_a_bad_aws_environment(
     env: dict[str, str],
     config: str | None,
     cause: type[Exception],
+    trust_only: bool,
+    verify: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Chained, not raw → STORAGE.md#construction.
+    """Chained, not raw; an empty CA bundle only when verifying → STORAGE.md#construction.
 
-    botocore before 1.43.54 read an empty bundle as no verification; the floor pins the refusal.
+    The empty-bundle cases guard the botocore floor → pyproject.toml.
     """
     if config is not None:
         _use_aws_config(config, tmp_path, monkeypatch)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
+    if trust_only and not verify:
+        assert _tls_verify(_offline_storage(verify=False)) is False
+        return
     with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
-        StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+        _offline_storage(verify=verify)
     assert isinstance(raised.value.__cause__, cause)
 
 

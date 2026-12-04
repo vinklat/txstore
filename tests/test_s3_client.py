@@ -152,7 +152,7 @@ def test_grants_all_users_read(grants: list[dict[str, object]], expected: bool) 
 @pytest.mark.parametrize(("verify", "passed"), [(True, None), (False, False)])
 def test_s3_client_passes_verify_to_boto3(verify: bool, passed: bool | None) -> None:
     """True reaches boto3 as None, the only value for which botocore runs its CA lookup."""
-    with patch("txstore._s3_client.boto3.session.Session") as session:
+    with patch("txstore._s3_client.Session") as session:
         S3Client("https://s3.example.invalid", "ak", "sk", verify=verify)
     assert session.return_value.resource.call_args.kwargs["verify"] is passed
 

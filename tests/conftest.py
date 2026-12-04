@@ -58,7 +58,7 @@ def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_aws_and_ca_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test in us-east-1 with no AWS profile, config file, or CA bundle variable."""
     for name in _PROFILE_AND_CA_VARS:
         monkeypatch.delenv(name, raising=False)

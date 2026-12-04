@@ -20,8 +20,8 @@ import logging
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
-import boto3
 from boto3.s3.transfer import TransferConfig
+from boto3.session import Session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -161,9 +161,10 @@ class S3Client:
             max_pool_connections=_POOL_SIZE,
             retries={"total_max_attempts": _TOTAL_MAX_ATTEMPTS},
         )
-        # A session of its own, not boto3's process-wide default, so each construction reads the
-        # AWS config file and variables again → [CONFIG.md](CONFIG.md#tls-trust).
-        self._s3: S3ServiceResource = boto3.session.Session().resource(
+        # A session of its own: each construction reads the AWS config file and variables again,
+        # and boto3's process-wide default session neither leaks in nor changes →
+        # [CONFIG.md](CONFIG.md#tls-trust).
+        self._s3: S3ServiceResource = Session().resource(
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,

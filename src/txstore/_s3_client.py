@@ -152,9 +152,9 @@ class S3Client:
             endpoint: S3 endpoint URL.
             access_key: Access key id.
             secret_key: Secret access key.
-            verify: True verifies TLS against botocore's CA lookup (`AWS_CA_BUNDLE`, AWS config
-                `ca_bundle`, `REQUESTS_CA_BUNDLE`, then certifi); False disables verification;
-                a string is the path of a CA bundle.
+            verify: True verifies TLS against botocore's CA lookup →
+                [CONFIG.md](CONFIG.md#secrets); False disables verification; a string is the
+                path of a CA bundle.
         """
         config = Config(
             connect_timeout=_TIMEOUT_S,

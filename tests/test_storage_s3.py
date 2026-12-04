@@ -15,11 +15,14 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import boto3
 import pytest
 from botocore.exceptions import (
     ClientError,
+    ConfigParseError,
     EndpointConnectionError,
     InvalidConfigError,
+    ProfileNotFound,
     ResponseStreamingError,
 )
 from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
@@ -152,15 +155,59 @@ def test_storage_s3_ca_bundle_variable_never_enables_verification(
     assert _tls_verify(storage) is False
 
 
-@pytest.mark.parametrize("variable", ["AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"])
-def test_storage_s3_refuses_an_empty_ca_bundle_variable(
-    variable: str, monkeypatch: pytest.MonkeyPatch
+def _use_aws_config(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point botocore at an AWS config file holding `text`, past boto3's cached session."""
+    config = tmp_path / "aws-config"
+    config.write_text(text)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+
+
+def test_storage_s3_honours_the_aws_profile_ca_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """botocore before 1.43.54 read an empty bundle as no verification: the floor pins this."""
-    monkeypatch.setenv(variable, "")
+    """`AWS_PROFILE` picks the config `ca_bundle` even with static keys → CONFIG.md#secrets."""
+    _use_aws_config("[profile corp]\nca_bundle = /corp/ca.pem\n", tmp_path, monkeypatch)
+    monkeypatch.setenv("AWS_PROFILE", "corp")
+    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert _tls_verify(storage) == "/corp/ca.pem"
+
+
+@pytest.mark.parametrize(
+    ("env", "config", "cause"),
+    [
+        ({"AWS_CA_BUNDLE": ""}, None, InvalidConfigError),
+        ({"REQUESTS_CA_BUNDLE": ""}, None, InvalidConfigError),
+        ({}, "[default]\nca_bundle =\n", InvalidConfigError),
+        ({"AWS_PROFILE": "txstore-missing"}, None, ProfileNotFound),
+        ({}, "not an ini file\n", ConfigParseError),
+    ],
+    ids=[
+        "empty-aws-ca-bundle",
+        "empty-requests-ca-bundle",
+        "empty-config-ca-bundle",
+        "unknown-profile",
+        "unparseable-config",
+    ],
+)
+def test_storage_s3_refuses_a_bad_aws_environment(
+    env: dict[str, str],
+    config: str | None,
+    cause: type[Exception],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chained, not raw → STORAGE.md#construction.
+
+    botocore before 1.43.54 read an empty bundle as no verification; the floor pins the refusal.
+    """
+    if config is not None:
+        _use_aws_config(config, tmp_path, monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
         StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
-    assert isinstance(raised.value.__cause__, InvalidConfigError)
+    assert isinstance(raised.value.__cause__, cause)
 
 
 # --------------------------------------------------------------------------- #

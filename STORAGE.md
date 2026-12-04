@@ -108,7 +108,7 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | FS directories | `auto_mkdir=True` creates written objects' parents; `create_base` creates the root itself. |
 | FS root | A directly constructed `StorageFS` takes a relative `base_dir`, resolved against the working directory; a relative or empty `fs` URL path → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | `verify_ssl` | Meaning and default → [CONFIG.md](CONFIG.md#storage-construction). |
-| S3 CA bundle | Lookup order and the empty-variable refusal → [CONFIG.md](CONFIG.md#secrets). |
+| S3 AWS environment | An empty CA bundle variable or config `ca_bundle`, an unknown AWS profile, or an AWS config file that does not parse → `StorageException` from the `StorageS3` constructor; a bundle path is not checked until the first request; CA lookup → [CONFIG.md](CONFIG.md#secrets). |
 | S3 credentials | Missing or empty access or secret key → `StorageException` naming the missing settings; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | S3 endpoint | `<scheme>://<host[:port]>` from the URL authority; `make_storage` refuses an `s3://` URL holding `@` → [VALIDATION.md](VALIDATION.md#storage-urls). A directly constructed `StorageS3` drops any userinfo from its endpoint, since the keys come from `s3_access` / `s3_secret`. |
 | S3 bucket and prefix | Split from the URL path by `parse_s3_url_path()` in `txstore/url.py` → [VALIDATION.md](VALIDATION.md#s3-url-path-split). |

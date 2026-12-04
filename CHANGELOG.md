@@ -10,7 +10,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | S3 CA bundle | Breaking: with `verify_ssl` true, S3 trusts the CA store named by `AWS_CA_BUNDLE`, the AWS profile's `ca_bundle`, or `REQUESTS_CA_BUNDLE` instead of always certifi; check these where set for other tools → [CONFIG.md](CONFIG.md#tls-trust). |
 | S3 AWS environment | Breaking: an AWS environment botocore rejects, such as an unknown AWS profile, an AWS config file that does not parse, or, with `verify_ssl` true, an empty CA bundle → `StorageException` from the `StorageS3` constructor instead of a raw botocore error → [STORAGE.md](STORAGE.md#construction). |
 | S3 construction | Each `StorageS3` reads the AWS config file again in a boto3 session of its own instead of boto3's process-wide default, which parsed it once; construction is slower → [CONFIG.md](CONFIG.md#tls-trust). |
-| botocore | Requires botocore 1.43.54 or later, the first that refuses an empty CA bundle instead of skipping verification → [SETUP.md](SETUP.md#dependency-policy). |
+| botocore | Breaking: requires botocore 1.43.54 or later, the first that refuses an empty CA bundle instead of skipping verification; upgrade an older pin, and pip picks a matching boto3 → [CONFIG.md](CONFIG.md#tls-trust). |
 
 ## 0.1.3 - 2026-11-21
 

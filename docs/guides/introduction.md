@@ -44,7 +44,7 @@ propagates.
 
 | Error | When |
 | -- | -- |
-| `StorageException` | A backend operation, transaction, history, or lock step failed. |
+| `StorageException` | A storage cannot be built (→ [backends.md](backends.md#errors-you-will-see)), or a backend operation, transaction, history, or lock step failed. |
 | `StorageNotFoundException` | A missing object → [STORAGE.md](../../STORAGE.md#storage-abi); a `StorageException`. In a transaction → [STORAGE.md](../../STORAGE.md#footmarks). |
 | `ValueError` | A bad URL scheme, ACL name, environment value, retention value, or `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | An object read with `max_size` is larger than the cap → [STORAGE.md](../../STORAGE.md#storage-abi); a `StorageException`. |

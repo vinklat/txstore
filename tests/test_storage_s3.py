@@ -220,6 +220,9 @@ def test_storage_s3_reads_the_aws_config_file_on_each_construction(
             {"AWS_CA_BUNDLE": ""}, None, InvalidConfigError, True, id="empty-aws-ca-bundle"
         ),
         pytest.param(
+            {"AWS_CA_BUNDLE": "  "}, None, InvalidConfigError, True, id="blank-aws-ca-bundle"
+        ),
+        pytest.param(
             {"REQUESTS_CA_BUNDLE": ""},
             None,
             InvalidConfigError,
@@ -251,7 +254,7 @@ def test_storage_s3_refuses_a_bad_aws_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Chained, not raw; an empty CA bundle only when verifying → STORAGE.md#construction.
+    """Chained, not raw; an empty or blank CA bundle only when verifying → STORAGE.md#construction.
 
     The empty-bundle cases guard the botocore floor → pyproject.toml.
     """

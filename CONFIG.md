@@ -95,14 +95,16 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - HTTP (`requests`): `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is
   skipped →
   [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification).
-- S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the `ca_bundle` of the AWS config
-  profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select (even with
-  static keys), then `REQUESTS_CA_BUNDLE`, else certifi →
-  [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). An
-  empty value refuses construction → [STORAGE.md](STORAGE.md#construction). With `verify_ssl` false,
-  botocore reads none of these.
-- Each S3 construction opens a boto3 session of its own: it reads the AWS config file and these
-  variables again, and neither reads nor changes boto3's process-wide default session.
+- S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the profile's `ca_bundle`, then
+  `REQUESTS_CA_BUNDLE`, else certifi →
+  [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html).
+- S3 profile: the AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and
+  `AWS_CONFIG_FILE` select, even with static keys.
+- S3 empty value: an empty or whitespace-only one refuses construction →
+  [STORAGE.md](STORAGE.md#construction).
+- S3 with `verify_ssl` false: botocore reads none of the CA settings above.
+- Each S3 construction opens a boto3 session of its own: it reads the AWS config file and the
+  variables above again, and neither reads nor changes boto3's process-wide default session.
 
 ## Maintenance
 

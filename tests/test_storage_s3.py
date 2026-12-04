@@ -137,8 +137,6 @@ def test_storage_s3_honours_ca_bundle_variables(
     """A private CA is trusted through the CA bundle variables → CONFIG.md#secrets (issue #13)."""
     bundle = tmp_path / "ca.pem"
     bundle.write_text("")
-    for name in ("AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"):
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(variable, str(bundle))
     storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
     assert _tls_verify(storage) == str(bundle)
@@ -159,7 +157,6 @@ def test_storage_s3_refuses_an_empty_ca_bundle_variable(
     variable: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """botocore before 1.43.54 read an empty bundle as no verification: the floor pins this."""
-    monkeypatch.delenv("AWS_CA_BUNDLE", raising=False)
     monkeypatch.setenv(variable, "")
     with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
         StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)

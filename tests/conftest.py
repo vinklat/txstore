@@ -38,11 +38,36 @@ def pytest_configure(config: pytest.Config) -> None:
     backends.STRICT = bool(config.getoption("--strict-backends"))
 
 
+# Variables that pick botocore's profile or the CA store of either backend → CONFIG.md#secrets.
+_PROFILE_AND_CA_VARS = (
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+)
+# Unset, botocore falls back to the files under ``~/.aws``.
+_AWS_FILE_VARS = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
+
+
 @pytest.fixture(autouse=True)
 def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test with no ``TXSTORE_*`` variable set, whatever the caller's shell holds."""
     for name in _TXSTORE_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test with no AWS profile, AWS config file, or CA bundle variable.
+
+    The config files stay empty from the first test on, so boto3's cached default session never
+    holds the caller's ``~/.aws`` settings.
+    """
+    for name in _PROFILE_AND_CA_VARS:
+        monkeypatch.delenv(name, raising=False)
+    for name in _AWS_FILE_VARS:
+        monkeypatch.setenv(name, os.devnull)
 
 
 @pytest.fixture(scope="session")

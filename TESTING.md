@@ -11,6 +11,8 @@ not copied here.
   `moto_server` fixture; HTTP tests use `responses`.
 - `tests/conftest.py` clears every `TXSTORE_*` variable before each test; a test sets one with
   `monkeypatch.setenv`.
+- `tests/conftest.py` also clears the AWS profile and CA bundle variables and points the AWS config
+  and credentials files at an empty file, so no test reads the caller's `~/.aws` or trust store.
 - Shared stubs, the in-memory `MemoryTxnStorage` backend, and history helpers live in
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
 - Build moto-backed storages with `s3_bucket` / `s3_storage` and botocore errors with `client_error`

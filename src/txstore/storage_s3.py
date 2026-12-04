@@ -182,7 +182,8 @@ class StorageS3(FootmarkMixin, Storage):
 
         Raises:
             StorageException: If `endpoint` names no host → [STORAGE.md](STORAGE.md#construction),
-                or `create_bucket` is set and the bucket cannot be created.
+                botocore refuses its configuration (an empty CA bundle variable), or
+                `create_bucket` is set and the bucket cannot be created.
             ValueError: If the authority of `endpoint` does not parse or it carries a query or
                 fragment, without naming it → [VALIDATION.md](VALIDATION.md#storage-urls), or
                 `prefix` holds an empty segment → VALIDATION.md.
@@ -208,7 +209,9 @@ class StorageS3(FootmarkMixin, Storage):
             self.prefix,
         )
 
-        self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
+        # botocore refuses an empty CA bundle variable here → [CONFIG.md](CONFIG.md#secrets).
+        with s3_errors("Cannot configure S3 client"):
+            self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
         # Full key → the verbatim canned ACL written to it in the active transaction, so its
         # internal copies (`_backup`, the staged metadata copy, commit of a PUT footmark)
         # re-apply exactly what the caller asked for; cleared when the next transaction begins

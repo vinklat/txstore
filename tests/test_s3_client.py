@@ -6,6 +6,7 @@ import io
 import logging
 import uuid
 from collections.abc import Iterator
+from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -25,6 +26,12 @@ _AUTH_USERS = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"
 @pytest.fixture
 def client(moto_server: str) -> S3Client:
     return S3Client(moto_server, "testing", "testing", verify=False)
+
+
+def test_s3_client_passes_a_ca_bundle_path_to_boto3() -> None:
+    with patch("txstore._s3_client.boto3.resource") as resource:
+        S3Client("https://s3.example.invalid", "ak", "sk", verify="/ca.pem")
+    assert resource.call_args.kwargs["verify"] == "/ca.pem"
 
 
 @pytest.fixture

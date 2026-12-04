@@ -11,11 +11,17 @@ import logging
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError, ResponseStreamingError
+from botocore.exceptions import (
+    ClientError,
+    EndpointConnectionError,
+    InvalidConfigError,
+    ResponseStreamingError,
+)
 from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
 from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
 from urllib3.exceptions import ProtocolError
@@ -107,12 +113,52 @@ def test_storage_s3_refuses_an_endpoint_with_a_query_or_fragment(endpoint: str) 
     assert "hunter2" not in str(raised.value)
 
 
-@pytest.mark.parametrize("verify", [True, False])
-def test_storage_s3_passes_verify_to_boto3(verify: bool) -> None:
-    """The fixtures run with verification off, so only this pins both hops to boto3."""
+@pytest.mark.parametrize(("verify", "passed"), [(True, None), (False, False)])
+def test_storage_s3_passes_verify_to_boto3(verify: bool, passed: bool | None) -> None:
+    """The fixtures run with verification off, so only this pins both hops to boto3.
+
+    True reaches boto3 as None, the only value for which botocore reads the CA bundle variables.
+    """
     with patch("txstore._s3_client.boto3.resource") as resource:
         StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify=verify)
-    assert resource.call_args.kwargs["verify"] is verify
+    assert resource.call_args.kwargs["verify"] is passed
+
+
+def _tls_verify(storage: StorageS3) -> bool | str:
+    """The verify value botocore's HTTP session will use for every request."""
+    verify: bool | str = storage._s3_client._client._endpoint.http_session._verify  # type: ignore[attr-defined]
+    return verify
+
+
+@pytest.mark.parametrize("variable", ["AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"])
+def test_storage_s3_honours_ca_bundle_variables(
+    variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A private CA is trusted through the CA bundle variables → CONFIG.md#secrets (issue #13)."""
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("")
+    for name in ("AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(variable, str(bundle))
+    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert _tls_verify(storage) == str(bundle)
+
+
+def test_storage_s3_ca_bundle_variable_never_enables_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "ca.pem"))
+    storage = StorageS3(
+        "https://s3.example.invalid", "b", "ak", "sk", verify=False, verify_public_acl=False
+    )
+    assert _tls_verify(storage) is False
+
+
+def test_storage_s3_refuses_an_empty_ca_bundle_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_CA_BUNDLE", "")
+    with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
+        StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert isinstance(raised.value.__cause__, InvalidConfigError)
 
 
 # --------------------------------------------------------------------------- #

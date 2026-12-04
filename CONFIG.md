@@ -82,7 +82,11 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   or chained cause quotes the credentials.
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`; `REQUESTS_CA_BUNDLE`
-  replaces the CA store but never turns verification off. boto3 reads its own variables for S3.
+  replaces the CA store but never turns verification off.
+- With `verify_ssl` true, the S3 backend takes its CA store from `AWS_CA_BUNDLE`, then the AWS
+  config `ca_bundle`, then `REQUESTS_CA_BUNDLE`, else certifi; none turns verification off, and
+  `SSL_CERT_FILE` and `CURL_CA_BUNDLE` are not read. An empty CA bundle variable →
+  `StorageException` at construction.
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
   backend warns at construction when such a URL carries userinfo, and once per instance when it
   sends netrc credentials. Use `https://` for an authenticated server.

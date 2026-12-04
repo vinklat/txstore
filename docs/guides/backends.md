@@ -72,7 +72,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
+| `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, an empty CA bundle, an unknown AWS profile, or an AWS config file that does not parse when building S3 storage → [STORAGE.md](../../STORAGE.md#construction), or any backend failure. |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
@@ -81,7 +81,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 ## FAQ
 
 **Can I construct a backend class directly?** Yes; backend constructors take explicit arguments and
-never read environment variables. `make_storage` is the one place variables apply.
+never read `TXSTORE_*` variables, which apply only through `make_storage`. The HTTP and S3 backends
+still follow their libraries' own variables (proxies, netrc, CA bundles, the AWS profile), and a bad
+CA bundle, AWS profile, or AWS config file refuses S3 construction →
+[CONFIG.md](../../CONFIG.md#secrets).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix is rejected, and a redirect is refused rather than

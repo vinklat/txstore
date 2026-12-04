@@ -175,6 +175,18 @@ def test_storage_s3_honours_the_aws_profile_ca_bundle(
     assert _tls_verify(storage) == "/corp/ca.pem"
 
 
+def test_storage_s3_aws_default_profile_outranks_aws_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`AWS_DEFAULT_PROFILE` wins over `AWS_PROFILE` → CONFIG.md#secrets."""
+    config = "[profile corp]\nca_bundle = /corp/ca.pem\n[profile other]\nca_bundle = /other.pem\n"
+    _use_aws_config(config, tmp_path, monkeypatch)
+    monkeypatch.setenv("AWS_PROFILE", "other")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "corp")
+    storage = StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
+    assert _tls_verify(storage) == "/corp/ca.pem"
+
+
 @pytest.mark.parametrize(
     ("env", "config", "cause"),
     [

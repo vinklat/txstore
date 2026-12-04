@@ -87,9 +87,14 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - HTTP (`requests`): `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi; an empty variable is
   skipped.
 - S3 (botocore), with `verify_ssl` true: `AWS_CA_BUNDLE`, then the `ca_bundle` of the AWS config
-  profile that `AWS_PROFILE` and `AWS_CONFIG_FILE` select (even with static keys), then
-  `REQUESTS_CA_BUNDLE`, else certifi. An empty value refuses construction →
+  profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select (even with
+  static keys), then `REQUESTS_CA_BUNDLE`, else certifi. An empty value refuses construction →
   [STORAGE.md](STORAGE.md#construction).
+- S3 backends share boto3's default session: each construction reads the profile and CA bundle
+  variables again, but the AWS config file is parsed once per process, at the first construction, so
+  a later `AWS_CONFIG_FILE` change or file edit is ignored.
+- The S3 backend also follows botocore's other variables, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
+  included.
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
   backend warns at construction when such a URL carries userinfo, and once per instance when it
   sends netrc credentials. Use `https://` for an authenticated server.

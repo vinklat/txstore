@@ -2,7 +2,8 @@
 
 How the modules of `txstore` depend on each other, why no import is deferred, and where
 configuration enters. The rules are owned by [STRUCTURE.md](../../STRUCTURE.md#dependencies) and
-[CONFIG.md](../../CONFIG.md#resolution); the user view is
+[CONFIG.md](../../CONFIG.md#resolution), and the library environment by
+[CONFIG.md](../../CONFIG.md#tls-trust); the user view is
 [introduction.md](../guides/introduction.md).
 
 ## Code map
@@ -17,7 +18,7 @@ configuration enters. The rules are owned by [STRUCTURE.md](../../STRUCTURE.md#d
 | Reclamation | `txstore/_reclaim.py` | `ReclaimMixin`: footmark classification and reclamation. |
 | History | `txstore/history.py` | Records, retention, `history_lock`. |
 | Wire and time | `txstore/_footmark_wire.py`, `txstore/_timestamp.py` | Pure, dependency-free. |
-| Environment | `txstore/_env.py` | The single `os.environ` reader. |
+| Environment | `txstore/_env.py` | The single `os.environ` reader in txstore's own code; `requests` and botocore read their own → [CONFIG.md](../../CONFIG.md#tls-trust). |
 
 ## Module graph
 
@@ -35,6 +36,9 @@ configuration enters. The rules are owned by [STRUCTURE.md](../../STRUCTURE.md#d
   imports no backend and no `_s3_*` module → [STRUCTURE.md](../../STRUCTURE.md#dependencies).
 - Configuration never enters at import: `_env` is read by `make_storage` and
   `HistoryRetention.from_env` on each call, so a test or caller can set variables at any time.
+- `_env` reads only `TXSTORE_*`. Each `StorageS3` construction opens a fresh boto3 session that
+  reads the AWS config file and the profile, CA, and proxy variables again, and can fail on them →
+  [CONFIG.md](../../CONFIG.md#tls-trust).
 - The `mypy_boto3_s3` stubs appear only under `TYPE_CHECKING`; the runtime dependency set stays
   small enough for Debian testing → [SETUP.md](../../SETUP.md#dependency-policy).
 
@@ -48,6 +52,7 @@ dependency allowlist, and the single environment reader.
 
 - [STRUCTURE.md](../../STRUCTURE.md) owns layout and import directions;
   [STYLE.md](../../STYLE.md#python-baseline) owns the deferred-import rule.
-- [CONFIG.md](../../CONFIG.md) owns the settings `make_storage` resolves.
+- [CONFIG.md](../../CONFIG.md) owns the settings `make_storage` resolves and, under
+  [TLS trust](../../CONFIG.md#tls-trust), what the HTTP and S3 libraries read themselves.
 - Sibling pages: [class.md](class.md), [transactions.md](transactions.md), [s3.md](s3.md),
   [footmark.md](footmark.md).

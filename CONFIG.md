@@ -99,7 +99,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select (even with
   static keys), then `REQUESTS_CA_BUNDLE`, else certifi →
   [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). An
-  empty value refuses construction → [STORAGE.md](STORAGE.md#construction).
+  empty value refuses construction → [STORAGE.md](STORAGE.md#construction). With `verify_ssl` false,
+  botocore reads none of these.
 - Each S3 construction opens a boto3 session of its own: it reads the AWS config file and these
   variables again, and neither reads nor changes boto3's process-wide default session.
 

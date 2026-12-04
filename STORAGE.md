@@ -109,7 +109,7 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | FS root | A directly constructed `StorageFS` takes a relative `base_dir`, resolved against the working directory; a relative or empty `fs` URL path → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | `verify_ssl` | Meaning and default → [CONFIG.md](CONFIG.md#storage-construction). |
 | S3 AWS environment | Any AWS environment or config file botocore rejects (an unknown AWS profile, a config file that does not parse, an invalid region) → `StorageException` from the `StorageS3` constructor, whatever `verify_ssl` is; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
-| S3 empty CA bundle | With `verify_ssl` true, an empty CA bundle variable or config `ca_bundle` → `StorageException` from the `StorageS3` constructor; with it false, botocore reads neither → [CONFIG.md](CONFIG.md#tls-trust). |
+| S3 empty CA bundle | With `verify_ssl` true, an empty CA bundle variable or config `ca_bundle` → `StorageException` from the `StorageS3` constructor; which settings are read → [CONFIG.md](CONFIG.md#tls-trust). |
 | S3 CA bundle | A bundle path is not checked until the first request; CA lookup and when it is read → [CONFIG.md](CONFIG.md#tls-trust). |
 | S3 credentials | Missing or empty access or secret key → `StorageException` naming the missing settings; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | S3 endpoint | `<scheme>://<host[:port]>` from the URL authority; `make_storage` refuses an `s3://` URL holding `@` → [VALIDATION.md](VALIDATION.md#storage-urls). A directly constructed `StorageS3` drops any userinfo from its endpoint, since the keys come from `s3_access` / `s3_secret`. |

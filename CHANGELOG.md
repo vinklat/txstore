@@ -8,6 +8,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Change | Migration |
 | -- | -- |
 | S3 CA bundle | With `verify_ssl` true, S3 trusts the CA store named by `AWS_CA_BUNDLE`, the AWS config `ca_bundle`, or `REQUESTS_CA_BUNDLE` instead of always certifi; check these variables where set for other tools. An empty one → `StorageException` → [CONFIG.md](CONFIG.md#secrets). |
+| botocore | Requires botocore 1.43.54 or later, the first that refuses an empty CA bundle instead of skipping verification → [SETUP.md](SETUP.md#dependency-policy). |
 
 ## 0.1.3 - 2026-11-21
 

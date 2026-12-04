@@ -154,8 +154,13 @@ def test_storage_s3_ca_bundle_variable_never_enables_verification(
     assert _tls_verify(storage) is False
 
 
-def test_storage_s3_refuses_an_empty_ca_bundle_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AWS_CA_BUNDLE", "")
+@pytest.mark.parametrize("variable", ["AWS_CA_BUNDLE", "REQUESTS_CA_BUNDLE"])
+def test_storage_s3_refuses_an_empty_ca_bundle_variable(
+    variable: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """botocore before 1.43.54 read an empty bundle as no verification: the floor pins this."""
+    monkeypatch.delenv("AWS_CA_BUNDLE", raising=False)
+    monkeypatch.setenv(variable, "")
     with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
         StorageS3("https://s3.example.invalid", "b", "ak", "sk", verify_public_acl=False)
     assert isinstance(raised.value.__cause__, InvalidConfigError)

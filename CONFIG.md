@@ -99,7 +99,7 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 | S3 lookup | With `verify_ssl` true: boto3's default lookup (`AWS_CA_BUNDLE`, the profile's `ca_bundle`, `REQUESTS_CA_BUNDLE`) → [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). |
 | S3 profile | The AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select, even with static keys. |
 | S3 empty value | The first setting found wins, even when empty; a lower-priority one is then never read; its refusal → [STORAGE.md](STORAGE.md#construction). |
-| S3 `verify_ssl` false | botocore reads none of the CA settings above. |
+| S3 `verify_ssl` false | botocore looks up none of the CA settings above. |
 | S3 session | Each S3 construction opens a boto3 session of its own and reads the AWS config file and the variables above again. |
 | S3 default session | An S3 construction neither reads nor changes boto3's process-wide default session. |
 

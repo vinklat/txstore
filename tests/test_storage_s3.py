@@ -281,7 +281,7 @@ def test_storage_s3_refuses_an_empty_ca_bundle_when_verifying(
 def test_storage_s3_ignores_an_empty_ca_bundle_without_verifying(
     env: dict[str, str], config: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With `verify_ssl` false botocore reads no CA setting → CONFIG.md#tls-trust."""
+    """With `verify_ssl` false botocore looks up no CA setting → CONFIG.md#tls-trust."""
     _use_aws_env(env, config, tmp_path, monkeypatch)
     assert _tls_verify(_offline_storage(verify=False)) is False
 

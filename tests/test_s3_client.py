@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.loaders import create_loader
 from helpers.s3 import client_error
 
 from txstore import ObjectCannedACL, _s3_client
@@ -186,6 +188,25 @@ def test_s3_client_honours_aws_data_path(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert loader.search_paths[0] == str(tmp_path)
     assert second._client._loader is loader  # type: ignore[attr-defined]
     assert loader is not _s3_client._shared_loader(None)
+
+
+@pytest.mark.parametrize(
+    "data_path",
+    [
+        pytest.param(None, id="unset"),
+        pytest.param("", id="empty"),
+        pytest.param("$TXSTORE_TEST_MODELS/m" + os.pathsep + "~/models", id="expanded"),
+    ],
+)
+def test_shared_loader_searches_what_botocore_would(
+    monkeypatch: pytest.MonkeyPatch, data_path: str | None
+) -> None:
+    """The shared loader's search path equals the one botocore's own session loader gets."""
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", "/models")
+    monkeypatch.setattr(_s3_client, "_LOADERS", {})
+    assert (
+        _s3_client._shared_loader(data_path).search_paths == create_loader(data_path).search_paths
+    )
 
 
 # Buckets

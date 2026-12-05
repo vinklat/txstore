@@ -8,7 +8,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Change | Migration |
 | -- | -- |
 | S3 CA bundle | Breaking: with `verify_ssl` true, S3 follows boto3's CA bundle lookup instead of always certifi; check the CA variables and profile `ca_bundle` you set for other tools → [CONFIG.md](CONFIG.md#tls-trust). |
-| S3 AWS environment | Breaking: AWS settings botocore refuses, such as an unknown profile or an empty CA bundle setting → `StorageException` from the constructor; catch it → [STORAGE.md](STORAGE.md#construction). |
+| S3 AWS environment | Breaking: AWS settings botocore refuses, such as an unknown profile or, with `verify_ssl` true, an empty CA bundle setting → `StorageException` from the constructor; catch it → [STORAGE.md](STORAGE.md#construction). |
 | S3 construction | Breaking: each `StorageS3` opens its own boto3 session, so `boto3.setup_default_session` settings no longer apply; use the AWS profile, variables, or config file → [CONFIG.md](CONFIG.md#tls-trust). |
 | HTTP CA bundle | Breaking: a CA bundle path that does not resolve → `StorageException` from the HTTPS request instead of a raw `OSError`; catch it → [STORAGE.md](STORAGE.md#construction). |
 | botocore | Breaking: requires botocore 1.43.54 or later; upgrade an older pin → [SETUP.md](SETUP.md#dependency-policy). |

@@ -17,7 +17,6 @@ multipart copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
@@ -26,7 +25,7 @@ from boto3.s3.transfer import TransferConfig
 from boto3.session import Session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from botocore.loaders import Loader
+from botocore.loaders import Loader, create_loader
 
 if TYPE_CHECKING:
     from botocore.response import StreamingBody
@@ -101,11 +100,12 @@ def _shared_loader(data_path: str | None) -> Loader:
     """
     loader = _LOADERS.get(data_path)
     if loader is None:
-        paths = _SearchPaths(
-            os.path.expanduser(os.path.expandvars(path))
-            for path in (data_path.split(os.pathsep) if data_path else ())
+        # botocore's own factory expands `data_path` and adds the default directories; only the
+        # search path list is swapped for one that ignores repeated session appends.
+        paths = _SearchPaths(create_loader(data_path).search_paths)
+        loader = _LOADERS.setdefault(
+            data_path, Loader(extra_search_paths=paths, include_default_search_paths=False)
         )
-        loader = _LOADERS.setdefault(data_path, Loader(extra_search_paths=paths))
     return loader
 
 

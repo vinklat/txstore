@@ -5,6 +5,11 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.4 - 2026-12-05
+
+S3 TLS trust follows boto3's CA bundle lookup, and invalid AWS or CA settings raise
+`StorageException`. Release → [v0.1.4](https://github.com/vinklat/txstore/releases/tag/v0.1.4).
+
 | Change | Migration |
 | -- | -- |
 | S3 CA bundle | Breaking: with `verify_ssl` true, S3 follows boto3's CA bundle lookup instead of always certifi; check the CA variables and profile `ca_bundle` you set for other tools → [CONFIG.md](CONFIG.md#tls-trust). |

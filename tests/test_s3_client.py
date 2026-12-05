@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.loaders import create_loader
 from helpers.s3 import client_error
 
 from txstore import ObjectCannedACL, _s3_client
@@ -146,6 +150,77 @@ _AUTH_READ = {"Grantee": {"Type": "Group", "URI": _AUTH_USERS}, "Permission": "R
 def test_grants_all_users_read(grants: list[dict[str, object]], expected: bool) -> None:
     """An AllUsers READ grant is found in any position and with extra grantee keys; not WRITE."""
     assert grants_all_users_read(grants) is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("verify", "passed"),
+    [
+        pytest.param(True, None, id="true"),
+        pytest.param(False, False, id="false"),
+        pytest.param(None, None, id="none"),
+        pytest.param("", None, id="empty-string"),
+        pytest.param(0, None, id="zero"),
+    ],
+)
+def test_s3_client_passes_verify_to_boto3(verify: object, passed: bool | None) -> None:
+    """Only False turns verification off; anything else reaches boto3 as None, its CA lookup."""
+    with patch("txstore._s3_client.Session") as session:
+        S3Client("https://s3.example.invalid", "ak", "sk", verify=verify)  # type: ignore[arg-type]
+    assert session.return_value.resource.call_args.kwargs["verify"] is passed
+
+
+def test_s3_client_shares_one_model_loader() -> None:
+    """Each client's own session reuses one data loader, whose search path does not grow."""
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    loader = _s3_client._shared_loader(None)
+    paths = list(loader.search_paths)
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    assert first._client._loader is second._client._loader is loader  # type: ignore[attr-defined]
+    assert loader.search_paths == paths
+
+
+def test_s3_client_honours_aws_data_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``AWS_DATA_PATH`` leads the search path, and clients with the same value share a loader."""
+    monkeypatch.setenv("AWS_DATA_PATH", str(tmp_path))
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    loader = first._client._loader  # type: ignore[attr-defined]
+    assert loader.search_paths[0] == str(tmp_path)
+    assert second._client._loader is loader  # type: ignore[attr-defined]
+    assert loader is not _s3_client._shared_loader(None)
+
+
+def test_s3_client_expands_aws_data_path_at_each_construction(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A variable named in ``AWS_DATA_PATH`` is read again, even with its loader cached."""
+    monkeypatch.setenv("AWS_DATA_PATH", "$TXSTORE_TEST_MODELS")
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", str(tmp_path / "a"))
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", str(tmp_path / "b"))
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    loader = second._client._loader  # type: ignore[attr-defined]
+    assert loader.search_paths[0] == str(tmp_path / "b")
+    assert loader is not first._client._loader  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "data_path",
+    [
+        pytest.param(None, id="unset"),
+        pytest.param("", id="empty"),
+        pytest.param("$TXSTORE_TEST_MODELS/m" + os.pathsep + "~/models", id="expanded"),
+    ],
+)
+def test_shared_loader_searches_what_botocore_would(
+    monkeypatch: pytest.MonkeyPatch, data_path: str | None
+) -> None:
+    """The shared loader's search path equals the one botocore's own session loader gets."""
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", "/models")
+    monkeypatch.setattr(_s3_client, "_LOADERS", {})
+    assert (
+        _s3_client._shared_loader(data_path).search_paths == create_loader(data_path).search_paths
+    )
 
 
 # Buckets

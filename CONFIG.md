@@ -1,12 +1,12 @@
 # Configuration contract
 
 Owns: `make_storage` and `HistoryRetention.from_env` settings, their `TXSTORE_*` environment
-variables, resolution order, defaults, and secrets. Routing →
-[AGENTS.md](AGENTS.md#canonical-sources).
+variables, resolution order, defaults, secrets, and the TLS trust settings the HTTP and S3 libraries
+read. Routing → [AGENTS.md](AGENTS.md#canonical-sources).
 
 txstore's own configuration is keyword arguments and `TXSTORE_*` variables only; an application that
 exposes its own flags maps them to the keyword arguments below. The HTTP and S3 clients also honour
-their libraries' standard environment → [Secrets](#secrets).
+their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-trust).
 
 ## Resolution
 
@@ -14,7 +14,7 @@ their libraries' standard environment → [Secrets](#secrets).
 | -- | -- |
 | Order | Explicit keyword argument, then the `TXSTORE_*` variable, then the default. A `None` argument counts as not given. |
 | Lazy read | A variable is read only when its argument is `None`, so an invalid value fails only a call that falls back to it. |
-| Readers | Only `make_storage` and `HistoryRetention.from_env` read variables; backend constructors and `HistoryRetention(...)` take explicit values only. |
+| Readers | Only `make_storage` and `HistoryRetention.from_env` read `TXSTORE_*` variables; backend constructors and `HistoryRetention(...)` take explicit values for them. |
 | Timing | Variables are read on each call, never at import. |
 | Values | Grammar and failures → [VALIDATION.md](VALIDATION.md#environment-values). |
 
@@ -81,11 +81,28 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - The HTTP backend sends URL userinfo as Basic auth on URLs stripped of it, so no `requests` error
   or chained cause quotes the credentials.
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
-  userinfo, and routes through `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`; `REQUESTS_CA_BUNDLE`
-  replaces the CA store but never turns verification off. boto3 reads its own variables for S3.
+  userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
+  `ALL_PROXY` / `NO_PROXY` included.
+- The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
+  included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
   backend warns at construction when such a URL carries userinfo, and once per instance when it
   sends netrc credentials. Use `https://` for an authenticated server.
+
+## TLS trust
+
+| Setting | Rule |
+| -- | -- |
+| Lookup | Each backend keeps its library's CA store lookup; txstore adds no CA setting of its own. |
+| Verification | No CA variable turns verification off. |
+| HTTP lookup | With `verify_ssl` true: requests' environment lookup (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) → [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification). |
+| HTTP timing | `requests` reads the CA variables again on every request. |
+| S3 lookup | With `verify_ssl` true: boto3's default lookup (`AWS_CA_BUNDLE`, the profile's `ca_bundle`, `REQUESTS_CA_BUNDLE`) → [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). |
+| S3 profile | The AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select, even with static keys. |
+| S3 empty value | The first setting found wins, even when empty; a lower-priority one is then never read; its refusal → [STORAGE.md](STORAGE.md#construction). |
+| S3 `verify_ssl` false | botocore looks up none of the CA settings above. |
+| S3 session | Each S3 construction opens a boto3 session of its own and reads the AWS config file and the variables above again. |
+| S3 default session | An S3 construction neither reads nor changes boto3's process-wide default session. |
 
 ## Maintenance
 

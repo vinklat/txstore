@@ -26,6 +26,7 @@ Owns: directories, module ownership, the public façade, and internal import dir
 | `src/txstore/_capabilities.py`, `_fs_paths.py`, `_reserved.py` | Capability stubs, FS path confinement and xattrs, reserved root names. |
 | `tests/` | Tests, `conftest.py` fixtures, and `helpers/` → [TESTING.md](TESTING.md#file-layout). |
 | `scripts/check_docs.py` | Contract and docs parity checker → [SETUP.md](SETUP.md#quality-gates). |
+| `scripts/check_debian_floors.py` | Runtime requirement check for the Debian job → [SETUP.md](SETUP.md#dependency-policy). |
 | `scripts/render_diagrams.py` | PlantUML renderer and freshness checker → [SETUP.md](SETUP.md#diagrams). |
 | `docs/guides/` | Non-canonical user guides. |
 | `docs/development/` | Non-canonical contributor explanations and diagrams. |

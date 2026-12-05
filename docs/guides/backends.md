@@ -73,6 +73,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | Error | When |
 | -- | -- |
 | `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
+| `StorageException` (AWS or CA settings) | AWS settings botocore rejects, at S3 construction; with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup, also at S3 construction, or a CA bundle path that does not resolve, at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
@@ -81,7 +82,12 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 ## FAQ
 
 **Can I construct a backend class directly?** Yes; backend constructors take explicit arguments and
-never read environment variables. `make_storage` is the one place variables apply.
+never read `TXSTORE_*` variables, which for a backend apply only through `make_storage` →
+[CONFIG.md](../../CONFIG.md#resolution). The HTTP and S3 backends still follow their libraries' own
+variables: `requests`' proxies, netrc, and CA bundles for HTTP; botocore's proxies, AWS profile, and
+CA bundles for S3, the two CA lookups overlapping → [CONFIG.md](../../CONFIG.md#secrets),
+[TLS trust](../../CONFIG.md#tls-trust). Which AWS settings refuse S3 construction →
+[STORAGE.md](../../STORAGE.md#construction).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix is rejected, and a redirect is refused rather than
@@ -91,6 +97,7 @@ followed → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety).
 
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
   [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
+- [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).
 - [EXCEPTIONS.md](../../EXCEPTIONS.md) for the full error list.

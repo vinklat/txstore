@@ -12,9 +12,10 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
   `StorageException` with `raise ... from exc`; never let it escape a public `Storage` method.
   Errors from a `put_stream` source stream → [STORAGE.md](STORAGE.md#storage-abi).
 - Invalid arguments and configuration raise `ValueError`, except a URL that parses but cannot name a
-  storage (empty, HTTP or S3 without host, `s3://` without resolved keys): `make_storage` or the
-  backend constructor raises `StorageException` → [STORAGE.md](STORAGE.md#construction); a malformed
-  `s3://` path stays `ValueError` → [Other errors](#other-errors).
+  storage (empty, HTTP or S3 without host, `s3://` without resolved keys) or an AWS environment that
+  botocore rejects: `make_storage` or the backend constructor raises `StorageException` →
+  [STORAGE.md](STORAGE.md#construction); a malformed `s3://` path stays `ValueError` →
+  [Other errors](#other-errors).
 - Unsupported backend operations → [Storage exceptions](#storage-exceptions).
 - Messages state the condition and the object; secrets never appear →
   [CONFIG.md](CONFIG.md#secrets).

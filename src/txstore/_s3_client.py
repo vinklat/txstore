@@ -20,10 +20,12 @@ import logging
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
-import boto3
+import botocore.session
 from boto3.s3.transfer import TransferConfig
+from boto3.session import Session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.loaders import Loader, create_loader
 
 if TYPE_CHECKING:
     from botocore.response import StreamingBody
@@ -69,6 +71,44 @@ _TOTAL_MAX_ATTEMPTS = 3
 _UPLOAD_CONCURRENCY = 10
 _UPLOAD_PART_SIZE = 50 * MIB
 _UPLOAD_MULTIPART_THRESHOLD = 100 * MIB
+
+
+class _SearchPaths(list[str]):
+    """A loader search path that ignores a path it already holds.
+
+    Each boto3 session appends its resource model directory to its loader's search path, so a
+    loader shared by many sessions would otherwise grow by one entry per session.
+    """
+
+    def append(self, path: str) -> None:
+        if path not in self:
+            super().append(path)
+
+
+# One botocore data loader per expanded search path for every session: a session's own loader
+# parses the S3 service model again, about 50 ms and 12 MB per construction; the model files do not
+# change within a process.
+_LOADERS: Final[dict[tuple[str, ...], Loader]] = {}
+
+
+def _shared_loader(data_path: str | None) -> Loader:
+    """Return the loader shared by every session with the search path `data_path` expands to.
+
+    Args:
+        data_path: The session's ``data_path`` (``AWS_DATA_PATH`` or the config file), whose
+            ``os.pathsep``-separated directories precede the default model directories.
+    """
+    # botocore's own factory expands `data_path` against the current environment and adds the
+    # default directories; it parses no model, so it runs on every call to key the cache.
+    search_paths = tuple(create_loader(data_path).search_paths)
+    loader = _LOADERS.get(search_paths)
+    if loader is None:
+        # Only the search path list is swapped for one that ignores repeated session appends.
+        paths = _SearchPaths(search_paths)
+        loader = _LOADERS.setdefault(
+            search_paths, Loader(extra_search_paths=paths, include_default_search_paths=False)
+        )
+    return loader
 
 
 class _AclArgs(TypedDict, total=False):
@@ -144,7 +184,7 @@ class S3Client:
         endpoint: str,
         access_key: str,
         secret_key: str,
-        verify: bool | str = True,
+        verify: bool = True,
     ) -> None:
         """Connect to `endpoint` with static credentials.
 
@@ -152,7 +192,8 @@ class S3Client:
             endpoint: S3 endpoint URL.
             access_key: Access key id.
             secret_key: Secret access key.
-            verify: Verify TLS (True/False) or the path of a CA bundle.
+            verify: False disables verification; any other value verifies TLS against
+                botocore's CA lookup → [CONFIG.md](CONFIG.md#tls-trust).
         """
         config = Config(
             connect_timeout=_TIMEOUT_S,
@@ -160,12 +201,20 @@ class S3Client:
             max_pool_connections=_POOL_SIZE,
             retries={"total_max_attempts": _TOTAL_MAX_ATTEMPTS},
         )
-        self._s3: S3ServiceResource = boto3.resource(
+        # A session of its own: each construction reads the AWS config file and variables again,
+        # and boto3's process-wide default session neither leaks in nor changes →
+        # [CONFIG.md](CONFIG.md#tls-trust). Only the parsed service models are shared.
+        botocore_session = botocore.session.Session()
+        data_path: str | None = botocore_session.get_config_variable("data_path")
+        botocore_session.register_component("data_loader", _shared_loader(data_path))
+        self._s3: S3ServiceResource = Session(botocore_session=botocore_session).resource(
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
-            verify=verify,
+            # botocore resolves the CA bundle variables only for None; True means certifi alone.
+            # Only False turns verification off, so a stray non-bool fails closed.
+            verify=False if verify is False else None,
             config=config,
         )
 

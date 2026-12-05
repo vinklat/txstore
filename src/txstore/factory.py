@@ -53,7 +53,8 @@ def make_storage(
 
     Raises:
         StorageException: If the URL is empty, its HTTP or S3 form names no host, an ``s3://`` URL
-            resolves no access or secret key, or `create_path` is set and the directory or
+            resolves no access or secret key, botocore rejects the AWS environment →
+            [STORAGE.md](STORAGE.md#construction), or `create_path` is set and the directory or
             bucket cannot be created.
         ValueError: If the URL scheme is not supported, its authority does not parse
             (unencoded `/`, `?`, `#`, or non-ASCII in credentials), the URL carries a query or

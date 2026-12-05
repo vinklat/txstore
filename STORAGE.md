@@ -108,6 +108,10 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | FS directories | `auto_mkdir=True` creates written objects' parents; `create_base` creates the root itself. |
 | FS root | A directly constructed `StorageFS` takes a relative `base_dir`, resolved against the working directory; a relative or empty `fs` URL path → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | `verify_ssl` | Meaning and default → [CONFIG.md](CONFIG.md#storage-construction). |
+| S3 AWS environment | Any AWS environment or config file botocore rejects (an unknown AWS profile, a config file that does not parse, an invalid region, a CSM port that is not a number) → `StorageException` from the `StorageS3` constructor, whatever `verify_ssl` is; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
+| S3 empty CA bundle | With `verify_ssl` true, a CA bundle setting that wins the lookup with an empty or whitespace-only value → `StorageException` from the `StorageS3` constructor; which settings are read → [CONFIG.md](CONFIG.md#tls-trust). |
+| CA bundle path check | Construction opens no bundle file; HTTP opens it at each HTTPS request, S3 at each new HTTPS connection; which settings name the path, and when they are read → [CONFIG.md](CONFIG.md#tls-trust). |
+| CA bundle path refusal | A bundle path that does not resolve → `StorageException` from the request that reads it, the constructor's when `create_bucket` sends one. |
 | S3 credentials | Missing or empty access or secret key → `StorageException` naming the missing settings; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | S3 endpoint | `<scheme>://<host[:port]>` from the URL authority; `make_storage` refuses an `s3://` URL holding `@` → [VALIDATION.md](VALIDATION.md#storage-urls). A directly constructed `StorageS3` drops any userinfo from its endpoint, since the keys come from `s3_access` / `s3_secret`. |
 | S3 bucket and prefix | Split from the URL path by `parse_s3_url_path()` in `txstore/url.py` → [VALIDATION.md](VALIDATION.md#s3-url-path-split). |

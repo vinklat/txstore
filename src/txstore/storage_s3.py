@@ -167,7 +167,7 @@ class StorageS3(FootmarkMixin, Storage):
             secret_token: Secret key.
             prefix: Optional key prefix applied to every operation; trailing slashes are
                 dropped → VALIDATION.md.
-            verify: Verify SSL certificate.
+            verify: Verify TLS certificates; the CA store → [CONFIG.md](CONFIG.md#tls-trust).
             create_bucket: Auto-create the bucket if missing.
             bucket_acl: Canned ACL to set on bucket creation.
             verify_public_acl: When True (default), every successful `put` / `put_stream`
@@ -181,8 +181,9 @@ class StorageS3(FootmarkMixin, Storage):
                 of the history and lock objects → [STORAGE.md](STORAGE.md#s3-acl-rules).
 
         Raises:
-            StorageException: If `endpoint` names no host → [STORAGE.md](STORAGE.md#construction),
-                or `create_bucket` is set and the bucket cannot be created.
+            StorageException: If `endpoint` names no host or botocore rejects its AWS
+                environment or config → [STORAGE.md](STORAGE.md#construction), or
+                `create_bucket` is set and the bucket cannot be created.
             ValueError: If the authority of `endpoint` does not parse or it carries a query or
                 fragment, without naming it → [VALIDATION.md](VALIDATION.md#storage-urls), or
                 `prefix` holds an empty segment → VALIDATION.md.
@@ -208,7 +209,13 @@ class StorageS3(FootmarkMixin, Storage):
             self.prefix,
         )
 
-        self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
+        try:
+            with s3_errors("Error configuring S3 client"):
+                self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
+        except ValueError as exc:
+            # botocore converts some config values with a bare int(), e.g. AWS_CSM_PORT; every
+            # check of txstore's own runs above → [STORAGE.md](STORAGE.md#construction).
+            raise StorageException(f"Error configuring S3 client: {exc}") from exc
         # Full key → the verbatim canned ACL written to it in the active transaction, so its
         # internal copies (`_backup`, the staged metadata copy, commit of a PUT footmark)
         # re-apply exactly what the caller asked for; cleared when the next transaction begins

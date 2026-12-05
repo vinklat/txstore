@@ -219,7 +219,12 @@ def test_only_env_module_reads_the_environment() -> None:
     readers = set()
     for name, tree in _modules():
         for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr in {"environ", "getenv", "environb"}:
+            if isinstance(node, ast.Attribute) and node.attr in {
+                "environ",
+                "getenv",
+                "environb",
+                "expandvars",
+            }:
                 readers.add(name)
     assert readers == {"_env"}
 

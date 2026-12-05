@@ -82,6 +82,42 @@ def test_storage_http_passes_verify_to_requests(verify: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    ("verify", "env", "sent"),
+    [
+        (True, {"REQUESTS_CA_BUNDLE": "/corp/ca.pem"}, "/corp/ca.pem"),
+        (True, {"CURL_CA_BUNDLE": "/corp/ca.pem"}, "/corp/ca.pem"),
+        (True, {"REQUESTS_CA_BUNDLE": ""}, True),
+        (False, {"REQUESTS_CA_BUNDLE": "/corp/ca.pem"}, False),
+    ],
+    ids=["requests-ca-bundle", "curl-ca-bundle", "empty-skipped", "never-turns-verify-on"],
+)
+@responses.activate
+def test_storage_http_follows_the_requests_ca_lookup(
+    verify: bool, env: dict[str, str], sent: bool | str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CA store `requests` sends with → CONFIG.md#tls-trust."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    responses.add(responses.GET, "https://repo.example.com/Release", body=b"x", status=200)
+    StorageHTTP("https://repo.example.com", verify=verify).get("Release")
+    assert responses.calls[0].request.req_kwargs["verify"] == sent  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "bundle", ["/nonexistent/ca.pem", "  "], ids=["missing-path", "whitespace-only"]
+)
+def test_storage_http_wraps_an_unusable_ca_bundle(
+    bundle: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """requests raises a bare `OSError` for the path; the message names the CA bundle and the
+    cause stays chained → STORAGE.md#construction."""
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", bundle)
+    with pytest.raises(StorageException, match="unusable CA bundle") as excinfo:
+        StorageHTTP("https://repo.example.com").get("Release")
+    assert type(excinfo.value.__cause__) is OSError
+
+
+@pytest.mark.parametrize(
     ("method", "verb"),
     [
         ("get", responses.GET),

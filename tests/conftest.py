@@ -38,11 +38,47 @@ def pytest_configure(config: pytest.Config) -> None:
     backends.STRICT = bool(config.getoption("--strict-backends"))
 
 
+# Variables that pick botocore's profile or the CA store of either backend → CONFIG.md#tls-trust.
+_PROFILE_AND_CA_VARS = (
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+)
+# Unset, botocore falls back to the files under ``~/.aws``.
+_AWS_FILE_VARS = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
+# Set, it puts the caller's service model directories ahead of botocore's own.
+_AWS_DATA_PATH_VAR = "AWS_DATA_PATH"
+# Set, they turn on botocore's client-side monitoring, whose port is read at construction.
+_AWS_CSM_VARS = ("AWS_CSM_ENABLED", "AWS_CSM_PORT", "AWS_CSM_HOST", "AWS_CSM_CLIENT_ID")
+# Set, they route boto3 and requests through an outbound proxy, even to 127.0.0.1.
+_PROXY_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test with no ``TXSTORE_*`` variable set, whatever the caller's shell holds."""
     for name in _TXSTORE_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_aws_and_ca_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test in us-east-1 with no AWS profile, files, data path, CA, CSM, or proxy."""
+    for name in (*_PROFILE_AND_CA_VARS, _AWS_DATA_PATH_VAR, *_AWS_CSM_VARS, *_PROXY_VARS):
+        monkeypatch.delenv(name, raising=False)
+    for name in _AWS_FILE_VARS:
+        monkeypatch.setenv(name, os.devnull)
+    # The moto server creates buckets in the default region; the caller's would break them.
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
 
 
 @pytest.fixture(scope="session")
@@ -57,20 +93,6 @@ def moto_server() -> Iterator[str]:
         import moto.server as moto_server_module
     except ImportError:
         backend_unavailable("moto.server is not installed")
-    # Proxy env vars would otherwise force boto3 through an outbound proxy
-    # and never reach the in-process server.
-    proxy_keys = (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    )
-    saved = {k: os.environ.pop(k, None) for k in proxy_keys}
-    os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
-    os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
     server = moto_server_module.ThreadedMotoServer(port=0, verbose=False)
     server.start()
     assert server._server is not None
@@ -79,9 +101,6 @@ def moto_server() -> Iterator[str]:
         yield f"http://127.0.0.1:{port}"
     finally:
         server.stop()
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
 
 
 @pytest.fixture

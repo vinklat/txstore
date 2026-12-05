@@ -44,9 +44,9 @@ propagates.
 
 | Error | When |
 | -- | -- |
-| `StorageException` | A backend operation, transaction, history, or lock step failed. |
+| `StorageException` | A URL that parses but names no storage, or an AWS environment botocore rejects → [EXCEPTIONS.md](../../EXCEPTIONS.md#rules), or a backend operation, transaction, history, or lock step failed. |
 | `StorageNotFoundException` | A missing object → [STORAGE.md](../../STORAGE.md#storage-abi); a `StorageException`. In a transaction → [STORAGE.md](../../STORAGE.md#footmarks). |
-| `ValueError` | A bad URL scheme, ACL name, environment value, retention value, or `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
+| `ValueError` | A bad URL scheme, a malformed `s3://` path (missing bucket, empty prefix segment), an ACL name, environment value, retention value, or `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | An object read with `max_size` is larger than the cap → [STORAGE.md](../../STORAGE.md#storage-abi); a `StorageException`. |
 | `StorageNotSupportedException` | The backend lacks the operation (writes on HTTP, reads on the null sink) → [STORAGE.md](../../STORAGE.md#backends); both a `StorageException` and a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |
 

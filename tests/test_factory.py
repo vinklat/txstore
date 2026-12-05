@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.exceptions import ProfileNotFound
 
 from txstore import NO_ACL, StorageException, StorageFS, StorageHTTP, make_storage
 
@@ -136,6 +137,14 @@ def test_make_storage_s3_argument_overrides_env(monkeypatch: pytest.MonkeyPatch)
 def test_make_storage_s3_missing_credentials(kwargs: dict[str, Any], missing: str) -> None:
     with pytest.raises(StorageException, match=f"Missing S3 parameters: {missing}$"):
         make_storage(_S3_URL, **kwargs)
+
+
+def test_make_storage_s3_refuses_a_bad_aws_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`StorageS3` is not patched, so botocore's refusal reaches the caller chained."""
+    monkeypatch.setenv("AWS_PROFILE", "txstore-missing")
+    with pytest.raises(StorageException, match="Error configuring S3 client") as raised:
+        make_storage(_S3_URL, **_CREDS)
+    assert isinstance(raised.value.__cause__, ProfileNotFound)
 
 
 @pytest.mark.parametrize("name", ["s3_access", "s3_secret"])

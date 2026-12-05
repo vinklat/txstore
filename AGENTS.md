@@ -23,7 +23,7 @@ definition.
 | `STORAGE.md` | Storage ABI, backends, construction, transactions, footmarks and their wire format, timestamps, history, S3 ACL and metadata rules, digests |
 | `VALIDATION.md` | Input constraints at the URL, path, configuration, retention, and read size cap boundaries |
 | `EXCEPTIONS.md` | Exception classes, raising conditions, chaining rules |
-| `CONFIG.md` | `make_storage` and retention settings, `TXSTORE_*` variables, defaults, secrets |
+| `CONFIG.md` | `make_storage` and retention settings, `TXSTORE_*` variables, defaults, secrets, library TLS trust settings |
 | `TESTING.md` | Required coverage, harness rules, gates |
 | `SETUP.md` | Install, dev container, test, quality gates, diagrams, dependency policy, Debian package, release |
 

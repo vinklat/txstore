@@ -96,12 +96,14 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 | Verification | No CA variable turns verification off. |
 | `SSL_CERT_FILE` | Neither backend reads it. |
 | HTTP lookup | With `verify_ssl` true: `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, else certifi → [requests](https://requests.readthedocs.io/en/latest/user/advanced/#ssl-cert-verification). |
+| HTTP timing | `requests` reads the CA variables again on every request; a change takes effect at the next request. |
 | HTTP empty value | An empty variable is skipped; a whitespace-only one is read as a path → [STORAGE.md](STORAGE.md#construction). |
 | S3 lookup | With `verify_ssl` true: `AWS_CA_BUNDLE`, then the profile's `ca_bundle`, then `REQUESTS_CA_BUNDLE`, else certifi → [boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/configuration.html). |
 | S3 profile | The AWS config profile that `AWS_DEFAULT_PROFILE` (else `AWS_PROFILE`) and `AWS_CONFIG_FILE` select, even with static keys. |
 | S3 empty value | The first setting found wins, even when empty; a lower-priority one is then never read; its refusal → [STORAGE.md](STORAGE.md#construction). |
 | S3 `verify_ssl` false | botocore reads none of the CA settings above. |
-| S3 session | Each S3 construction opens a boto3 session of its own: it reads the AWS config file and the variables above again, and neither reads nor changes boto3's process-wide default session. |
+| S3 session | Each S3 construction opens a boto3 session of its own and reads the AWS config file and the variables above again. |
+| S3 default session | An S3 construction neither reads nor changes boto3's process-wide default session. |
 
 ## Maintenance
 

@@ -106,7 +106,8 @@ txstore is packaged for Debian, so its dependencies stay installable from Debian
 | Python | Every Python version Debian testing ships is supported and in CI. |
 | Typing | Stub and typing-only packages are imported only under `TYPE_CHECKING` and stay in the `dev` group. |
 | Generated code | No module is generated code pinned to a runtime version. |
-| Tests | Run offline from the source distribution, with `pytest`, `moto`, and `responses` as the only test-only packages and no dependence on `addopts` or a coverage plugin: the Debian job installs only those, with moto's server extras (`flask`, `flask-cors`), plus `packaging` for the floor check. |
+| Tests | Run offline from the source distribution, with `pytest`, `moto`, and `responses` as the only test-only packages and no dependence on `addopts` or a coverage plugin. |
+| Debian job test packages | The Debian job installs only those test-only packages, with moto's server extras (`flask`, `flask-cors`), plus `packaging` for the floor check. |
 | Debian test set | The Debian package's test set → [Debian package](#debian-package). |
 | Source distribution | Holds `src`, `tests`, `docs`, `scripts`, the root documents, `LICENSE`, `Makefile`, and `uv.lock`, so a distribution build and its tests need no git checkout. |
 | CI | The `debian-testing` job runs `.github/debian-test.sh`: the suite on Debian's packaged dependencies, pip installing only txstore with no index, without `make` or `--strict-backends`; triggers → [quality gates](#quality-gates). |

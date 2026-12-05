@@ -18,7 +18,7 @@ configuration enters. The rules are owned by [STRUCTURE.md](../../STRUCTURE.md#d
 | Reclamation | `txstore/_reclaim.py` | `ReclaimMixin`: footmark classification and reclamation. |
 | History | `txstore/history.py` | Records, retention, `history_lock`. |
 | Wire and time | `txstore/_footmark_wire.py`, `txstore/_timestamp.py` | Pure, dependency-free. |
-| Environment | `txstore/_env.py` | The single `os.environ` reader in txstore's own code; `requests` and botocore read their own → [CONFIG.md](../../CONFIG.md#secrets), [TLS trust](../../CONFIG.md#tls-trust). |
+| Environment | `txstore/_env.py` | The single `os.environ` reader → [STRUCTURE.md](../../STRUCTURE.md#layout); `requests` and botocore read their own → [CONFIG.md](../../CONFIG.md#secrets), [TLS trust](../../CONFIG.md#tls-trust). |
 
 ## Module graph
 

@@ -48,6 +48,15 @@ _PROFILE_AND_CA_VARS = (
 )
 # Unset, botocore falls back to the files under ``~/.aws``.
 _AWS_FILE_VARS = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
+# Set, they route boto3 and requests through an outbound proxy, even to 127.0.0.1.
+_PROXY_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -59,8 +68,8 @@ def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_aws_and_ca_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test in us-east-1 with no AWS profile, config file, or CA bundle variable."""
-    for name in _PROFILE_AND_CA_VARS:
+    """Start every test in us-east-1 with no AWS profile, config file, CA bundle, or proxy."""
+    for name in (*_PROFILE_AND_CA_VARS, *_PROXY_VARS):
         monkeypatch.delenv(name, raising=False)
     for name in _AWS_FILE_VARS:
         monkeypatch.setenv(name, os.devnull)
@@ -80,17 +89,6 @@ def moto_server() -> Iterator[str]:
         import moto.server as moto_server_module
     except ImportError:
         backend_unavailable("moto.server is not installed")
-    # Proxy env vars would otherwise force boto3 through an outbound proxy
-    # and never reach the in-process server.
-    proxy_keys = (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    )
-    saved = {k: os.environ.pop(k, None) for k in proxy_keys}
     server = moto_server_module.ThreadedMotoServer(port=0, verbose=False)
     server.start()
     assert server._server is not None
@@ -99,9 +97,6 @@ def moto_server() -> Iterator[str]:
         yield f"http://127.0.0.1:{port}"
     finally:
         server.stop()
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
 
 
 @pytest.fixture

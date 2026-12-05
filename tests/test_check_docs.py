@@ -2,30 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-import types
 from pathlib import Path
 
 import pytest
+from helpers.scripts import load_script
 
-_REPO = Path(__file__).resolve().parents[1]
-_PATH = _REPO / "scripts" / "check_docs.py"
-
-
-def _load() -> types.ModuleType:
-    name = "check_docs"
-    sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location(name, _PATH)
-    assert spec is not None
-    assert spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-check_docs = _load()
+check_docs = load_script("check_docs")
 
 
 @pytest.fixture

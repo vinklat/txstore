@@ -11,13 +11,14 @@ not copied here.
   `moto_server` fixture; HTTP tests use `responses`.
 - `tests/conftest.py` clears every `TXSTORE_*` variable before each test; a test sets one with
   `monkeypatch.setenv`.
-- `tests/conftest.py` also clears the AWS profile and CA bundle variables, points the AWS config and
-  credentials files at an empty file, and pins `AWS_DEFAULT_REGION` to `us-east-1`, so no test reads
-  the caller's `~/.aws`, region, or trust store.
+- `tests/conftest.py` also clears the AWS profile, CA bundle, and proxy variables, points the AWS
+  config and credentials files at an empty file, and pins `AWS_DEFAULT_REGION` to `us-east-1`, so no
+  test reads the caller's `~/.aws`, region, trust store, or proxy.
 - Shared stubs, the in-memory `MemoryTxnStorage` backend, and history helpers live in
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
 - Build moto-backed storages with `s3_bucket` / `s3_storage` and botocore errors with `client_error`
   from `tests/helpers/s3.py`.
+- Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
 - Import only the private module a test covers; route every other import through the façade.
 - Name test functions `test_<subject>_<scenario>`; parameterize cases that differ only in input,
   with readable ids.
@@ -36,7 +37,7 @@ not copied here.
 | Schemes | Every URL-routable storage scheme has direct backend tests. |
 | Public methods | Every public function and method has a success case; every one that raises has a case per raising condition → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | Contract docs | `tests/test_check_docs.py` runs `scripts/check_docs.py` against the repository. |
-| Debian floors | `tests/test_check_debian_floors.py` runs `scripts/check_debian_floors.py`'s check on faked installed versions → [SETUP.md](SETUP.md#dependency-policy). |
+| Debian floors | `tests/test_check_debian_floors.py` runs `scripts/check_debian_floors.py`'s check and entry point on faked installed versions → [SETUP.md](SETUP.md#dependency-policy). |
 | Diagrams | `tests/test_render_diagrams.py` runs `scripts/render_diagrams.py --check` against the repository → [SETUP.md](SETUP.md#diagrams). |
 | Package contracts | `tests/test_package.py` → [Package contracts](#package-contracts). |
 
@@ -89,7 +90,7 @@ alone. Files that cover a contract surface rather than one module:
 | `test_fs_transactions.py`, `test_s3_transactions.py` | Backend-specific transaction behavior: symlink confinement and the per-path reclaim; ACL carry-over, the batched S3 reclaim, and a locked `prune`. |
 | `test_package.py` | Package contracts → [Package contracts](#package-contracts). |
 | `test_check_docs.py` | `scripts/check_docs.py` checks and a clean run on the repository. |
-| `test_check_debian_floors.py` | `scripts/check_debian_floors.py` within, below floor, above ceiling, missing, and extras skipped. |
+| `test_check_debian_floors.py` | `scripts/check_debian_floors.py` within, below floor, above ceiling, missing, and extras skipped; its exit status, failing on absent requirement metadata. |
 | `test_render_diagrams.py` | `scripts/render_diagrams.py` stamp, checks, render with Docker faked, command line, and a clean check on the repository. |
 | `test_harness.py` | The `--strict-backends` switch of `tests/helpers/backends.py` and its `tests/conftest.py` wiring. |
 

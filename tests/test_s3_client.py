@@ -6,6 +6,7 @@ import io
 import logging
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -149,21 +150,42 @@ def test_grants_all_users_read(grants: list[dict[str, object]], expected: bool) 
     assert grants_all_users_read(grants) is expected  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(("verify", "passed"), [(True, None), (False, False)])
-def test_s3_client_passes_verify_to_boto3(verify: bool, passed: bool | None) -> None:
-    """True reaches boto3 as None, the only value for which botocore runs its CA lookup."""
+@pytest.mark.parametrize(
+    ("verify", "passed"),
+    [
+        pytest.param(True, None, id="true"),
+        pytest.param(False, False, id="false"),
+        pytest.param(None, None, id="none"),
+        pytest.param("", None, id="empty-string"),
+        pytest.param(0, None, id="zero"),
+    ],
+)
+def test_s3_client_passes_verify_to_boto3(verify: object, passed: bool | None) -> None:
+    """Only False turns verification off; anything else reaches boto3 as None, its CA lookup."""
     with patch("txstore._s3_client.Session") as session:
-        S3Client("https://s3.example.invalid", "ak", "sk", verify=verify)
+        S3Client("https://s3.example.invalid", "ak", "sk", verify=verify)  # type: ignore[arg-type]
     assert session.return_value.resource.call_args.kwargs["verify"] is passed
 
 
 def test_s3_client_shares_one_model_loader() -> None:
     """Each client's own session reuses one data loader, whose search path does not grow."""
     first = S3Client("https://s3.example.invalid", "ak", "sk")
-    paths = list(_s3_client._LOADER.search_paths)
+    loader = _s3_client._shared_loader(None)
+    paths = list(loader.search_paths)
     second = S3Client("https://s3.example.invalid", "ak", "sk")
-    assert first._client._loader is second._client._loader is _s3_client._LOADER  # type: ignore[attr-defined]
-    assert _s3_client._LOADER.search_paths == paths
+    assert first._client._loader is second._client._loader is loader  # type: ignore[attr-defined]
+    assert loader.search_paths == paths
+
+
+def test_s3_client_honours_aws_data_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``AWS_DATA_PATH`` leads the search path, and clients with the same value share a loader."""
+    monkeypatch.setenv("AWS_DATA_PATH", str(tmp_path))
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    loader = first._client._loader  # type: ignore[attr-defined]
+    assert loader.search_paths[0] == str(tmp_path)
+    assert second._client._loader is loader  # type: ignore[attr-defined]
+    assert loader is not _s3_client._shared_loader(None)
 
 
 # Buckets

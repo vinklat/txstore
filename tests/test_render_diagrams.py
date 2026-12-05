@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
-import sys
-import types
 from pathlib import Path
 
 import pytest
+from helpers.scripts import load_script
 
-_REPO = Path(__file__).resolve().parents[1]
-_PATH = _REPO / "scripts" / "render_diagrams.py"
 # Non-ASCII on purpose: sources, renders, and PlantUML errors are UTF-8 text.
 _SOURCE = "@startuml\nA -> B : café → hello\n@enduml\n"
 _SVG = '<svg xmlns="http://www.w3.org/2000/svg"><text>café → 日本</text></svg>'
@@ -19,19 +15,7 @@ _STALE = "docs/dev/diagrams/flow.svg: stale; re-run scripts/render_diagrams.py"
 _MISSING = "docs/dev/diagrams/flow.puml: no rendered flow.svg; re-run scripts/render_diagrams.py"
 
 
-def _load() -> types.ModuleType:
-    name = "render_diagrams"
-    sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location(name, _PATH)
-    assert spec is not None
-    assert spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-render_diagrams = _load()
+render_diagrams = load_script("render_diagrams")
 
 
 @pytest.fixture

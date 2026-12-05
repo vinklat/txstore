@@ -182,6 +182,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
             )
+        # `RequestException` subclasses `OSError`, so it is caught first.
         except requests.RequestException as exc:
             # The library's text may quote the URL; `url` holds no credentials, but its query or a
             # malformed form still never reaches the message.

@@ -304,6 +304,16 @@ def test_storage_s3_wraps_a_ca_bundle_path_that_does_not_resolve(
     assert isinstance(raised.value.__cause__, SSLError)
 
 
+def test_storage_s3_constructor_wraps_a_ca_bundle_path_that_does_not_resolve(
+    tcp_listener: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``create_bucket`` sends the constructor's request → STORAGE.md#construction."""
+    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "missing.pem"))
+    with pytest.raises(StorageException, match="Error checking S3 bucket") as raised:
+        StorageS3(f"https://127.0.0.1:{tcp_listener}", "b", "ak", "sk", create_bucket=True)
+    assert isinstance(raised.value.__cause__, SSLError)
+
+
 def test_storage_s3_neither_reads_nor_changes_the_default_boto3_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

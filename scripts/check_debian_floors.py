@@ -37,7 +37,11 @@ def check(requirements: Iterable[str], version_of: Callable[[str], str]) -> list
 
 
 def main() -> int:
-    failed = check(requires("txstore") or [], version)
+    requirements = requires("txstore")
+    if not requirements:
+        print("txstore's metadata lists no requirements to check")
+        return 1
+    failed = check(requirements, version)
     if failed:
         print("Installed versions outside txstore's requirements:", *failed, sep="\n")
         return 1

@@ -53,6 +53,7 @@ dev = [
     "responses>=0.25,<1",
     "mdformat>=1.0,<2",
     "mdformat-gfm>=1.0,<2",
+    "packaging>=22,<27",
 ]
 
 [tool.ruff]

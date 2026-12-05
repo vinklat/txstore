@@ -2,30 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-import types
 from importlib.metadata import PackageNotFoundError
-from pathlib import Path
 
 import pytest
+from helpers.scripts import load_script
 
-_PATH = Path(__file__).resolve().parents[1] / "scripts" / "check_debian_floors.py"
-
-
-def _load() -> types.ModuleType:
-    name = "check_debian_floors"
-    sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location(name, _PATH)
-    assert spec is not None
-    assert spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-check_debian_floors = _load()
+check_debian_floors = load_script("check_debian_floors")
 
 _INSTALLED = {"botocore": "1.43.60", "requests": "2.31.0"}
 
@@ -49,3 +31,26 @@ def _version_of(name: str) -> str:
 )
 def test_check_debian_floors_check(requirement: str, failed: list[str]) -> None:
     assert check_debian_floors.check([requirement], _version_of) == failed
+
+
+@pytest.mark.parametrize(
+    ("requirements", "status", "output"),
+    [
+        pytest.param(["botocore>=1.43.54,<2"], 0, "floors: OK", id="within"),
+        pytest.param(["requests>=2.32,<3"], 1, "requests 2.31.0 <3,>=2.32", id="below-floor"),
+        pytest.param(None, 1, "lists no requirements", id="no-metadata"),
+        pytest.param([], 1, "lists no requirements", id="empty-metadata"),
+    ],
+)
+def test_check_debian_floors_main(
+    requirements: list[str] | None,
+    status: int,
+    output: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Missing requirement metadata fails rather than passing as "floors: OK"."""
+    monkeypatch.setattr(check_debian_floors, "requires", lambda _name: requirements)
+    monkeypatch.setattr(check_debian_floors, "version", _version_of)
+    assert check_debian_floors.main() == status
+    assert output in capsys.readouterr().out

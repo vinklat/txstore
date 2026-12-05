@@ -17,6 +17,7 @@ multipart copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
@@ -85,9 +86,27 @@ class _SearchPaths(list[str]):
             super().append(path)
 
 
-# One botocore data loader for every session: a session's own loader parses the S3 service model
-# again, about 100 ms and 12 MB per construction; the model files do not change within a process.
-_LOADER: Final = Loader(extra_search_paths=_SearchPaths())
+# One botocore data loader per `data_path` for every session: a session's own loader parses the S3
+# service model again, about 50 ms and 12 MB per construction; the model files do not change within
+# a process.
+_LOADERS: Final[dict[str | None, Loader]] = {}
+
+
+def _shared_loader(data_path: str | None) -> Loader:
+    """Return the loader shared by every session with `data_path`, as botocore would build it.
+
+    Args:
+        data_path: The session's ``data_path`` (``AWS_DATA_PATH`` or the config file), whose
+            ``os.pathsep``-separated directories precede the default model directories.
+    """
+    loader = _LOADERS.get(data_path)
+    if loader is None:
+        paths = _SearchPaths(
+            os.path.expanduser(os.path.expandvars(path))
+            for path in (data_path.split(os.pathsep) if data_path else ())
+        )
+        loader = _LOADERS.setdefault(data_path, Loader(extra_search_paths=paths))
+    return loader
 
 
 class _AclArgs(TypedDict, total=False):
@@ -171,8 +190,8 @@ class S3Client:
             endpoint: S3 endpoint URL.
             access_key: Access key id.
             secret_key: Secret access key.
-            verify: True verifies TLS against botocore's CA lookup →
-                [CONFIG.md](CONFIG.md#tls-trust); False disables verification.
+            verify: False disables verification; any other value verifies TLS against
+                botocore's CA lookup → [CONFIG.md](CONFIG.md#tls-trust).
         """
         config = Config(
             connect_timeout=_TIMEOUT_S,
@@ -184,14 +203,16 @@ class S3Client:
         # and boto3's process-wide default session neither leaks in nor changes →
         # [CONFIG.md](CONFIG.md#tls-trust). Only the parsed service models are shared.
         botocore_session = botocore.session.Session()
-        botocore_session.register_component("data_loader", _LOADER)
+        data_path: str | None = botocore_session.get_config_variable("data_path")
+        botocore_session.register_component("data_loader", _shared_loader(data_path))
         self._s3: S3ServiceResource = Session(botocore_session=botocore_session).resource(
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
             # botocore resolves the CA bundle variables only for None; True means certifi alone.
-            verify=None if verify else False,
+            # Only False turns verification off, so a stray non-bool fails closed.
+            verify=False if verify is False else None,
             config=config,
         )
 

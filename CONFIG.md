@@ -14,7 +14,7 @@ their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-
 | -- | -- |
 | Order | Explicit keyword argument, then the `TXSTORE_*` variable, then the default. A `None` argument counts as not given. |
 | Lazy read | A variable is read only when its argument is `None`, so an invalid value fails only a call that falls back to it. |
-| Readers | Only `make_storage` and `HistoryRetention.from_env` read variables; backend constructors and `HistoryRetention(...)` take explicit values only. |
+| Readers | Only `make_storage` and `HistoryRetention.from_env` read `TXSTORE_*` variables; backend constructors and `HistoryRetention(...)` take explicit values for them. Library environment → [Secrets](#secrets), [TLS trust](#tls-trust). |
 | Timing | Variables are read on each call, never at import. |
 | Values | Grammar and failures → [VALIDATION.md](VALIDATION.md#environment-values). |
 

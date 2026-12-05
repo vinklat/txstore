@@ -48,7 +48,7 @@ not copied here.
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | Construction | URL dispatch, missing-host and empty-URL refusal, `create_path`, credential resolution and refusal, a default ACL never becoming the bucket ACL, `NO_ACL`, and URL credential redaction, chained causes included. |
-| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup and the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust), and the empty CA bundle refusal and an unusable bundle path wrapped → [STORAGE.md](STORAGE.md#construction). |
+| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup and the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust), and the empty CA bundle refusal and an unusable HTTP bundle path wrapped → [STORAGE.md](STORAGE.md#construction). |
 | HTTP backend | Redirects refused for every read method, header allowlist, credentials absent from `repr`, logs, and messages. |
 | Transaction wiring | `maybe_transaction` commits on success, discards on failure, is a no-op on a non-transactional storage, and passes its retention policy to the prune. |
 | History records | Appended only for non-empty commits and removed on revert; a malformed record, including one that is no real instant, rejected on load; an id outside the [Record](STORAGE.md#record) `id` range or a bool refused with `ValueError` by `TransactionModel` and `transaction_begin`. |

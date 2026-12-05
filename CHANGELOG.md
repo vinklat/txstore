@@ -9,9 +9,9 @@ release steps → [SETUP.md](SETUP.md#release).
 | -- | -- |
 | S3 CA bundle | Breaking: with `verify_ssl` true, S3 trusts the CA store named by `AWS_CA_BUNDLE`, the AWS profile's `ca_bundle`, or `REQUESTS_CA_BUNDLE` instead of always certifi; check these where set for other tools → [CONFIG.md](CONFIG.md#tls-trust). |
 | S3 AWS environment | Breaking: an AWS environment botocore rejects, such as an unknown AWS profile, an AWS config file that does not parse, or, with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup → `StorageException` from the `StorageS3` constructor instead of a raw botocore error → [STORAGE.md](STORAGE.md#construction). |
-| S3 construction | Each `StorageS3` reads the AWS config file again in a boto3 session of its own instead of boto3's process-wide default, which parsed it once; construction is slower → [CONFIG.md](CONFIG.md#tls-trust). |
+| S3 construction | Breaking: each `StorageS3` opens a boto3 session of its own and reads the AWS config file again instead of using boto3's process-wide default session; settings made through `boto3.setup_default_session` no longer apply, so set them through `AWS_PROFILE`, `AWS_DEFAULT_REGION` or the AWS config file; construction is slower → [CONFIG.md](CONFIG.md#tls-trust). |
 | HTTP CA bundle | Breaking: a `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` path that does not resolve → `StorageException` from the request instead of a raw `OSError`; catch `StorageException` → [STORAGE.md](STORAGE.md#construction). |
-| botocore | Breaking: requires botocore 1.43.54 or later, the first that refuses an empty CA bundle instead of skipping verification; upgrade an older pin, and pip picks a matching boto3 → [STORAGE.md](STORAGE.md#construction). |
+| botocore | Breaking: requires botocore 1.43.54 or later, the first that refuses an empty CA bundle instead of skipping verification; upgrade an older pin, and pip picks a matching boto3 → [SETUP.md](SETUP.md#dependency-policy); the refusal → [STORAGE.md](STORAGE.md#construction). |
 
 ## 0.1.3 - 2026-11-21
 

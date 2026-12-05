@@ -109,10 +109,10 @@ def test_storage_http_follows_the_requests_ca_lookup(
 def test_storage_http_wraps_an_unusable_ca_bundle(
     bundle: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """requests raises a bare `OSError` for the path; it reaches the caller chained →
-    STORAGE.md#construction."""
+    """requests raises a bare `OSError` for the path; the message names the CA bundle and the
+    cause stays chained → STORAGE.md#construction."""
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", bundle)
-    with pytest.raises(StorageException) as excinfo:
+    with pytest.raises(StorageException, match="unusable CA bundle") as excinfo:
         StorageHTTP("https://repo.example.com").get("Release")
     assert type(excinfo.value.__cause__) is OSError
 

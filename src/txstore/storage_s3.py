@@ -209,7 +209,7 @@ class StorageS3(FootmarkMixin, Storage):
             self.prefix,
         )
 
-        with s3_errors("Cannot configure S3 client"):
+        with s3_errors("Error configuring S3 client"):
             self._s3_client = S3Client(self.endpoint, access_token, secret_token, verify=verify)
         # Full key → the verbatim canned ACL written to it in the active transaction, so its
         # internal copies (`_backup`, the staged metadata copy, commit of a PUT footmark)

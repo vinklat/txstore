@@ -91,8 +91,6 @@ def moto_server() -> Iterator[str]:
         "all_proxy",
     )
     saved = {k: os.environ.pop(k, None) for k in proxy_keys}
-    os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
-    os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
     server = moto_server_module.ThreadedMotoServer(port=0, verbose=False)
     server.start()
     assert server._server is not None

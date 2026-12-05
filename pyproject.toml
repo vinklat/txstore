@@ -22,8 +22,7 @@ classifiers = [
 ]
 # Lower bounds track Debian testing → SETUP.md#dependency-policy.
 dependencies = [
-    # Debian pairs python3-boto3 with a newer botocore than boto3's own pin allows, so this floor
-    # tracks Debian's boto3, not the botocore floor; PyPI resolves a matching boto3 by itself.
+    # Tracks Debian's boto3, not the botocore floor → SETUP.md#dependency-policy.
     "boto3>=1.40,<2",
     # 1.43.54 refuses an empty CA bundle, which older botocore reads as no verification
     # → CONFIG.md#tls-trust.

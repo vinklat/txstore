@@ -15,25 +15,7 @@ python3 --version
 python3 -m venv --system-site-packages /tmp/venv
 /tmp/venv/bin/pip install --quiet --no-deps --no-index --no-build-isolation .
 
-# --no-deps skips txstore's floors, so check them against what apt installed. Not `pip check`:
-# Debian pairs boto3 with a newer botocore than boto3's own metadata allows, which it would flag.
-/tmp/venv/bin/python - <<'EOF'
-import sys
-from importlib.metadata import requires, version
-
-from packaging.requirements import Requirement
-
-failed = []
-for line in requires("txstore") or []:
-    req = Requirement(line)
-    if req.marker is not None and not req.marker.evaluate({"extra": ""}):
-        continue
-    installed = version(req.name)
-    if not req.specifier.contains(installed, prereleases=True):
-        failed.append(f"{req.name} {installed} {req.specifier}")
-if failed:
-    sys.exit("Debian versions below txstore's floors:\n" + "\n".join(failed))
-print("floors: OK")
-EOF
+# --no-deps skips txstore's floors, so check them against what apt installed.
+/tmp/venv/bin/python scripts/check_debian_floors.py
 
 /tmp/venv/bin/python -m pytest -q -rs -p no:cacheprovider -o addopts=""

@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import socket
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import boto3.session
 import pytest
 from botocore.exceptions import (
     ClientError,
@@ -24,6 +26,7 @@ from botocore.exceptions import (
     InvalidRegionError,
     ProfileNotFound,
     ResponseStreamingError,
+    SSLError,
 )
 from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
 from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
@@ -139,6 +142,16 @@ def _use_aws_config(text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
 
 
+def _use_aws_env(
+    env: dict[str, str], config: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set `env` and, when given, an AWS config file holding `config`."""
+    if config is not None:
+        _use_aws_config(config, tmp_path, monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
 _PROFILES = "[default]\nca_bundle = /default.pem\n[profile corp]\nca_bundle = /corp.pem\n"
 
 
@@ -187,10 +200,7 @@ def test_storage_s3_follows_the_botocore_ca_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The S3 CA lookup order, with static keys → CONFIG.md#tls-trust."""
-    if config is not None:
-        _use_aws_config(config, tmp_path, monkeypatch)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
+    _use_aws_env(env, config, tmp_path, monkeypatch)
     assert _tls_verify(_offline_storage()) == expected
 
 
@@ -207,41 +217,21 @@ def test_storage_s3_reads_the_aws_config_file_on_each_construction(
 ) -> None:
     """An edit to the config file reaches the next construction → CONFIG.md#tls-trust."""
     _use_aws_config("[default]\nca_bundle = /first.pem\n", tmp_path, monkeypatch)
-    _offline_storage()
+    assert _tls_verify(_offline_storage()) == "/first.pem"
     _use_aws_config("[default]\nca_bundle = /second.pem\n", tmp_path, monkeypatch)
     assert _tls_verify(_offline_storage()) == "/second.pem"
 
 
-@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("verify", [True, False], ids=["verify", "no-verify"])
 @pytest.mark.parametrize(
-    ("env", "config", "cause", "trust_only"),
+    ("env", "config", "cause"),
     [
         pytest.param(
-            {"AWS_CA_BUNDLE": ""}, None, InvalidConfigError, True, id="empty-aws-ca-bundle"
+            {"AWS_PROFILE": "txstore-missing"}, None, ProfileNotFound, id="unknown-profile"
         ),
+        pytest.param({}, "not an ini file\n", ConfigParseError, id="unparseable-config"),
         pytest.param(
-            {"AWS_CA_BUNDLE": "  "}, None, InvalidConfigError, True, id="blank-aws-ca-bundle"
-        ),
-        pytest.param(
-            {"REQUESTS_CA_BUNDLE": ""},
-            None,
-            InvalidConfigError,
-            True,
-            id="empty-requests-ca-bundle",
-        ),
-        pytest.param(
-            {}, "[default]\nca_bundle =\n", InvalidConfigError, True, id="empty-config-ca-bundle"
-        ),
-        pytest.param(
-            {"AWS_PROFILE": "txstore-missing"}, None, ProfileNotFound, False, id="unknown-profile"
-        ),
-        pytest.param({}, "not an ini file\n", ConfigParseError, False, id="unparseable-config"),
-        pytest.param(
-            {"AWS_DEFAULT_REGION": "us east 1"},
-            None,
-            InvalidRegionError,
-            False,
-            id="invalid-region",
+            {"AWS_DEFAULT_REGION": "us east 1"}, None, InvalidRegionError, id="invalid-region"
         ),
     ],
 )
@@ -249,25 +239,80 @@ def test_storage_s3_refuses_a_bad_aws_environment(
     env: dict[str, str],
     config: str | None,
     cause: type[Exception],
-    trust_only: bool,
     verify: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Chained, not raw; an empty or blank CA bundle only when verifying → STORAGE.md#construction.
-
-    The empty-bundle cases guard the botocore floor → pyproject.toml.
-    """
-    if config is not None:
-        _use_aws_config(config, tmp_path, monkeypatch)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    if trust_only and not verify:
-        assert _tls_verify(_offline_storage(verify=False)) is False
-        return
-    with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
+    """Chained, not raw, whatever `verify` is → STORAGE.md#construction."""
+    _use_aws_env(env, config, tmp_path, monkeypatch)
+    with pytest.raises(StorageException, match="Error configuring S3 client") as raised:
         _offline_storage(verify=verify)
     assert isinstance(raised.value.__cause__, cause)
+
+
+_EMPTY_CA_BUNDLES = [
+    pytest.param({"AWS_CA_BUNDLE": ""}, None, id="empty-aws-ca-bundle"),
+    pytest.param({"AWS_CA_BUNDLE": "  "}, None, id="blank-aws-ca-bundle"),
+    pytest.param({"REQUESTS_CA_BUNDLE": ""}, None, id="empty-requests-ca-bundle"),
+    pytest.param({}, "[default]\nca_bundle =\n", id="empty-config-ca-bundle"),
+    pytest.param(
+        {"AWS_CA_BUNDLE": "", "REQUESTS_CA_BUNDLE": "/requests.pem"},
+        None,
+        id="empty-aws-over-requests",
+    ),
+]
+
+
+@pytest.mark.parametrize(("env", "config"), _EMPTY_CA_BUNDLES)
+def test_storage_s3_refuses_an_empty_ca_bundle_when_verifying(
+    env: dict[str, str], config: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first setting wins even when empty → STORAGE.md#construction.
+
+    Guards the botocore floor → pyproject.toml.
+    """
+    _use_aws_env(env, config, tmp_path, monkeypatch)
+    with pytest.raises(StorageException, match="Error configuring S3 client") as raised:
+        _offline_storage()
+    assert isinstance(raised.value.__cause__, InvalidConfigError)
+
+
+@pytest.mark.parametrize(("env", "config"), _EMPTY_CA_BUNDLES)
+def test_storage_s3_ignores_an_empty_ca_bundle_without_verifying(
+    env: dict[str, str], config: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `verify_ssl` false botocore reads no CA setting → CONFIG.md#tls-trust."""
+    _use_aws_env(env, config, tmp_path, monkeypatch)
+    assert _tls_verify(_offline_storage(verify=False)) is False
+
+
+@pytest.fixture
+def tcp_listener() -> Iterator[int]:
+    """A local port that accepts TCP connections and never answers."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        yield server.getsockname()[1]
+
+
+def test_storage_s3_wraps_a_ca_bundle_path_that_does_not_resolve(
+    tcp_listener: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """botocore opens the bundle at a new HTTPS connection → STORAGE.md#construction."""
+    monkeypatch.setenv("AWS_CA_BUNDLE", str(tmp_path / "missing.pem"))
+    storage = StorageS3(f"https://127.0.0.1:{tcp_listener}", "b", "ak", "sk")
+    with pytest.raises(StorageException, match="Error reading S3 object") as raised:
+        storage.get("k")
+    assert isinstance(raised.value.__cause__, SSLError)
+
+
+def test_storage_s3_neither_reads_nor_changes_the_default_boto3_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """→ CONFIG.md#tls-trust."""
+    default = boto3.session.Session(region_name="eu-west-1")
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", default)
+    storage = _offline_storage()
+    assert storage._s3_client._client.meta.region_name == "us-east-1"
+    assert boto3.DEFAULT_SESSION is default
 
 
 # --------------------------------------------------------------------------- #

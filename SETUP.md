@@ -129,7 +129,7 @@ lives on salsa, not in this repository; planned release → [ROADMAP.md](ROADMAP
 | Upstream tarball | The GitHub tarball of tag `vX.Y.Z`, found by `debian/watch`; the `upstream` branch holds imported tarballs only, never upstream git history. |
 | Versions | A PEP 440 pre-release suffix maps to `~` (`0.2.0rc1` → `0.2.0~rc1`), so it sorts before its final; the Debian revision starts at `-1`. |
 | Build | `dh-python` with `pybuild-plugin-pyproject` and Debian's hatchling; the tests run on every Python 3 that unstable ships. |
-| Package tests | The suite without `test_check_docs.py`, `test_render_diagrams.py`, and `test_package.py`, which read `scripts/`, `src/`, and the root documents; the `ci.yml` jobs run them. |
+| Package tests | The suite without `test_check_docs.py`, `test_check_debian_floors.py`, `test_render_diagrams.py`, and `test_package.py`, which read `scripts/`, `src/`, and the root documents; the `ci.yml` jobs run them. |
 | Autopkgtest | `autopkgtest-pkg-pybuild`: the package tests against the installed package. |
 | CI | Salsa CI on the team repository builds the package and runs lintian, autopkgtest, reprotest, and piuparts; here, the `debian-testing` job keeps the [dependency floors](#dependency-policy). |
 | Lintian | No error or warning at `--pedantic`, except `unreleased-changes` while the changelog distribution is `UNRELEASED`. |

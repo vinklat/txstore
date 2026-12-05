@@ -31,11 +31,12 @@ not copied here.
 | -- | -- |
 | Validation | Every rule in `VALIDATION.md` has a success and a failure case. |
 | Coverage | `make test` → [SETUP.md](SETUP.md#test) measures the `[tool.coverage.run]` source package and fails below its branch-coverage `fail_under` in `pyproject.toml`. |
-| Scripts | `scripts/` is outside the coverage source; the Contract docs and Diagrams rows hold its tests. |
+| Scripts | `scripts/` is outside the coverage source; the Contract docs, Diagrams, and Debian floors rows hold its tests. |
 | Configuration | Every `CONFIG.md` setting is asserted in the [resolution order](CONFIG.md#resolution). |
 | Schemes | Every URL-routable storage scheme has direct backend tests. |
 | Public methods | Every public function and method has a success case; every one that raises has a case per raising condition → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | Contract docs | `tests/test_check_docs.py` runs `scripts/check_docs.py` against the repository. |
+| Debian floors | `tests/test_check_debian_floors.py` runs `scripts/check_debian_floors.py`'s check on faked installed versions → [SETUP.md](SETUP.md#dependency-policy). |
 | Diagrams | `tests/test_render_diagrams.py` runs `scripts/render_diagrams.py --check` against the repository → [SETUP.md](SETUP.md#diagrams). |
 | Package contracts | `tests/test_package.py` → [Package contracts](#package-contracts). |
 
@@ -48,7 +49,7 @@ not copied here.
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | Construction | URL dispatch, missing-host and empty-URL refusal, `create_path`, credential resolution and refusal, a default ACL never becoming the bucket ACL, `NO_ACL`, and URL credential redaction, chained causes included. |
-| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup and the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust), and the empty CA bundle refusal and an unusable HTTP bundle path wrapped → [STORAGE.md](STORAGE.md#construction). |
+| Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup, the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust) and its shared data loader → [STYLE.md](STYLE.md#performance), and the empty CA bundle refusal and an unusable bundle path wrapped on each backend → [STORAGE.md](STORAGE.md#construction). |
 | HTTP backend | Redirects refused for every read method, header allowlist, credentials absent from `repr`, logs, and messages. |
 | Transaction wiring | `maybe_transaction` commits on success, discards on failure, is a no-op on a non-transactional storage, and passes its retention policy to the prune. |
 | History records | Appended only for non-empty commits and removed on revert; a malformed record, including one that is no real instant, rejected on load; an id outside the [Record](STORAGE.md#record) `id` range or a bool refused with `ValueError` by `TransactionModel` and `transaction_begin`. |
@@ -88,6 +89,7 @@ alone. Files that cover a contract surface rather than one module:
 | `test_fs_transactions.py`, `test_s3_transactions.py` | Backend-specific transaction behavior: symlink confinement and the per-path reclaim; ACL carry-over, the batched S3 reclaim, and a locked `prune`. |
 | `test_package.py` | Package contracts → [Package contracts](#package-contracts). |
 | `test_check_docs.py` | `scripts/check_docs.py` checks and a clean run on the repository. |
+| `test_check_debian_floors.py` | `scripts/check_debian_floors.py` within, below floor, above ceiling, missing, and extras skipped. |
 | `test_render_diagrams.py` | `scripts/render_diagrams.py` stamp, checks, render with Docker faked, command line, and a clean check on the repository. |
 | `test_harness.py` | The `--strict-backends` switch of `tests/helpers/backends.py` and its `tests/conftest.py` wiring. |
 

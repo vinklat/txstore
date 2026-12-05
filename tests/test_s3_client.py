@@ -157,6 +157,15 @@ def test_s3_client_passes_verify_to_boto3(verify: bool, passed: bool | None) -> 
     assert session.return_value.resource.call_args.kwargs["verify"] is passed
 
 
+def test_s3_client_shares_one_model_loader() -> None:
+    """Each client's own session reuses one data loader, whose search path does not grow."""
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    paths = list(_s3_client._LOADER.search_paths)
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    assert first._client._loader is second._client._loader is _s3_client._LOADER  # type: ignore[attr-defined]
+    assert _s3_client._LOADER.search_paths == paths
+
+
 # Buckets
 
 

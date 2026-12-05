@@ -27,5 +27,5 @@ call path; an activity diagram shows a decision tree. The backend participant is
 | [architecture.md](architecture.md) | Module graph, import directions, load-time cycles, where configuration is read. |
 | [class.md](class.md) | Class model: `Storage`, `FootmarkMixin`, capability stubs, backends. |
 | [transactions.md](transactions.md) | Begin, commit, revert, and discard flows; `maybe_transaction` with history and auto-prune. |
-| [s3.md](s3.md) | The boto3 client wrapper with its per-construction session and CA lookup, construction errors, ACL sidecar, metadata rewrites, error classification, the S3 lock. |
+| [s3.md](s3.md) | The boto3 client wrapper and its session, ACL sidecar, metadata rewrites, error classification, the S3 lock. |
 | [footmark.md](footmark.md) | Footmark tokens and paths, the wire codec, the timestamp text form, and why the last two are frozen. |

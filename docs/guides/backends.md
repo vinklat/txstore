@@ -73,8 +73,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | Error | When |
 | -- | -- |
 | `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
-| `StorageException` (S3 construction) | AWS settings botocore rejects (an unknown profile, a config file that does not parse, an invalid region), or, with `verify_ssl` on, an empty or whitespace-only CA bundle setting that wins the lookup → [STORAGE.md](../../STORAGE.md#construction). |
-| `StorageException` (at a request) | With `verify_ssl` on, a CA bundle path that does not resolve: HTTP checks it on every HTTPS request, S3 when it opens a new HTTPS connection, which with `create_path=True` is during `make_storage` → [STORAGE.md](../../STORAGE.md#construction). |
+| `StorageException` (AWS or CA settings) | AWS or CA bundle settings the library refuses: S3 settings at construction, a CA bundle path at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |

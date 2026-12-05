@@ -142,7 +142,7 @@ def test_make_storage_s3_missing_credentials(kwargs: dict[str, Any], missing: st
 def test_make_storage_s3_refuses_a_bad_aws_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """`StorageS3` is not patched, so botocore's refusal reaches the caller chained."""
     monkeypatch.setenv("AWS_PROFILE", "txstore-missing")
-    with pytest.raises(StorageException, match="Cannot configure S3 client") as raised:
+    with pytest.raises(StorageException, match="Error configuring S3 client") as raised:
         make_storage(_S3_URL, **_CREDS)
     assert isinstance(raised.value.__cause__, ProfileNotFound)
 

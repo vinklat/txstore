@@ -20,10 +20,12 @@ import logging
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
+import botocore.session
 from boto3.s3.transfer import TransferConfig
 from boto3.session import Session
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.loaders import Loader
 
 if TYPE_CHECKING:
     from botocore.response import StreamingBody
@@ -69,6 +71,23 @@ _TOTAL_MAX_ATTEMPTS = 3
 _UPLOAD_CONCURRENCY = 10
 _UPLOAD_PART_SIZE = 50 * MIB
 _UPLOAD_MULTIPART_THRESHOLD = 100 * MIB
+
+
+class _SearchPaths(list[str]):
+    """A loader search path that ignores a path it already holds.
+
+    Each boto3 session appends its resource model directory to its loader's search path, so a
+    loader shared by many sessions would otherwise grow by one entry per session.
+    """
+
+    def append(self, path: str) -> None:
+        if path not in self:
+            super().append(path)
+
+
+# One botocore data loader for every session: a session's own loader parses the S3 service model
+# again, about 100 ms and 12 MB per construction; the model files do not change within a process.
+_LOADER: Final = Loader(extra_search_paths=_SearchPaths())
 
 
 class _AclArgs(TypedDict, total=False):
@@ -163,8 +182,10 @@ class S3Client:
         )
         # A session of its own: each construction reads the AWS config file and variables again,
         # and boto3's process-wide default session neither leaks in nor changes →
-        # [CONFIG.md](CONFIG.md#tls-trust).
-        self._s3: S3ServiceResource = Session().resource(
+        # [CONFIG.md](CONFIG.md#tls-trust). Only the parsed service models are shared.
+        botocore_session = botocore.session.Session()
+        botocore_session.register_component("data_loader", _LOADER)
+        self._s3: S3ServiceResource = Session(botocore_session=botocore_session).resource(
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,

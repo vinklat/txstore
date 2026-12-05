@@ -190,6 +190,20 @@ def test_s3_client_honours_aws_data_path(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert loader is not _s3_client._shared_loader(None)
 
 
+def test_s3_client_expands_aws_data_path_at_each_construction(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A variable named in ``AWS_DATA_PATH`` is read again, even with its loader cached."""
+    monkeypatch.setenv("AWS_DATA_PATH", "$TXSTORE_TEST_MODELS")
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", str(tmp_path / "a"))
+    first = S3Client("https://s3.example.invalid", "ak", "sk")
+    monkeypatch.setenv("TXSTORE_TEST_MODELS", str(tmp_path / "b"))
+    second = S3Client("https://s3.example.invalid", "ak", "sk")
+    loader = second._client._loader  # type: ignore[attr-defined]
+    assert loader.search_paths[0] == str(tmp_path / "b")
+    assert loader is not first._client._loader  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize(
     "data_path",
     [

@@ -85,26 +85,28 @@ class _SearchPaths(list[str]):
             super().append(path)
 
 
-# One botocore data loader per `data_path` for every session: a session's own loader parses the S3
-# service model again, about 50 ms and 12 MB per construction; the model files do not change within
-# a process.
-_LOADERS: Final[dict[str | None, Loader]] = {}
+# One botocore data loader per expanded search path for every session: a session's own loader
+# parses the S3 service model again, about 50 ms and 12 MB per construction; the model files do not
+# change within a process.
+_LOADERS: Final[dict[tuple[str, ...], Loader]] = {}
 
 
 def _shared_loader(data_path: str | None) -> Loader:
-    """Return the loader shared by every session with `data_path`, as botocore would build it.
+    """Return the loader shared by every session with the search path `data_path` expands to.
 
     Args:
         data_path: The session's ``data_path`` (``AWS_DATA_PATH`` or the config file), whose
             ``os.pathsep``-separated directories precede the default model directories.
     """
-    loader = _LOADERS.get(data_path)
+    # botocore's own factory expands `data_path` against the current environment and adds the
+    # default directories; it parses no model, so it runs on every call to key the cache.
+    search_paths = tuple(create_loader(data_path).search_paths)
+    loader = _LOADERS.get(search_paths)
     if loader is None:
-        # botocore's own factory expands `data_path` and adds the default directories; only the
-        # search path list is swapped for one that ignores repeated session appends.
-        paths = _SearchPaths(create_loader(data_path).search_paths)
+        # Only the search path list is swapped for one that ignores repeated session appends.
+        paths = _SearchPaths(search_paths)
         loader = _LOADERS.setdefault(
-            data_path, Loader(extra_search_paths=paths, include_default_search_paths=False)
+            search_paths, Loader(extra_search_paths=paths, include_default_search_paths=False)
         )
     return loader
 

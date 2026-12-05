@@ -233,6 +233,12 @@ def test_storage_s3_reads_the_aws_config_file_on_each_construction(
         pytest.param(
             {"AWS_DEFAULT_REGION": "us east 1"}, None, InvalidRegionError, id="invalid-region"
         ),
+        pytest.param(
+            {"AWS_CSM_ENABLED": "true", "AWS_CSM_PORT": "not-a-port"},
+            None,
+            ValueError,
+            id="invalid-csm-port",
+        ),
     ],
 )
 def test_storage_s3_refuses_a_bad_aws_environment(

@@ -50,6 +50,8 @@ _PROFILE_AND_CA_VARS = (
 _AWS_FILE_VARS = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
 # Set, it puts the caller's service model directories ahead of botocore's own.
 _AWS_DATA_PATH_VAR = "AWS_DATA_PATH"
+# Set, they turn on botocore's client-side monitoring, whose port is read at construction.
+_AWS_CSM_VARS = ("AWS_CSM_ENABLED", "AWS_CSM_PORT", "AWS_CSM_HOST", "AWS_CSM_CLIENT_ID")
 # Set, they route boto3 and requests through an outbound proxy, even to 127.0.0.1.
 _PROXY_VARS = (
     "HTTP_PROXY",
@@ -71,7 +73,7 @@ def _isolate_txstore_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _isolate_aws_and_ca_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test in us-east-1 with no AWS profile, files, data path, CA bundle, or proxy."""
-    for name in (*_PROFILE_AND_CA_VARS, _AWS_DATA_PATH_VAR, *_PROXY_VARS):
+    for name in (*_PROFILE_AND_CA_VARS, _AWS_DATA_PATH_VAR, *_AWS_CSM_VARS, *_PROXY_VARS):
         monkeypatch.delenv(name, raising=False)
     for name in _AWS_FILE_VARS:
         monkeypatch.setenv(name, os.devnull)

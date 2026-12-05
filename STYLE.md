@@ -36,7 +36,7 @@ Owns: coding conventions, logging rules, and performance rules; prevails on styl
 | Large objects | Stream with `get_stream`, `put_stream`, and `transfer`; never load an object just to digest it → [STORAGE.md](STORAGE.md#storage-abi). |
 | Digests | Reuse `ChecksumOpen` for in-flight calculation → [STORAGE.md](STORAGE.md#digests). |
 | Listings | List hidden objects once, pass the `listing` to every `find_*` classifier, and hand the paths found to the forget call → [STORAGE.md](STORAGE.md#lifecycle). |
-| S3 construction | Each S3 construction opens a session of its own → [CONFIG.md](CONFIG.md#tls-trust); sessions whose botocore `data_path` expands to the same search path share one data loader, so a construction never parses the service model again. |
+| S3 construction | Sessions whose botocore `data_path` expands to the same search path share one data loader, so a construction never parses the service model again; session lifecycle → [CONFIG.md](CONFIG.md#tls-trust). |
 | Batching | Delete many S3 keys through `_obj_reclaim_delete_many`, never one `DeleteObject` per key → [STORAGE.md](STORAGE.md#backend-primitives). |
 
 ## Maintenance

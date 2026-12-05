@@ -14,7 +14,7 @@ their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-
 | -- | -- |
 | Order | Explicit keyword argument, then the `TXSTORE_*` variable, then the default. A `None` argument counts as not given. |
 | Lazy read | A variable is read only when its argument is `None`, so an invalid value fails only a call that falls back to it. |
-| Readers | Only `make_storage` and `HistoryRetention.from_env` read `TXSTORE_*` variables; backend constructors and `HistoryRetention(...)` take explicit values for them. Library environment → [Secrets](#secrets), [TLS trust](#tls-trust). |
+| Readers | Only `make_storage` and `HistoryRetention.from_env` read `TXSTORE_*` variables; backend constructors and `HistoryRetention(...)` take explicit values for them. |
 | Timing | Variables are read on each call, never at import. |
 | Values | Grammar and failures → [VALIDATION.md](VALIDATION.md#environment-values). |
 
@@ -81,7 +81,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - The HTTP backend sends URL userinfo as Basic auth on URLs stripped of it, so no `requests` error
   or chained cause quotes the credentials.
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
-  userinfo, and routes through `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`.
+  userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
+  `ALL_PROXY` / `NO_PROXY` included.
 - The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP

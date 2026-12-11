@@ -81,6 +81,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
 | Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`, and no cookie crosses a hop. | — |
 | TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
+| Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
 | Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target as the Target row resolves it, redacted and capped at 256 characters, or a `<...>` placeholder when no single `Location` passes the Form row and parses. | — |
 | Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
 | Warned origins | An instance remembers 64 warned origins; past them every refusal warns, so a server naming ever new origins cannot silence a later one. | — |

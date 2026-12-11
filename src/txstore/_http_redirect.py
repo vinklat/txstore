@@ -239,8 +239,9 @@ def _parse_entry(entry: object) -> _Prefix:
 def _entry_problem(entry: str) -> str:
     """Return why an allow-list entry is refused, or `""` when it is valid.
 
-    The rules overlap the target checks of `_resolve` but differ on purpose: an entry takes no
-    query and no IP host, and is never sent, so it has no wire form to agree with.
+    The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry. The
+    rest differ on purpose: an entry takes no query and no IP host, and is never sent, so its
+    path encoding is checked as written, while `_resolve` checks the path `requests` sends.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"

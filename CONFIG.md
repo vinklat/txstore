@@ -80,7 +80,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   the S3 settings, never in a key.
 - Prefer the variables, or a caller's secret store, to literals in code.
 - The HTTP backend sends URL userinfo as Basic auth on URLs stripped of it, so no `requests` error
-  or chained cause quotes the credentials.
+  or chained cause quotes the credentials; nor does a chained cause quote the query of a followed
+  redirect target → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
   `ALL_PROXY` / `NO_PROXY` included.

@@ -996,7 +996,7 @@ def test_storage_http_failure_after_a_redirect_never_chains_the_target_query() -
 
 @responses.activate
 @_READ_METHODS
-def test_storage_http_streams_every_hop_and_never_reads_a_redirect_body(
+def test_storage_http_streams_every_hop_and_closes_a_redirect_unread(
     method: str, verb: str
 ) -> None:
     """`requests` would read a redirect body to fill `Response.next`, whatever its size."""
@@ -1007,7 +1007,19 @@ def test_storage_http_streams_every_hop_and_never_reads_a_redirect_body(
     redirect = responses.calls[0].response
     assert isinstance(redirect, requests.Response)
     assert redirect.raw.tell() == 0
+    assert redirect.raw.closed
     assert redirect.next is None
+
+
+@responses.activate
+@pytest.mark.parametrize("method", ["get_metadata", "exists"])
+def test_storage_http_closes_a_streamed_head_answer(method: str) -> None:
+    """A streamed `HEAD` answer holds its connection until it is closed."""
+    responses.add(responses.HEAD, f"{_REPO}/f")
+    getattr(StorageHTTP(_REPO), method)("f")
+    answer = responses.calls[0].response
+    assert isinstance(answer, requests.Response)
+    assert answer.raw.closed
 
 
 @responses.activate
@@ -1125,6 +1137,7 @@ def test_storage_http_refuses_a_redirect_without_reading_its_body() -> None:
     redirect = responses.calls[0].response
     assert isinstance(redirect, requests.Response)
     assert redirect.raw.tell() == 0
+    assert redirect.raw.closed
 
 
 @responses.activate

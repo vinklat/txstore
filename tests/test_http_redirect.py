@@ -211,6 +211,9 @@ def test_check_redirect_refuses_anything_but_one_non_empty_location(
         pytest.param(
             "https://repo.example/debian//../x", "https://repo.example/debian/x", id="wire-dots"
         ),
+        pytest.param(
+            "https://cdn.example:0/debian/a", "https://cdn.example/debian/a", id="port-zero"
+        ),
     ],
 )
 def test_check_redirect_follows_an_approved_target(location: str, expected: str) -> None:
@@ -222,6 +225,12 @@ def test_check_redirect_matches_an_entry_on_a_port_only_on_that_port() -> None:
     assert _check("https://cdn.example:8443/x", policy=policy) == "https://cdn.example:8443/x"
     with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("https://cdn.example/x", policy=policy)
+
+
+def test_check_redirect_matches_an_entry_on_port_zero_on_the_default_port() -> None:
+    """`requests` drops `:0` from the URL it sends, so port 0 counts as the default."""
+    policy = RedirectPolicy(allow=("https://cdn.example:0/x",))
+    assert _check("https://cdn.example/x/f", policy=policy) == "https://cdn.example/x/f"
 
 
 def test_check_redirect_matches_an_entry_on_the_root_on_the_whole_host() -> None:
@@ -370,6 +379,14 @@ def test_check_redirect_from_plain_http_refuses_anything_but_the_upgrade(locatio
         _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
 
 
+def test_check_redirect_from_plain_http_on_port_zero_upgrades_to_the_same_url() -> None:
+    current = "http://repo.example:0/debian/dists/Release?x=1"
+    assert (
+        _check("https://repo.example/debian/dists/Release?x=1", base=_HTTP_BASE, current=current)
+        == "https://repo.example/debian/dists/Release?x=1"
+    )
+
+
 def test_check_redirect_from_plain_http_compares_the_paths_requests_sends() -> None:
     """`requests` sends the current `%2e%2e` as written but resolves the target's `..`."""
     with pytest.raises(RedirectRefused, match="same URL over https"):
@@ -416,6 +433,8 @@ def test_check_redirect_under_an_http_base_on_another_port_has_no_https_form() -
     [
         ("https://repo.example/debian", "https://repo.example/debian/x", True),
         ("https://repo.example/debian", "https://REPO.example:443/other", True),
+        ("https://repo.example/debian", "https://repo.example:0/x", True),
+        ("https://repo.example:0/debian", "https://repo.example/x", True),
         ("https://repo.example/debian", "https://repo.example:8443/debian/x", False),
         ("https://repo.example/debian", "https://cdn.example/debian/x", False),
         ("http://repo.example/debian", "http://repo.example/debian/x", True),

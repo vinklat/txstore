@@ -16,7 +16,7 @@ Owns: directories, module ownership, the public façade, and internal import dir
 | `src/txstore/_reclaim.py` | `ReclaimMixin`: footmark classification and reclamation, inherited by `FootmarkMixin` → [STORAGE.md](STORAGE.md#lifecycle). |
 | `src/txstore/history.py` | `TransactionHistory`, `HistoryRetention`, `history_lock`, `maybe_transaction`. |
 | `src/txstore/footmark.py` | `ObjectFootmark`, `ObjectOperation`, token build and parse, footmark path build and split. |
-| `src/txstore/_http_redirect.py` | `RedirectPolicy` and the per-hop redirect check of `StorageHTTP` → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| `src/txstore/_http_redirect.py` | `RedirectPolicy`, the per-hop redirect check of `StorageHTTP`, and the origins its credentials go to → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `src/txstore/hexdigest.py`, `metrics.py`, `url.py` | Digests, per-instance counters, URL and path helpers: the scheme table behind `get_supported_schemes()` and `parse_storage_url()`, `parse_s3_url_path()`, `redact_url`. |
 | `src/txstore/_footmark_wire.py` | Footmark wire codec → [STORAGE.md](STORAGE.md#footmarks). |
 | `src/txstore/_timestamp.py` | `Timestamp` → [STORAGE.md](STORAGE.md#timestamps). |

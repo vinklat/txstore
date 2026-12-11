@@ -20,7 +20,14 @@ from urllib.parse import SplitResult, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 
-from txstore.url import has_unsafe_encoding, parse_url, redact_url, url_path_under
+from txstore.url import (
+    has_query_or_fragment,
+    has_unsafe_encoding,
+    parse_url,
+    redact_url,
+    strip_userinfo,
+    url_path_under,
+)
 
 # Hops one read may follow; the next redirect is refused.
 MAX_REDIRECTS: Final = 5
@@ -28,6 +35,7 @@ MAX_REDIRECTS: Final = 5
 FOLLOWED_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 # Longest target a refusal names, so a server cannot flood a log line.
 _SHOWN_MAX: Final = 256
+_UNPARSEABLE: Final = "<unparseable URL>"
 
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 # A DNS name or a bracketed IPv6 literal, lowercased; `%` is excluded, since `requests` decodes a
@@ -37,10 +45,30 @@ _HOST = re.compile(r"[a-z0-9.-]+|\[[0-9a-f:.]+\]", re.ASCII)
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
 # Whitespace, C0 controls, DEL, and backslash: none appears in a `Location` that is followed.
 _UNSAFE_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
-# C0 controls and DEL, which `urljoin` would drop before a message shows the target.
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 # A last host label resolvers read as a number: `127.1`, `2130706433`, `0x7f.1`.
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII | re.IGNORECASE)
+
+_Origin = tuple[str, str, int | None]
+
+
+class RedirectRefused(ValueError):
+    """A hop `check_redirect` refuses.
+
+    Attributes:
+        reason: Why the hop is refused; it never names the target.
+        target: The target as a message shows it: redacted, capped, or a `<...>` placeholder.
+        origin: Scheme, host, and default-filled port of the target, or the placeholder.
+    """
+
+    def __init__(self, reason: str, target: str, origin: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.target = target
+        self.origin = origin
+
+
+class _Refusal(Exception):
+    """A reason to refuse a hop, raised inside this module and never past `check_redirect`."""
 
 
 class _Prefix(NamedTuple):
@@ -52,22 +80,43 @@ class _Prefix(NamedTuple):
 
     def covers(self, target: _Target) -> bool:
         """Return True when `target` is on this origin and its path stays under the prefix."""
-        return (
-            (target.host, target.port) == (self.host, self.port)
-            and url_path_under(target.path, self.path)
-            and url_path_under(target.wire_path, self.path)
+        return (target.host, target.port) == (self.host, self.port) and url_path_under(
+            target.path, self.path
         )
 
 
 class _Target(NamedTuple):
-    """A redirect target validated as urllib and `requests` both read it."""
+    """A redirect target as `requests` sends it, after urllib agreed on its origin.
+
+    Attributes:
+        url: The URL `requests` prepares, without fragment.
+        host: Lowercased host, bracketed for IPv6.
+        port: Port, the https default filled in.
+        path: Path as sent, dot segments resolved and escapes normalized by `requests`.
+        query: Query as sent.
+    """
 
     url: str
     host: str
     port: int
     path: str
     query: str
-    wire_path: str
+
+
+class _Located(NamedTuple):
+    """The single `Location` resolved against the URL it answered, as one parse reads it.
+
+    Attributes:
+        url: The resolved target, fragment dropped; `""` when it does not resolve.
+        problem: Why it does not resolve; `""` when it does.
+        shown: The target as a message shows it, or a `<...>` placeholder.
+        origin: The key a refusal warning is deduplicated on.
+    """
+
+    url: str
+    problem: str
+    shown: str
+    origin: str
 
 
 @dataclass(frozen=True)
@@ -80,22 +129,23 @@ class RedirectPolicy:
     Attributes:
         allow: `https://host[:port][/path]` prefixes a redirect may also lead to; a target matches
             an entry on the same host and port, with its path on a segment boundary under the
-            entry's path.
+            entry's path. Any sequence of strings is kept as a tuple.
     """
 
-    allow: tuple[str, ...] = ()
+    allow: Sequence[str] = ()
     _prefixes: tuple[_Prefix, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate every allow-list entry → [VALIDATION.md](VALIDATION.md#http-redirects).
 
         Raises:
-            ValueError: If `allow` is a string rather than a sequence of them, or an entry is not
-                an `https` URL naming a DNS host, or carries userinfo, a query, a fragment, a dot
-                segment, or `;params`; the message names the entry redacted.
+            ValueError: If `allow` is a string or not a sequence, or an entry is not an `https`
+                URL naming a DNS host, or carries userinfo, a query, a fragment, a dot segment,
+                or `;params`; the message names the entry redacted.
         """
-        if isinstance(self.allow, str | bytes) or not isinstance(self.allow, tuple | list):
-            raise ValueError("redirect allow-list must be a tuple of URL prefixes")
+        if isinstance(self.allow, str | bytes) or not isinstance(self.allow, Sequence):
+            raise ValueError("redirect allow-list must be a sequence of URL prefixes, not a string")
+        # Frozen: the dataclass idiom for fields set after `__init__`.
         object.__setattr__(self, "allow", tuple(self.allow))
         object.__setattr__(self, "_prefixes", tuple(_parse_entry(entry) for entry in self.allow))
 
@@ -106,7 +156,7 @@ class RedirectPolicy:
 
 def _host_of(netloc: str) -> str:
     """Return the lowercased host of an authority: bracketed for IPv6, without port or userinfo."""
-    netloc = netloc.rpartition("@")[2]
+    netloc = strip_userinfo(netloc)
     if netloc.startswith("["):
         return netloc[: netloc.find("]") + 1].lower()
     return netloc.partition(":")[0].lower()
@@ -127,27 +177,34 @@ def _is_ip_literal(host: str) -> bool:
     return True
 
 
-def _origin(parts: SplitResult) -> tuple[str, str, int | None]:
-    """Return `(scheme, host, port)` of a split URL, its default port filled in."""
+def _origin(parts: SplitResult) -> _Origin:
+    """Return `(scheme, host, port)` of a split URL, its default port filled in.
+
+    Port 0 counts as the default port, as `requests` drops it from the URL it sends.
+    """
     scheme = parts.scheme.lower()
     return scheme, _host_of(parts.netloc), parts.port or _DEFAULT_PORTS.get(scheme)
 
 
-def _base_https(base_url: str) -> _Prefix | None:
-    """Return the https origin and path prefix of the base URL.
+def _https_form(origin: _Origin) -> tuple[str, int] | None:
+    """Return the `(host, port)` an origin reaches over `https`, or None when it has no such form.
 
-    A plain `http` base on its default port counts as its `https` form, the origin its upgrade
-    leads to; on any other port it has none.
+    An `https` origin is its own form; a plain `http` origin on its default port has the upgrade to
+    the `https` default port; any other origin has none.
     """
+    scheme, host, port = origin
+    if scheme == "https" and port is not None:
+        return host, port
+    if scheme == "http" and port == _DEFAULT_PORTS["http"]:
+        return host, _DEFAULT_PORTS["https"]
+    return None
+
+
+def _base_https(base_url: str) -> _Prefix | None:
+    """Return the https origin and path prefix of the base URL, or None when it has none."""
     parts = urlsplit(base_url.rstrip("/") + "/")
-    scheme, host, port = _origin(parts)
-    if scheme == "http":
-        if port != _DEFAULT_PORTS["http"]:
-            return None
-        port = _DEFAULT_PORTS["https"]
-    if port is None:
-        return None
-    return _Prefix(host, port, unquote(parts.path))
+    https = _https_form(_origin(parts))
+    return None if https is None else _Prefix(*https, unquote(parts.path))
 
 
 def is_base_origin(base_url: str, url: str) -> bool:
@@ -172,18 +229,22 @@ def _parse_entry(entry: object) -> _Prefix:
         raise ValueError(f"redirect allow-list entry is not a string: {type(entry).__name__}")
     reason = _entry_problem(entry)
     if reason:
-        shown = redact_url(entry) if entry.isascii() else "<unparseable URL>"
+        shown = redact_url(entry) if entry.isascii() else _UNPARSEABLE
         raise ValueError(f"Invalid redirect allow-list entry {shown!r}: {reason}")
     parts = urlsplit(entry)
-    path = unquote(parts.path)
-    return _Prefix(_host_of(parts.netloc), parts.port or 443, path.rstrip("/") + "/")
+    port = parts.port or _DEFAULT_PORTS["https"]
+    return _Prefix(_host_of(parts.netloc), port, unquote(parts.path).rstrip("/") + "/")
 
 
 def _entry_problem(entry: str) -> str:
-    """Return why an allow-list entry is refused, or `""` when it is valid."""
+    """Return why an allow-list entry is refused, or `""` when it is valid.
+
+    The rules overlap the target checks of `_resolve` but differ on purpose: an entry takes no
+    query and no IP host, and is never sent, so it has no wire form to agree with.
+    """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
-    if "?" in entry or "#" in entry:
+    if has_query_or_fragment(entry):
         return "it carries a query or fragment"
     try:
         parse_url(entry)
@@ -206,130 +267,146 @@ def _entry_problem(entry: str) -> str:
     return ""
 
 
-def shown_target(current_url: str, locations: Sequence[str]) -> str:
-    """Return the redirect target for a message: redacted, fragment dropped, length-capped.
-
-    Args:
-        current_url: URL the redirect answered.
-        locations: Every `Location` header value of the response.
-
-    Returns:
-        The target as `redact_url` shows it, or a `<...>` placeholder when there is no single
-        ASCII `Location` that resolves.
-    """
-    if len(locations) != 1:
-        return "<no Location>" if not locations else "<several Location headers>"
-    if not locations[0].isascii() or _CONTROL_CHARS.search(locations[0]):
-        return "<unparseable URL>"
-    try:
-        target = urljoin(current_url, locations[0])
-    except ValueError:
-        return "<unparseable URL>"
-    shown = redact_url(target.partition("#")[0])
-    return shown if len(shown) <= _SHOWN_MAX else shown[:_SHOWN_MAX] + "..."
-
-
 def check_redirect(
-    policy: RedirectPolicy,
+    policy: RedirectPolicy | None,
     base_url: str,
     current_url: str,
     status: int,
     locations: Sequence[str],
+    hops: int,
 ) -> str:
     """Return the URL of the next hop, or refuse it → [VALIDATION.md](VALIDATION.md#http-redirects).
 
     Args:
-        policy: The redirect policy of the storage.
+        policy: The redirect policy of the storage; `None` refuses every hop.
         base_url: Base URL of the storage, without userinfo.
         current_url: URL the redirect answered.
         status: Redirect status code.
         locations: Every `Location` header value of the response.
+        hops: Redirects already followed for this read.
 
     Returns:
         The next URL to request, as `requests` prepares it: `https`, no userinfo or fragment.
 
     Raises:
-        ValueError: With the reason the hop is refused; the message never names the target.
+        RedirectRefused: With the reason, and the target as a message shows it.
     """
+    located = _locate(current_url, locations)
+    try:
+        return _decide(policy, base_url, current_url, status, hops, located)
+    except _Refusal as exc:
+        raise RedirectRefused(str(exc), located.shown, located.origin) from None
+
+
+def _decide(
+    policy: RedirectPolicy | None,
+    base_url: str,
+    current_url: str,
+    status: int,
+    hops: int,
+    located: _Located,
+) -> str:
+    """Return the next URL, or raise `_Refusal` with the first rule the hop breaks."""
+    if policy is None:
+        raise _Refusal("redirects are not followed")
+    if hops >= MAX_REDIRECTS:
+        raise _Refusal(f"more than {MAX_REDIRECTS} redirects")
     if status not in FOLLOWED_STATUSES:
-        raise ValueError(f"status {status} is not a followed redirect")
-    if len(locations) != 1:
-        raise ValueError("no Location header" if not locations else "several Location headers")
-    target = _resolve(current_url, locations[0])
-    current = urlsplit(current_url)
-    if current.scheme.lower() == "http":
-        if not _is_upgrade(current, target):
-            raise ValueError("plain http redirects only to the same URL over https")
+        raise _Refusal(f"status {status} is not a followed redirect")
+    if located.problem:
+        raise _Refusal(located.problem)
+    target = _resolve(located.url)
+    if urlsplit(current_url).scheme.lower() == "http":
+        if not _is_upgrade(current_url, target):
+            raise _Refusal("plain http redirects only to the same URL over https")
         return target.url
     base = _base_https(base_url)
     if base is not None and base.covers(target):
         return target.url
+    # Allow-list entries name no IP host, so `_allows` refuses it too; this names the reason.
     if _is_ip_literal(target.host):
-        raise ValueError("target host is an IP address outside the base origin")
+        raise _Refusal("target host is an IP address outside the base origin")
     if policy._allows(target):
         return target.url
-    raise ValueError("target is outside the base URL and every allowed prefix")
+    raise _Refusal("target is outside the base URL and every allowed prefix")
 
 
-def _is_upgrade(current: SplitResult, target: _Target) -> bool:
-    """Return True when `target` is `current` over `https` on the default ports."""
-    return (
-        (current.port or _DEFAULT_PORTS["http"]) == _DEFAULT_PORTS["http"]
-        and (target.host, target.port) == (_host_of(current.netloc), _DEFAULT_PORTS["https"])
-        and unquote(target.path) == unquote(current.path or "/")
-        and target.query == current.query
-    )
-
-
-def _resolve(current_url: str, location: str) -> _Target:
-    """Resolve and validate one `Location` value against the URL it answered.
-
-    Raises:
-        ValueError: With the reason the target is refused.
-    """
+def _locate(current_url: str, locations: Sequence[str]) -> _Located:
+    """Resolve the single `Location` value against the URL it answered, checking its form."""
+    if len(locations) != 1:
+        placeholder = "<no Location>" if not locations else "<several Location headers>"
+        reason = "no Location header" if not locations else "several Location headers"
+        return _Located("", reason, placeholder, placeholder)
+    location = locations[0]
     if not location or not location.isascii() or _UNSAFE_CHARS.search(location):
-        raise ValueError(
+        return _unresolved(
             "Location is empty, not ASCII, or holds whitespace, a control character, or a backslash"
         )
     scheme = _SCHEME.match(location)
     # `https:host/x` is a path relative to the current URL to urllib, and a host to others.
     if scheme and not location[scheme.end() :].startswith("//"):
-        raise ValueError("Location names a scheme without '//'")
+        return _unresolved("Location names a scheme without '//'")
     try:
-        joined = urljoin(current_url, location)
+        joined = urljoin(current_url, location).partition("#")[0]
         parse_url(joined)
     except ValueError:
-        raise ValueError("target does not parse") from None
-    parts = urlsplit(joined)
+        return _unresolved("target does not parse")
+    shown = redact_url(joined)
+    if len(shown) > _SHOWN_MAX:
+        shown = shown[:_SHOWN_MAX] + "..."
+    scheme_name, host, port = _origin(urlsplit(joined))
+    return _Located(joined, "", shown, f"{scheme_name}://{host}:{port}")
+
+
+def _unresolved(problem: str) -> _Located:
+    """Return a `_Located` for a `Location` that does not resolve to a URL to show."""
+    return _Located("", problem, _UNPARSEABLE, _UNPARSEABLE)
+
+
+def _is_upgrade(current_url: str, target: _Target) -> bool:
+    """Return True when `target` is `current_url` over `https`, both as `requests` sends them."""
+    wire = _prepared(current_url)
+    return (
+        _https_form(_origin(urlsplit(current_url))) == (target.host, target.port)
+        and unquote(target.path) == unquote(wire.path or "/")
+        and target.query == wire.query
+    )
+
+
+def _resolve(url: str) -> _Target:
+    """Validate a resolved target and return it as `requests` will send it.
+
+    Raises:
+        _Refusal: With the reason the target is refused.
+    """
+    parts = urlsplit(url)
     if parts.scheme.lower() != "https":
-        raise ValueError("target is not https")
+        raise _Refusal("target is not https")
     if "@" in parts.netloc:
-        raise ValueError("target carries userinfo")
+        raise _Refusal("target carries userinfo")
     host = _host_of(parts.netloc)
     if not _HOST.fullmatch(host):
-        raise ValueError("target host is not a plain DNS name or IP literal")
+        raise _Refusal("target host is not a plain DNS name or IP literal")
     port = parts.port or _DEFAULT_PORTS["https"]
-    path = parts.path or "/"
-    if has_unsafe_encoding(path):
-        raise ValueError("target path is doubly encoded or holds a control character")
     netloc = host if port == _DEFAULT_PORTS["https"] else f"{host}:{port}"
-    url = urlunsplit(("https", netloc, path, parts.query, ""))
-    wire = _prepared(url)
+    wire = _prepared(urlunsplit(("https", netloc, parts.path or "/", parts.query, "")))
     if _origin(wire) != ("https", host, port):
-        raise ValueError("urllib and requests disagree on the target origin")
-    if has_unsafe_encoding(wire.path or "/"):
-        raise ValueError("target path is doubly encoded or holds a control character")
-    return _Target(wire.geturl(), host, port, path, parts.query, wire.path or "/")
+        raise _Refusal("urllib and requests disagree on the target origin")
+    # The wire path is the one checked: `requests` re-quotes a stray `%` that urllib keeps.
+    path = wire.path or "/"
+    if has_unsafe_encoding(path):
+        raise _Refusal("target path is doubly encoded or holds a control character")
+    return _Target(wire.geturl(), host, port, path, wire.query)
 
 
 def _prepared(url: str) -> SplitResult:
     """Return `url` split as `requests` prepares it for the wire.
 
     Raises:
-        ValueError: If `requests` refuses the URL.
+        _Refusal: If `requests` refuses the URL.
     """
     try:
         prepared = requests.Request("GET", url).prepare().url
     except (requests.RequestException, ValueError):
-        raise ValueError("target does not parse") from None
+        raise _Refusal("target does not parse") from None
     return urlsplit(prepared or "")

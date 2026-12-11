@@ -20,6 +20,8 @@ not copied here.
 - Build moto-backed storages with `s3_bucket` / `s3_storage` and botocore errors with `client_error`
   from `tests/helpers/s3.py`.
 - Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
+- Take hostile redirect `Location` values, each with its refusal reason, from `HOSTILE_LOCATIONS` in
+  `tests/helpers/http.py`.
 - Import only the private module a test covers; route every other import through the façade.
 - Name test functions `test_<subject>_<scenario>`; parameterize cases that differ only in input,
   with readable ids.

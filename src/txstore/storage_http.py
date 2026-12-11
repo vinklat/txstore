@@ -16,19 +16,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import IO, Any, cast
+from typing import IO, Any, NoReturn, cast
 from urllib.parse import unquote, urlsplit, urlunparse
 
 import requests
 
 from txstore._capabilities import ReadOnlyStorageMixin, TransactionNotSupportedMixin
-from txstore._http_redirect import (
-    MAX_REDIRECTS,
-    RedirectPolicy,
-    check_redirect,
-    is_base_origin,
-    shown_target,
-)
+from txstore._http_redirect import RedirectPolicy, RedirectRefused, check_redirect, is_base_origin
 from txstore._streams import GuardedStream
 from txstore.base import (
     CHUNK_SIZE,
@@ -55,7 +49,8 @@ METADATA_HEADERS: tuple[str, ...] = (
     "Cache-Control",
 )
 
-# Refused redirect origins one instance remembers having warned about; past it, every refusal warns.
+# Refused redirect origins one instance remembers having warned about; past it, every refusal warns,
+# so a server that names ever new origins cannot silence the warning for a later one.
 _WARNED_ORIGINS_MAX = 64
 
 
@@ -80,20 +75,13 @@ def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
     return request
 
 
-def _origin_key(shown: str) -> str:
-    """Return the scheme, host, and port of a shown redirect target, or the placeholder itself."""
-    try:
-        parts = urlsplit(shown)
-        return f"{parts.scheme}://{parts.hostname}:{parts.port}" if parts.hostname else shown
-    except ValueError:
-        return shown
-
-
 def _locations(response: requests.Response) -> list[str]:
     """Return every `Location` value of `response`; `response.headers` joins repeats with `, `."""
     getlist = getattr(getattr(response.raw, "headers", None), "getlist", None)
     if callable(getlist):
         return [str(value) for value in getlist("Location")]
+    # Only a response built without urllib3, as a test double is, lacks the raw headers. The merged
+    # value fails closed: its `, ` separator holds whitespace, which the `Location` form refuses.
     value = response.headers.get("Location")
     return [] if value is None else [value]
 
@@ -144,9 +132,10 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
     via `TransactionNotSupportedMixin`.
 
     Attributes:
-        base_url (str): The base URL for the requested documents.
-        verify (bool): Whether to verify HTTPS certificates.
-        redirects (RedirectPolicy | None): Redirects to follow; `None` refuses every redirect.
+        base_url (str): The base URL for the requested documents; read-only.
+        verify (bool): Whether to verify HTTPS certificates; read-only.
+        redirects (RedirectPolicy | None): Redirects to follow; `None` refuses every redirect;
+            read-only, since a policy holds only with `verify`.
     """
 
     def __init__(
@@ -181,20 +170,35 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         # The host, not the authority: `:80` and `u@:80` hold a port but name no host.
         if not parsed.hostname:
             raise StorageException(f"Invalid HTTP URL: {self._shown}")
-        self.base_url = urlunparse(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
+        self._base_url = urlunparse(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
         self._auth = (
             None
             if parsed.username is None
             else (unquote(parsed.username), unquote(parsed.password or ""))
         )
-        self.verify = verify
-        self.redirects = redirects
+        self._verify = verify
+        self._redirects = redirects
         self._warned_redirects: set[str] = set()
         # Basic auth over plain http is cleartext → [CONFIG.md](CONFIG.md#secrets).
         if parsed.scheme == "http" and parsed.username is not None:
             logger.warning("Credentials in %s are sent unencrypted over plain http", self._shown)
         self._warned_cleartext_netrc = False
         logger.debug("Init HTTP storage class: %s (verify=%s)", self._shown, self.verify)
+
+    @property
+    def base_url(self) -> str:
+        """The base URL for the requested documents, without userinfo."""
+        return self._base_url
+
+    @property
+    def verify(self) -> bool:
+        """Whether to verify HTTPS certificates."""
+        return self._verify
+
+    @property
+    def redirects(self) -> RedirectPolicy | None:
+        """Redirects to follow; `None` refuses every redirect."""
+        return self._redirects
 
     def __repr__(self) -> str:
         """Return a string representation of the storage."""
@@ -262,8 +266,13 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         # `RequestException` subclasses `OSError`, so it is caught first.
         except requests.RequestException as exc:
             # The library's text may quote the URL; `url` holds no credentials, but its query or a
-            # malformed form still never reaches the message.
-            raise StorageException(f"HTTP {method} {shown} failed: {type(exc).__name__}") from exc
+            # malformed form still never reaches the message. A query, which a redirect target may
+            # carry as a bearer signature, never reaches the chained cause either
+            # → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
+            message = f"HTTP {method} {shown} failed: {type(exc).__name__}"
+            if urlsplit(url).query:
+                raise StorageException(message) from None
+            raise StorageException(message) from exc
         except OSError as exc:
             # The one bare `OSError` requests raises here: a CA bundle path that does not resolve,
             # named in its text → [STORAGE.md](STORAGE.md#construction).
@@ -290,31 +299,33 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         """Return the URL a redirect *response* to *url* leads to, if the policy approves it.
 
         Raises:
-            StorageException: If the redirect is refused; the message names the redacted target,
-                and a warning names it too, once per target origin.
+            StorageException: If the redirect is refused → `_refuse`.
         """
         status = response.status_code
-        locations = _locations(response)
-        reason = "redirects are not followed"
-        if self.redirects is not None:
-            if hops >= MAX_REDIRECTS:
-                reason = f"more than {MAX_REDIRECTS} redirects"
-            else:
-                try:
-                    target = check_redirect(self.redirects, self.base_url, url, status, locations)
-                except ValueError as exc:
-                    reason = str(exc)
-                else:
-                    logger.debug("Redirect %d to %s followed", status, redact_url(target))
-                    return target
-        shown = shown_target(url, locations)
-        message = f"HTTP {method} {redact_url(url)}: redirect {status} to {shown} refused: {reason}"
-        origin = _origin_key(shown)
-        if origin not in self._warned_redirects:
+        try:
+            target = check_redirect(
+                self._redirects, self._base_url, url, status, _locations(response), hops
+            )
+        except RedirectRefused as refused:
+            self._refuse(method, url, status, refused)
+        logger.debug("Redirect %d to %s followed", status, redact_url(target))
+        return target
+
+    def _refuse(self, method: str, url: str, status: int, refused: RedirectRefused) -> NoReturn:
+        """Raise for a refused redirect, warning once per target origin.
+
+        Raises:
+            StorageException: Always; the message names the redacted target and the reason.
+        """
+        message = (
+            f"HTTP {method} {redact_url(url)}: redirect {status} to {refused.target} refused: "
+            f"{refused.reason}"
+        )
+        if refused.origin not in self._warned_redirects:
             if len(self._warned_redirects) < _WARNED_ORIGINS_MAX:
-                self._warned_redirects.add(origin)
+                self._warned_redirects.add(refused.origin)
             logger.warning("%s", message)
-        raise StorageException(message)
+        raise StorageException(message) from None
 
     @staticmethod
     def _raise_for_status(method: str, response: requests.Response) -> None:

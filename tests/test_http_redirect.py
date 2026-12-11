@@ -5,6 +5,7 @@ Pure: no request is sent. End-to-end chains, credentials, and logging → `test_
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -13,9 +14,10 @@ from helpers.http import HOSTILE_LOCATIONS
 from txstore import RedirectPolicy
 from txstore._http_redirect import (
     FOLLOWED_STATUSES,
+    MAX_REDIRECTS,
+    RedirectRefused,
     check_redirect,
     is_base_origin,
-    shown_target,
 )
 
 _BASE = "https://repo.example/debian"
@@ -26,12 +28,19 @@ _CDN = RedirectPolicy(allow=("https://cdn.example/debian",))
 def _check(
     location: str,
     *,
-    policy: RedirectPolicy = _CDN,
+    policy: RedirectPolicy | None = _CDN,
     base: str = _BASE,
     current: str = _CURRENT,
     status: int = 302,
+    hops: int = 0,
 ) -> str:
-    return check_redirect(policy, base, current, status, [location])
+    return check_redirect(policy, base, current, status, [location], hops)
+
+
+def _refusal(location: str, **kwargs: Any) -> RedirectRefused:
+    with pytest.raises(RedirectRefused) as excinfo:
+        _check(location, **kwargs)
+    return excinfo.value
 
 
 # --------------------------------------------------------------------------- #
@@ -55,7 +64,7 @@ def test_policy_accepts_https_host_prefixes(allow: tuple[str, ...]) -> None:
 
 
 def test_policy_takes_a_list_as_a_tuple() -> None:
-    policy = RedirectPolicy(allow=["https://cdn.example/"])  # type: ignore[arg-type]
+    policy = RedirectPolicy(allow=["https://cdn.example/"])
     assert policy.allow == ("https://cdn.example/",)
     assert policy == RedirectPolicy(allow=("https://cdn.example/",))
     assert hash(policy) == hash(RedirectPolicy(allow=("https://cdn.example/",)))
@@ -63,7 +72,7 @@ def test_policy_takes_a_list_as_a_tuple() -> None:
 
 @pytest.mark.parametrize("allow", ["https://cdn.example/", b"https://cdn.example/", None])
 def test_policy_refuses_an_allow_list_that_is_not_a_sequence(allow: object) -> None:
-    with pytest.raises(ValueError, match="tuple of URL prefixes"):
+    with pytest.raises(ValueError, match="sequence of URL prefixes, not a string"):
         RedirectPolicy(allow=allow)  # type: ignore[arg-type]
 
 
@@ -122,18 +131,32 @@ def test_policy_entry_refusal_never_echoes_a_non_ascii_entry() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Statuses and Location headers
+# Policy, hop limit, statuses, and Location headers
 # --------------------------------------------------------------------------- #
 
 
+def test_check_redirect_without_a_policy_refuses_every_hop() -> None:
+    refused = _refusal("/debian/pool/b.deb", policy=None)
+    assert refused.reason == "redirects are not followed"
+    assert refused.target == "https://repo.example/debian/pool/b.deb"
+
+
+@pytest.mark.parametrize(("hops", "followed"), [(MAX_REDIRECTS - 1, True), (MAX_REDIRECTS, False)])
+def test_check_redirect_follows_at_most_max_redirects(hops: int, followed: bool) -> None:
+    if followed:
+        assert _check("/debian/b", hops=hops) == "https://repo.example/debian/b"
+    else:
+        assert _refusal("/debian/b", hops=hops).reason == "more than 5 redirects"
+
+
 @pytest.mark.parametrize("status", sorted(FOLLOWED_STATUSES))
-def test_followed_statuses(status: int) -> None:
+def test_check_redirect_follows_a_redirect_status(status: int) -> None:
     assert _check("/debian/pool/b.deb", status=status) == "https://repo.example/debian/pool/b.deb"
 
 
 @pytest.mark.parametrize("status", [300, 304, 305, 306, 399])
-def test_other_3xx_statuses_are_refused(status: int) -> None:
-    with pytest.raises(ValueError, match=f"status {status} is not a followed redirect"):
+def test_check_redirect_refuses_another_3xx_status(status: int) -> None:
+    with pytest.raises(RedirectRefused, match=f"status {status} is not a followed redirect"):
         _check("/debian/pool/b.deb", status=status)
 
 
@@ -145,9 +168,11 @@ def test_other_3xx_statuses_are_refused(status: int) -> None:
         ([""], "Location is empty"),
     ],
 )
-def test_location_count_and_emptiness(locations: list[str], reason: str) -> None:
-    with pytest.raises(ValueError, match=reason):
-        check_redirect(_CDN, _BASE, _CURRENT, 302, locations)
+def test_check_redirect_refuses_anything_but_one_non_empty_location(
+    locations: list[str], reason: str
+) -> None:
+    with pytest.raises(RedirectRefused, match=reason):
+        check_redirect(_CDN, _BASE, _CURRENT, 302, locations, 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -181,29 +206,41 @@ def test_location_count_and_emptiness(locations: list[str], reason: str) -> None
         pytest.param(
             "https://cdn.example/debian/a%7Eb", "https://cdn.example/debian/a~b", id="wire"
         ),
+        pytest.param("?v=2", "https://repo.example/debian/pool/a.deb?v=2", id="query-only"),
+        pytest.param("#top", "https://repo.example/debian/pool/a.deb", id="fragment-only"),
+        pytest.param(
+            "https://repo.example/debian//../x", "https://repo.example/debian/x", id="wire-dots"
+        ),
     ],
 )
-def test_approved_targets(location: str, expected: str) -> None:
+def test_check_redirect_follows_an_approved_target(location: str, expected: str) -> None:
     assert _check(location) == expected
 
 
-def test_an_entry_on_a_port_matches_only_that_port() -> None:
+def test_check_redirect_matches_an_entry_on_a_port_only_on_that_port() -> None:
     policy = RedirectPolicy(allow=("https://cdn.example:8443/",))
     assert _check("https://cdn.example:8443/x", policy=policy) == "https://cdn.example:8443/x"
-    with pytest.raises(ValueError, match="outside the base URL"):
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("https://cdn.example/x", policy=policy)
 
 
-def test_an_entry_on_the_root_allows_the_whole_host() -> None:
+def test_check_redirect_matches_an_entry_on_the_root_on_the_whole_host() -> None:
     policy = RedirectPolicy(allow=("https://cdn.example",))
     assert _check("https://cdn.example/any/path", policy=policy) == "https://cdn.example/any/path"
 
 
-def test_an_empty_policy_still_follows_redirects_under_the_base() -> None:
+def test_check_redirect_under_an_empty_policy_follows_redirects_under_the_base() -> None:
     policy = RedirectPolicy()
     assert _check("/debian/x", policy=policy) == "https://repo.example/debian/x"
-    with pytest.raises(ValueError, match="outside the base URL"):
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("https://cdn.example/debian/x", policy=policy)
+
+
+def test_check_redirect_under_a_base_without_a_path_covers_the_whole_origin() -> None:
+    assert (
+        _check("/b/c", base="https://repo.example", current="https://repo.example/a")
+        == "https://repo.example/b/c"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -240,28 +277,52 @@ def test_an_empty_policy_still_follows_redirects_under_the_base() -> None:
         pytest.param("https://[::1/debian/x", "does not parse", id="unclosed-bracket"),
         pytest.param("https://.cdn.example/debian/x", "does not parse", id="requests-refuses"),
         pytest.param("/debian/%zz", "doubly encoded", id="requests-re-encodes"),
+        pytest.param("/debian/a%2", "doubly encoded", id="requests-re-encodes-a-short-escape"),
     ],
 )
-def test_refused_targets(location: str, reason: str) -> None:
-    with pytest.raises(ValueError, match=reason):
+def test_check_redirect_refuses_a_target(location: str, reason: str) -> None:
+    with pytest.raises(RedirectRefused, match=reason):
         _check(location)
 
 
-@pytest.mark.parametrize("location", HOSTILE_LOCATIONS)
-def test_hostile_locations_are_refused(location: str) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011 - each case has its own reason
+@pytest.mark.parametrize(("location", "reason"), HOSTILE_LOCATIONS)
+def test_check_redirect_refuses_a_hostile_location(location: str, reason: str) -> None:
+    with pytest.raises(RedirectRefused, match=reason):
         _check(location)
 
 
-def test_an_ip_base_follows_a_redirect_on_its_own_origin() -> None:
+def test_check_redirect_lets_an_internal_value_error_propagate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a refusal becomes a refusal reason: a bug is not reported as a refused hop."""
+
+    def broken(netloc: str) -> str:
+        raise ValueError("internal bug")
+
+    monkeypatch.setattr("txstore._http_redirect._host_of", broken)
+    with pytest.raises(ValueError, match="internal bug") as excinfo:
+        _check("https://cdn.example/debian/x")
+    assert not isinstance(excinfo.value, RedirectRefused)
+
+
+def test_check_redirect_refuses_a_parser_disagreement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last guard behind the host and userinfo rows: `requests` dialing another host."""
+    monkeypatch.setattr(
+        "txstore._http_redirect._prepared", lambda url: urlsplit("https://evil.example/debian/x")
+    )
+    with pytest.raises(RedirectRefused, match="disagree"):
+        _check("https://cdn.example/debian/x")
+
+
+def test_check_redirect_under_an_ip_base_follows_a_redirect_on_its_own_origin() -> None:
     base = "https://10.0.0.5/debian"
     current = "https://10.0.0.5/debian/a"
     assert _check("/debian/b", base=base, current=current) == "https://10.0.0.5/debian/b"
-    with pytest.raises(ValueError, match="IP address"):
+    with pytest.raises(RedirectRefused, match="IP address"):
         _check("https://10.0.0.6/debian/b", base=base, current=current)
 
 
-def test_an_ipv6_base_follows_a_redirect_on_its_own_origin() -> None:
+def test_check_redirect_under_an_ipv6_base_follows_a_redirect_on_its_own_origin() -> None:
     base = "https://[2001:db8::1]:8443/debian"
     current = "https://[2001:db8::1]:8443/debian/a"
     expected = "https://[2001:db8::1]:8443/debian/b"
@@ -284,7 +345,7 @@ _HTTP_CURRENT = "http://repo.example/debian/dists/Release?x=1"
         "https://repo.example/debian/dists/%52elease?x=1",
     ],
 )
-def test_plain_http_upgrades_to_the_same_url(location: str) -> None:
+def test_check_redirect_from_plain_http_upgrades_to_the_same_url(location: str) -> None:
     assert (
         _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
         == "https://repo.example/debian/dists/Release?x=1"
@@ -304,13 +365,23 @@ def test_plain_http_upgrades_to_the_same_url(location: str) -> None:
         pytest.param("//repo.example/debian/dists/Release?x=1", id="protocol-relative"),
     ],
 )
-def test_plain_http_refuses_anything_but_the_upgrade(location: str) -> None:
-    with pytest.raises(ValueError, match="not https|same URL over https"):
+def test_check_redirect_from_plain_http_refuses_anything_but_the_upgrade(location: str) -> None:
+    with pytest.raises(RedirectRefused, match="not https|same URL over https"):
         _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
 
 
-def test_plain_http_on_another_port_never_upgrades() -> None:
-    with pytest.raises(ValueError, match="same URL over https"):
+def test_check_redirect_from_plain_http_compares_the_paths_requests_sends() -> None:
+    """`requests` sends the current `%2e%2e` as written but resolves the target's `..`."""
+    with pytest.raises(RedirectRefused, match="same URL over https"):
+        _check(
+            "https://repo.example/debian/a/../b",
+            base=_HTTP_BASE,
+            current="http://repo.example/debian/a/%2e%2e/b",
+        )
+
+
+def test_check_redirect_from_plain_http_on_another_port_never_upgrades() -> None:
+    with pytest.raises(RedirectRefused, match="same URL over https"):
         _check(
             "https://repo.example/debian/a",
             base="http://repo.example:8080/debian",
@@ -318,16 +389,16 @@ def test_plain_http_on_another_port_never_upgrades() -> None:
         )
 
 
-def test_after_the_upgrade_the_https_form_of_the_base_counts_as_the_base() -> None:
+def test_check_redirect_after_the_upgrade_counts_the_https_form_as_the_base() -> None:
     current = "https://repo.example/debian/a"
     assert _check("/debian/b", base=_HTTP_BASE, current=current) == "https://repo.example/debian/b"
     assert _check("https://cdn.example/debian/b", base=_HTTP_BASE, current=current)
-    with pytest.raises(ValueError, match="outside the base URL"):
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("/other", base=_HTTP_BASE, current=current)
 
 
-def test_a_base_on_another_port_has_no_https_form() -> None:
-    with pytest.raises(ValueError, match="outside the base URL"):
+def test_check_redirect_under_an_http_base_on_another_port_has_no_https_form() -> None:
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check(
             "https://repo.example/debian/b",
             base="http://repo.example:8080/debian",
@@ -336,7 +407,7 @@ def test_a_base_on_another_port_has_no_https_form() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Credentials origin and shown target
+# Credentials origin and the refused target
 # --------------------------------------------------------------------------- #
 
 
@@ -351,9 +422,12 @@ def test_a_base_on_another_port_has_no_https_form() -> None:
         ("http://repo.example/debian", "https://repo.example/debian/x", True),
         ("http://repo.example:8080/debian", "https://repo.example/debian/x", False),
         ("https://repo.example/debian", "http://repo.example/debian/x", False),
+        ("ftp://repo.example/debian", "https://repo.example/debian/x", False),
     ],
 )
-def test_is_base_origin(base: str, url: str, expected: bool) -> None:
+def test_is_base_origin_names_the_origins_credentials_go_to(
+    base: str, url: str, expected: bool
+) -> None:
     assert is_base_origin(base, url) is expected
 
 
@@ -365,28 +439,37 @@ def test_is_base_origin(base: str, url: str, expected: bool) -> None:
         (["https://cdń.example/"], "<unparseable URL>"),
         (["https://[::1/"], "<unparseable URL>"),
         (["https://cdn.example/a\nb"], "<unparseable URL>"),
-        (["/debian/x#frag"], "https://repo.example/debian/x"),
+        (["https://cdn.example/a refused: ok"], "<unparseable URL>"),
+        (["https://cdn.example/a\\b"], "<unparseable URL>"),
+        (["https:evil.example/x"], "<unparseable URL>"),
+        (["/other#frag"], "https://repo.example/other"),
         (["https://u:pw@cdn.example/x?token=t"], "https://***@cdn.example/x?***"),
     ],
 )
-def test_shown_target(locations: list[str], expected: str) -> None:
-    assert shown_target(_CURRENT, locations) == expected
+def test_check_redirect_refusal_shows_the_target_it_resolved(
+    locations: list[str], expected: str
+) -> None:
+    with pytest.raises(RedirectRefused) as excinfo:
+        check_redirect(_CDN, _BASE, _CURRENT, 302, locations, 0)
+    assert excinfo.value.target == expected
 
 
-def test_shown_target_is_capped() -> None:
-    shown = shown_target(_CURRENT, ["https://cdn.example/" + "a" * 1000])
-    assert shown.endswith("...")
-    assert len(shown) == 256 + 3
+def test_check_redirect_refusal_caps_the_target() -> None:
+    target = _refusal("https://evil.example/" + "a" * 1000).target
+    assert target.endswith("...")
+    assert len(target) == 256 + 3
 
 
-def test_a_parser_disagreement_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The last guard behind the host and userinfo rows: `requests` dialing another host."""
-    monkeypatch.setattr(
-        "txstore._http_redirect._prepared", lambda url: urlsplit("https://evil.example/debian/x")
-    )
-    with pytest.raises(ValueError, match="disagree"):
-        _check("https://cdn.example/debian/x")
-
-
-def test_a_base_of_another_scheme_has_no_https_origin() -> None:
-    assert is_base_origin("ftp://repo.example/debian", "https://repo.example/debian/x") is False
+@pytest.mark.parametrize(
+    ("location", "origin"),
+    [
+        ("https://evil.example/x", "https://evil.example:443"),
+        ("https://EVIL.example:443/y", "https://evil.example:443"),
+        ("https://u:pw@evil.example/z?token=t", "https://evil.example:443"),
+        ("https://evil.example:8443/x", "https://evil.example:8443"),
+        ("http://evil.example/x", "http://evil.example:80"),
+        ("https:evil.example/x", "<unparseable URL>"),
+    ],
+)
+def test_check_redirect_refusal_keys_the_target_origin(location: str, origin: str) -> None:
+    assert _refusal(location).origin == origin

@@ -10,6 +10,8 @@ release steps → [SETUP.md](SETUP.md#release).
 | Redirect policy | `RedirectPolicy` is exported; `StorageHTTP(redirects=...)` and `make_storage(http_redirects=...)` follow the redirects it approves → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | Redirect refusal | Breaking: `redirect <status> not followed` now reads `redirect <status> to <target> refused: <reason>`, and each refused target origin logs a warning; update a match on the old text → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | Redirect body | A redirect response is closed unread; `requests` read it whole before the refusal. |
+| HTTP settings | Breaking: `StorageHTTP.base_url`, `verify`, and `redirects` are read-only; build a new storage instead of assigning one → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| HTTP failure cause | A request failure for a URL with a query no longer chains the `requests` error, whose text quotes the query → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 
 ## 0.1.4 - 2026-12-05
 

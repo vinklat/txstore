@@ -412,8 +412,14 @@ def test_make_storage_http_follows_no_redirect_by_default() -> None:
     assert storage.redirects is None
 
 
-def test_make_storage_ignores_the_redirect_policy_off_http(tmp_path: Path) -> None:
-    storage = make_storage(f"fs://{tmp_path}", http_redirects=RedirectPolicy())
+@pytest.mark.parametrize("verify_ssl", [None, False])
+def test_make_storage_ignores_the_redirect_policy_off_http(
+    tmp_path: Path, verify_ssl: bool | None
+) -> None:
+    """Off HTTP neither redirects nor TLS apply, so the pair is not refused."""
+    storage = make_storage(
+        f"fs://{tmp_path}", http_redirects=RedirectPolicy(), verify_ssl=verify_ssl
+    )
     assert isinstance(storage, StorageFS)
 
 

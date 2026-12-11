@@ -74,21 +74,22 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal, compared lowercased with the default port filled in; a trailing dot is kept, so it matches no entry. | `%`, non-ASCII, or another host character → `StorageException` |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
-| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same decoded path and query. | Anything else → `StorageException` |
+| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same decoded path and query, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
 | IP literal | A target off the base origin whose host is an IP literal is refused: dotted, decimal, hex, octal, and short IPv4, and bracketed IPv6. An IP base URL keeps its own origin. | → `StorageException` |
 | Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
 | Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
 | Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`, and no cookie crosses a hop. | — |
 | TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
-| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target redacted, ASCII, capped at 256 characters, or a `<...>` placeholder. | — |
-| Refusal warning | Each refusal also logs the message as a warning, once per target origin and instance, so a caller that handles the exception still shows the target to allow. | — |
+| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target as the Target row resolves it, redacted and capped at 256 characters, or a `<...>` placeholder when no single `Location` passes the Form row and parses. | — |
+| Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
+| Warned origins | An instance remembers 64 warned origins; past them every refusal warns, so a server naming ever new origins cannot silence a later one. | — |
 
 ### Redirect allow-list entries
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
-| Container | `allow` is a tuple or list of strings. | A string, bytes, or another type → `ValueError` |
+| Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, or another type → `ValueError` |
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary, with no dot segment, `;params`, double encoding, or control character. | → `ValueError` naming the redacted entry |
@@ -100,7 +101,8 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | A base or allow-listed host name that resolves to an internal address is followed; txstore never filters resolved addresses. | Allow only hosts trusted as far as their DNS. |
 | The server chooses the path and query under an allowed prefix. | Keep entries narrow; never allow a host with side-effecting `GET` endpoints. |
 | A followed body is authenticated only by the final host's TLS certificate. | Authenticate content above txstore, as a signed repository does. |
-| Each hop has its own request timeout, so one read can take up to six. | — |
+| Each hop has its own per-operation timeout and no read has a total deadline, so redirects add up to five more connect and header waits. | → [ROADMAP.md](ROADMAP.md#features) |
+| An allow-list entry on the base origin outside the base prefix receives the base credentials, since they are scoped by origin. | Allow on the base origin only paths trusted with its credentials. |
 
 ## S3 URL path split
 

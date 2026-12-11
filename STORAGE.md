@@ -102,7 +102,7 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | -- | -- |
 | Scheme | Routed by `parse_storage_url()`; accepted URLs and their refusals → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | Empty URL | → `StorageException`; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
-| HTTP redirect policy | `StorageHTTP(..., redirects=)` or `make_storage(..., http_redirects=)`; with TLS verification off → `ValueError`; rules → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| HTTP redirect policy | `StorageHTTP(..., redirects=)` or `make_storage(..., http_redirects=)` → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP URL without host | No hostname (a port or userinfo alone names none) → `StorageException` from the `StorageHTTP` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | S3 endpoint without host | No hostname (`s3:///bucket`, `s3://:9000/bucket`) → `StorageException` from the `StorageS3` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | `create_path` | Unset → nothing is created; meaning → [CONFIG.md](CONFIG.md#storage-construction). |

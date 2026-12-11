@@ -81,7 +81,8 @@ def _locations(response: requests.Response) -> list[str]:
     if callable(getlist):
         return [str(value) for value in getlist("Location")]
     # Only a response built without urllib3, as a test double is, lacks the raw headers. The merged
-    # value fails closed: its `, ` separator holds whitespace, which the `Location` form refuses.
+    # value fails closed: its `, ` separator holds whitespace, which the `Location` characters rule
+    # refuses.
     value = response.headers.get("Location")
     return [] if value is None else [value]
 

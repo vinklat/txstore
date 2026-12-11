@@ -68,23 +68,24 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Default | Without a `RedirectPolicy`, no redirect is followed. | 3xx response → `StorageException` |
 | Statuses | 301, 302, 303, 307, and 308 are followed; any other 3xx is not. | Other 3xx → `StorageException` |
 | `Location` count | Exactly one value, counted on the raw headers, since `requests` joins repeats with `, `. | None or several → `StorageException` |
-| `Location` form | Non-empty ASCII with no whitespace, control character, or backslash; a value naming a scheme writes `//` after it, since urllib reads `https:host/x` as a relative path. | Violation → `StorageException` |
-| Target | `Location` resolved against the URL it answered; `https`, without userinfo; the fragment is dropped and the query kept. | Another scheme, userinfo, or a target urllib cannot parse → `StorageException` |
-| Downgrade | `https` to `http` is never followed: the Target row admits `https` only. | → `StorageException` |
+| `Location` characters | Non-empty ASCII with no whitespace, control character, or backslash. | Violation → `StorageException` |
+| `Location` scheme | A value naming a scheme writes `//` after it, since urllib reads `https:host/x` as a relative path. | Violation → `StorageException` |
+| Target | `Location` resolved against the URL it answered; `https`, so never a downgrade to `http`, without userinfo; the fragment is dropped and the query kept. | Another scheme, userinfo, or a target urllib cannot parse → `StorageException` |
 | Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal, compared lowercased with the default port filled in; a trailing dot is kept, so it matches no entry. | `%`, non-ASCII, or another host character → `StorageException` |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
 | Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same decoded path and query, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
-| IP literal | A target off the base origin whose host is an IP literal is refused: dotted, decimal, hex, octal, and short IPv4, and bracketed IPv6. An IP base URL keeps its own origin. | → `StorageException` |
+| IP literal | A target off the base origin whose host is an IP literal is refused: dotted, decimal, hex, octal, and short IPv4, and bracketed IPv6. An IP base URL is followed only under the base URL, per the `https` row. | → `StorageException` |
 | Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
 | Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
-| Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`, and no cookie crosses a hop. | — |
+| Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`. | — |
+| Cookies | No cookie crosses a hop. | — |
 | TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
 | Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
-| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target as the Target row resolves it, redacted and capped at 256 characters, or a `<...>` placeholder when no single `Location` passes the Form row and parses. | — |
+| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target as the Target row resolves it, redacted, cut after 256 characters and marked `...`, or a `<...>` placeholder when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
 | Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
-| Warned origins | An instance remembers 64 warned origins; past them every refusal warns, so a server naming ever new origins cannot silence a later one. | — |
+| Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
 
 ### Redirect allow-list entries
 

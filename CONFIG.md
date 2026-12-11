@@ -85,8 +85,7 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
   `ALL_PROXY` / `NO_PROXY` included.
-- On a followed redirect, the HTTP backend sends URL userinfo and netrc credentials only to the base
-  origin and its `https` upgrade → [VALIDATION.md](VALIDATION.md#http-redirects).
+- Credentials on a followed redirect → [VALIDATION.md](VALIDATION.md#http-redirects).
 - The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP

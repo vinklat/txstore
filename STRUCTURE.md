@@ -48,7 +48,8 @@ Modules import each other in the directions below; `tests/test_package.py` asser
 | -- | -- |
 | Façade | Callers import `txstore`; no submodule imports the façade. |
 | Leaves | `_env`, `_footmark_wire`, `_s3_client`, `_timestamp`, `hexdigest`, and `metrics` import no `txstore` module. |
-| Core | `base` imports only `hexdigest` and `metrics`; `url`, `_capabilities`, `_reserved`, `_streams`, and `_fs_paths` build on `base`; `_http_redirect` on `url`; `_s3_acl` and `_s3_errors` on `base` and `_s3_client`; `_s3_lock` on `base`, `_s3_client`, and `_s3_errors`; `footmark` on the wire codec and `Timestamp`. |
+| Core | `base` imports only `hexdigest` and `metrics`; `url`, `_capabilities`, `_reserved`, `_streams`, and `_fs_paths` build on `base`; `_http_redirect` on `url`; `footmark` on the wire codec and `Timestamp`. |
+| S3 helpers | `_s3_acl` and `_s3_errors` build on `base` and `_s3_client`; `_s3_lock` on `base`, `_s3_client`, and `_s3_errors`. |
 | Transactions | `_reclaim` imports `footmark` and `_reserved`, and `transaction` for types only; `transaction` imports `base`, `footmark`, `_reserved`, and `_reclaim`; `history` imports `transaction` and no backend or `_s3_*` module. |
 | Backends | No backend imports another. Only the façade and `factory` import a backend module; a lock is the backend's `_obj_lock` primitive. |
 | Load-time cycles | None: no import is deferred → [STYLE.md](STYLE.md#python-baseline). |

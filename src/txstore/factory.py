@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Final, Literal
 
 from txstore._env import env_bool, env_str
+from txstore._http_redirect import RedirectPolicy
 from txstore._s3_client import BucketCannedACL, ObjectCannedACL
 from txstore.base import Storage, StorageException, StorageType
 from txstore.storage_fs import StorageFS
@@ -36,6 +37,7 @@ def make_storage(
     s3_secret: str | None = None,
     s3_default_acl: ObjectCannedACL | Literal["none"] | None = None,
     s3_bucket_acl: BucketCannedACL | None = None,
+    http_redirects: RedirectPolicy | None = None,
 ) -> Storage:
     """Build a `Storage` instance for `url`.
 
@@ -50,6 +52,8 @@ def make_storage(
         s3_default_acl: Canned ACL for S3 writes that pass none; `NO_ACL`, the default, sends
             no ACL.
         s3_bucket_acl: Canned ACL for bucket creation; unset sends none (the S3 default).
+        http_redirects: Redirects an ``http(s)://`` storage follows; unset refuses every redirect.
+            No variable sets it, and other schemes ignore it.
 
     Raises:
         StorageException: If the URL is empty, its HTTP or S3 form names no host, an ``s3://`` URL
@@ -59,8 +63,9 @@ def make_storage(
         ValueError: If the URL scheme is not supported, its authority does not parse
             (unencoded `/`, `?`, `#`, or non-ASCII in credentials), the URL carries a query or
             fragment, an ``s3://`` URL holds ``@``, names no bucket, or has an empty prefix
-            segment, an ``fs://`` URL path is not absolute, or a setting or its variable holds an
-            invalid value.
+            segment, an ``fs://`` URL path is not absolute, a setting or its variable holds an
+            invalid value, or `http_redirects` is given for an ``http(s)://`` URL while
+            `verify_ssl` resolves to false.
 
     Returns:
         Storage: A backend instance routed by the URL scheme.
@@ -90,7 +95,9 @@ def make_storage(
         case StorageType.fs:
             return StorageFS(url_path, create_base=create_path)
         case StorageType.http:
-            return StorageHTTP(f"{url_scheme}://{url_netloc}{url_path}", verify=verify)
+            return StorageHTTP(
+                f"{url_scheme}://{url_netloc}{url_path}", verify=verify, redirects=http_redirects
+            )
         case StorageType.null:  # pragma: no cover - `parse_storage_url` never routes to null
             raise AssertionError("StorageType.null is not URL-routable")
 

@@ -15,14 +15,15 @@ import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 import requests
 import responses
+from helpers.http import HOSTILE_LOCATIONS
 
 from txstore import (
     REQUEST_TIMEOUT,
+    RedirectPolicy,
     StorageException,
     StorageHTTP,
     StorageNotFoundException,
@@ -32,6 +33,7 @@ from txstore import (
     calc_digests,
     make_storage,
 )
+from txstore.storage_http import _locations, _origin_key
 
 
 @pytest.fixture
@@ -75,10 +77,8 @@ def test_storage_http_get_returns_body(storage: StorageHTTP) -> None:
 def test_storage_http_passes_verify_to_requests(verify: bool) -> None:
     """The fixture runs with verification off, so only this pins the setting to the request."""
     responses.add(responses.GET, "https://repo.example.com/Release", body=b"x", status=200)
-    storage = StorageHTTP("https://repo.example.com", verify=verify)
-    with patch("txstore.storage_http.requests.request", wraps=requests.request) as request:
-        storage.get("Release")
-    assert request.call_args.kwargs["verify"] is verify
+    StorageHTTP("https://repo.example.com", verify=verify).get("Release")
+    assert responses.calls[0].request.req_kwargs["verify"] is verify  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize(
@@ -132,9 +132,8 @@ def test_storage_http_request_carries_the_timeout(
 ) -> None:
     """A stalled server cannot hang a read → STORAGE.md#storage-abi."""
     responses.add(verb, "http://repo.example.com/Release", status=200)
-    with patch("txstore.storage_http.requests.request", wraps=requests.request) as request:
-        getattr(storage, method)("Release")
-    assert request.call_args.kwargs["timeout"] == REQUEST_TIMEOUT
+    getattr(storage, method)("Release")
+    assert responses.calls[0].request.req_kwargs["timeout"] == REQUEST_TIMEOUT  # type: ignore[attr-defined]
 
 
 @responses.activate
@@ -536,7 +535,8 @@ def test_storage_http_redirect_raises_without_following(
         headers={"Location": "http://169.254.169.254/latest/meta-data/"},
     )
     target = responses.add(verb, "http://169.254.169.254/latest/meta-data/", body=b"secret")
-    with pytest.raises(StorageException, match=f"redirect {status} not followed"):
+    refused = f"redirect {status} to http://169.254.169.254/latest/meta-data/ refused: redirects"
+    with pytest.raises(StorageException, match=refused):
         getattr(storage, method)("Release")
     assert target.call_count == 0
 
@@ -549,7 +549,7 @@ def test_storage_http_3xx_without_location_raises(
 ) -> None:
     """Every 3xx is refused, not only what `requests` calls a redirect → VALIDATION.md."""
     responses.add(verb, "http://repo.example.com/Release", status=status)
-    with pytest.raises(StorageException, match=f"redirect {status} not followed"):
+    with pytest.raises(StorageException, match=f"redirect {status} to <no Location> refused"):
         getattr(storage, method)("Release")
 
 
@@ -774,3 +774,289 @@ def test_storage_http_raises_on_cross_origin_path(storage: StorageHTTP, method: 
     """SSRF guard raises StorageException (not raw ValueError) at the storage layer."""
     with pytest.raises(StorageException, match="cross-origin"):
         getattr(storage, method)("//evil.invalid/steal")
+
+
+# --------------------------------------------------------------------------- #
+# Redirects followed under a policy → VALIDATION.md#http-redirects
+# --------------------------------------------------------------------------- #
+
+_REPO = "https://repo.example/debian"
+_CDN_POLICY = RedirectPolicy(allow=("https://cdn.example/debian",))
+
+
+def _redirect(
+    verb: str,
+    url: str,
+    location: str,
+    status: int = 302,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
+) -> None:
+    responses.add(
+        verb, url, status=status, body=body, headers={"Location": location, **(headers or {})}
+    )
+
+
+def _read(storage: StorageHTTP, method: str, path: str) -> Any:
+    result = getattr(storage, method)(path)
+    return result.read() if method == "get_stream" else result
+
+
+@responses.activate
+@_READ_METHODS
+def test_storage_http_follows_an_approved_redirect(method: str, verb: str, no_netrc: None) -> None:
+    _redirect(verb, f"{_REPO}/Release", "https://cdn.example/debian/Release")
+    responses.add(verb, "https://cdn.example/debian/Release", body=b"Origin: Debian\n")
+    storage = StorageHTTP(_REPO, redirects=_CDN_POLICY)
+
+    result = _read(storage, method, "Release")
+
+    assert result
+    if method in ("get", "get_stream"):
+        assert result == b"Origin: Debian\n"
+    assert [c.request.url for c in responses.calls] == [
+        f"{_REPO}/Release",
+        "https://cdn.example/debian/Release",
+    ]
+
+
+@responses.activate
+def test_storage_http_upgrades_plain_http_then_follows_the_cdn(no_netrc: None) -> None:
+    _redirect(responses.GET, "http://repo.example/debian/Release", f"{_REPO}/Release", 301)
+    _redirect(responses.GET, f"{_REPO}/Release", "https://cdn.example/debian/Release")
+    responses.add(responses.GET, "https://cdn.example/debian/Release", body=b"x")
+    storage = StorageHTTP("http://repo.example/debian", redirects=_CDN_POLICY)
+    assert storage.get("Release") == b"x"
+    assert storage.metrics.read_objects_total == 1
+
+
+@responses.activate
+def test_storage_http_without_a_policy_refuses_even_the_upgrade() -> None:
+    _redirect(responses.GET, "http://repo.example/debian/Release", f"{_REPO}/Release", 301)
+    upgraded = responses.add(responses.GET, f"{_REPO}/Release", body=b"x")
+    with pytest.raises(StorageException, match="refused: redirects are not followed"):
+        StorageHTTP("http://repo.example/debian").get("Release")
+    assert upgraded.call_count == 0
+
+
+@responses.activate
+@pytest.mark.parametrize("location", HOSTILE_LOCATIONS)
+def test_storage_http_never_requests_a_hostile_target(location: str) -> None:
+    _redirect(responses.GET, f"{_REPO}/Release", location)
+    storage = StorageHTTP(_REPO, redirects=_CDN_POLICY)
+    with pytest.raises(StorageException, match="refused"):
+        storage.get("Release")
+    assert [c.request.url for c in responses.calls] == [f"{_REPO}/Release"]
+    assert storage.metrics.read_errors_total == 1
+
+
+@responses.activate
+def test_storage_http_refuses_two_location_headers() -> None:
+    responses.add(
+        responses.GET,
+        f"{_REPO}/Release",
+        status=302,
+        headers=[
+            ("Location", "https://cdn.example/debian/Release"),
+            ("Location", "https://evil.example/debian/Release"),
+        ],
+    )
+    storage = StorageHTTP(_REPO, redirects=_CDN_POLICY)
+    with pytest.raises(StorageException, match="several Location headers"):
+        storage.get("Release")
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+@pytest.mark.parametrize(("hops", "followed"), [(5, True), (6, False)])
+def test_storage_http_follows_at_most_five_redirects(hops: int, followed: bool) -> None:
+    for hop in range(hops):
+        _redirect(responses.GET, f"{_REPO}/r{hop}", f"/debian/r{hop + 1}")
+    responses.add(responses.GET, f"{_REPO}/r{hops}", body=b"x")
+    storage = StorageHTTP(_REPO, redirects=RedirectPolicy())
+    if followed:
+        assert storage.get("r0") == b"x"
+    else:
+        with pytest.raises(StorageException, match="refused: more than 5 redirects"):
+            storage.get("r0")
+    assert len(responses.calls) == min(hops + 1, 6)
+
+
+@responses.activate
+def test_storage_http_stops_a_redirect_loop() -> None:
+    _redirect(responses.GET, f"{_REPO}/a", "/debian/b")
+    _redirect(responses.GET, f"{_REPO}/b", "/debian/a")
+    with pytest.raises(StorageException, match="more than 5 redirects"):
+        StorageHTTP(_REPO, redirects=RedirectPolicy()).get("a")
+    assert len(responses.calls) == 6
+
+
+@responses.activate
+def test_storage_http_sends_no_url_credentials_off_the_base_origin(no_netrc: None) -> None:
+    _redirect(responses.GET, f"{_REPO}/f", "https://cdn.example/debian/f")
+    responses.add(responses.GET, "https://cdn.example/debian/f", body=b"x")
+    StorageHTTP("https://mirror:hunter2@repo.example/debian", redirects=_CDN_POLICY).get("f")
+    assert "Authorization" in responses.calls[0].request.headers
+    assert "Authorization" not in responses.calls[1].request.headers
+
+
+@responses.activate
+def test_storage_http_sends_no_netrc_credentials_off_the_base_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A netrc entry for the CDN host is not sent either: `requests` would fall back to it."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        "machine repo.example login user password pass\n"
+        "machine cdn.example login cdn password cdn-secret\n"
+    )
+    monkeypatch.setenv("NETRC", str(netrc))
+    _redirect(responses.GET, f"{_REPO}/f", "https://cdn.example/debian/f")
+    responses.add(responses.GET, "https://cdn.example/debian/f", body=b"x")
+    StorageHTTP(_REPO, redirects=_CDN_POLICY).get("f")
+    assert responses.calls[0].request.headers["Authorization"] == "Basic dXNlcjpwYXNz"
+    assert "Authorization" not in responses.calls[1].request.headers
+
+
+@responses.activate
+def test_storage_http_keeps_credentials_on_the_https_upgrade(no_netrc: None) -> None:
+    _redirect(responses.GET, "http://repo.example/debian/f", f"{_REPO}/f", 301)
+    responses.add(responses.GET, f"{_REPO}/f", body=b"x")
+    StorageHTTP("http://mirror:hunter2@repo.example/debian", redirects=_CDN_POLICY).get("f")
+    expected = "Basic " + base64.b64encode(b"mirror:hunter2").decode()
+    assert [c.request.headers.get("Authorization") for c in responses.calls] == [expected] * 2
+
+
+@responses.activate
+def test_storage_http_carries_no_cookie_across_a_redirect(no_netrc: None) -> None:
+    _redirect(
+        responses.GET,
+        f"{_REPO}/f",
+        "https://cdn.example/debian/f",
+        headers={"Set-Cookie": "session=abc; Domain=example; Path=/"},
+    )
+    responses.add(responses.GET, "https://cdn.example/debian/f", body=b"x")
+    StorageHTTP(_REPO, redirects=_CDN_POLICY).get("f")
+    assert "Cookie" not in responses.calls[1].request.headers
+
+
+@responses.activate
+@_READ_METHODS
+def test_storage_http_streams_every_hop_and_never_reads_a_redirect_body(
+    method: str, verb: str
+) -> None:
+    """`requests` would read a redirect body to fill `Response.next`, whatever its size."""
+    _redirect(verb, f"{_REPO}/f", "/debian/g")
+    responses.add(verb, f"{_REPO}/g", body=b"x")
+    _read(StorageHTTP(_REPO, redirects=RedirectPolicy()), method, "f")
+    assert [c.request.req_kwargs["stream"] for c in responses.calls] == [True, True]  # type: ignore[attr-defined]
+    redirect = responses.calls[0].response
+    assert isinstance(redirect, requests.Response)
+    assert redirect._content_consumed is False
+    assert redirect.next is None
+
+
+@responses.activate
+def test_storage_http_refusal_names_the_redacted_target_and_warns_once_per_origin(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _redirect(responses.GET, f"{_REPO}/a", "https://u:pw-s3cr3t@evil.example/x?token=t0k3n")
+    _redirect(responses.GET, f"{_REPO}/b", "https://evil.example/y")
+    _redirect(responses.GET, f"{_REPO}/c", "https://other.example/z")
+    storage = StorageHTTP(_REPO, redirects=_CDN_POLICY)
+    messages = []
+    with caplog.at_level(logging.WARNING, logger="txstore"):
+        for key in ("a", "b", "a", "c"):
+            with pytest.raises(StorageException) as excinfo:
+                storage.get(key)
+            messages.append(str(excinfo.value))
+
+    assert messages[0] == (
+        f"HTTP GET {_REPO}/a: redirect 302 to https://***@evil.example/x?*** refused: "
+        "target carries userinfo"
+    )
+    assert messages[1].endswith(
+        "to https://evil.example/y refused: target is outside the base URL and every allowed prefix"
+    )
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [messages[0], messages[3]]
+    assert "s3cr3t" not in caplog.text + "".join(messages)
+    assert "t0k3n" not in caplog.text + "".join(messages)
+
+
+@responses.activate
+def test_storage_http_refusal_without_a_policy_warns_too(caplog: pytest.LogCaptureFixture) -> None:
+    """A caller that swallows the exception still logs the target to allow."""
+    _redirect(responses.GET, f"{_REPO}/a", "https://cdn.example/debian/a")
+    with caplog.at_level(logging.WARNING, logger="txstore"), pytest.raises(StorageException):
+        StorageHTTP(_REPO).get("a")
+    assert "redirect 302 to https://cdn.example/debian/a refused" in caplog.text
+
+
+@responses.activate
+def test_storage_http_not_found_after_a_redirect_names_the_final_url() -> None:
+    _redirect(responses.GET, f"{_REPO}/f", "https://cdn.example/debian/f")
+    responses.add(responses.GET, "https://cdn.example/debian/f?sig=s3cr3t", status=404)
+    responses.add(responses.GET, "https://cdn.example/debian/f", status=404)
+    with pytest.raises(StorageNotFoundException, match="https://cdn.example/debian/f"):
+        StorageHTTP(_REPO, redirects=_CDN_POLICY).get("f")
+
+
+def test_storage_http_refuses_a_redirect_policy_without_tls_verification() -> None:
+    with pytest.raises(ValueError, match="TLS verification"):
+        StorageHTTP(_REPO, verify=False, redirects=RedirectPolicy())
+
+
+def test_storage_http_defaults_to_no_redirect_policy() -> None:
+    assert StorageHTTP(_REPO).redirects is None
+
+
+def test_locations_reads_every_header_or_falls_back_to_the_merged_one() -> None:
+    response = requests.Response()
+    assert _locations(response) == []
+    response.headers["Location"] = "/a"
+    assert _locations(response) == ["/a"]
+
+
+@responses.activate
+def test_storage_http_refuses_a_redirect_without_reading_its_body() -> None:
+    """Without a policy too: `requests` alone would read the whole body before the refusal."""
+    _redirect(responses.GET, f"{_REPO}/f", "https://evil.example/", body=b"x" * 1_000_000)
+    with pytest.raises(StorageException, match="refused"):
+        StorageHTTP(_REPO).get("f")
+    redirect = responses.calls[0].response
+    assert isinstance(redirect, requests.Response)
+    assert redirect._content_consumed is False
+
+
+@responses.activate
+def test_storage_http_warns_on_every_refusal_once_the_warned_set_is_full(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("txstore.storage_http._WARNED_ORIGINS_MAX", 1)
+    _redirect(responses.GET, f"{_REPO}/a", "https://a.example/")
+    _redirect(responses.GET, f"{_REPO}/b", "https://b.example/")
+    storage = StorageHTTP(_REPO)
+    with caplog.at_level(logging.WARNING, logger="txstore"):
+        for key in ("a", "a", "b", "b"):
+            with pytest.raises(StorageException):
+                storage.get(key)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert [m.split(" to ")[1].split(" ")[0] for m in warned] == [
+        "https://a.example/",
+        "https://b.example/",
+        "https://b.example/",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("shown", "expected"),
+    [
+        ("https://***@cdn.example/x?***", "https://cdn.example:None"),
+        ("https://cdn.example:8443/x", "https://cdn.example:8443"),
+        ("<no Location>", "<no Location>"),
+        ("https://[aaaa", "https://[aaaa"),
+    ],
+)
+def test_origin_key(shown: str, expected: str) -> None:
+    assert _origin_key(shown) == expected

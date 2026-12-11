@@ -66,7 +66,7 @@ commit, discard, and revert primitives do not.
 | -- | -- | -- | -- | -- | -- | -- |
 | `fs` | `StorageFS` | yes | yes | yes | xattr | Root is the URL path, `fs:///<absolute path>`; authority and relative path → [VALIDATION.md](VALIDATION.md#storage-urls). Key layout and `format()` → [Backend specifics](#backend-specifics). |
 | `s3` | `StorageS3` | yes | yes | yes | user metadata + canned ACL | URL `s3://<endpoint>/<bucket>[/<prefix>]` → [VALIDATION.md](VALIDATION.md#s3-url-path-split). Listings, directories, and `format()` → [Backend specifics](#backend-specifics). |
-| `http`, `https` | `StorageHTTP` | yes | no | no | none | `ReadOnlyStorageMixin` + `TransactionNotSupportedMixin`; operations → [Backend specifics](#backend-specifics). Redirects → [VALIDATION.md](VALIDATION.md#http-url-join-safety); URL redaction → [CONFIG.md](CONFIG.md#secrets). |
+| `http`, `https` | `StorageHTTP` | yes | no | no | none | `ReadOnlyStorageMixin` + `TransactionNotSupportedMixin`; operations → [Backend specifics](#backend-specifics). Redirects → [VALIDATION.md](VALIDATION.md#http-redirects); URL redaction → [CONFIG.md](CONFIG.md#secrets). |
 | `null` | `StorageNull` | no | yes | no | none | `WriteOnlyStorageMixin` + `TransactionNotSupportedMixin`; write-only sink for digest-only transfers; operations → [StorageNull operations](#storagenull-operations). Not URL-routable → [VALIDATION.md](VALIDATION.md#storage-urls). |
 
 An unsupported operation → `StorageNotSupportedException`, never `AttributeError`; the capability
@@ -102,6 +102,7 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | -- | -- |
 | Scheme | Routed by `parse_storage_url()`; accepted URLs and their refusals → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | Empty URL | → `StorageException`; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
+| HTTP redirect policy | `StorageHTTP(..., redirects=)` or `make_storage(..., http_redirects=)`; with TLS verification off → `ValueError`; rules → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP URL without host | No hostname (a port or userinfo alone names none) → `StorageException` from the `StorageHTTP` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | S3 endpoint without host | No hostname (`s3:///bucket`, `s3://:9000/bucket`) → `StorageException` from the `StorageS3` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | `create_path` | Unset → nothing is created; meaning → [CONFIG.md](CONFIG.md#storage-construction). |

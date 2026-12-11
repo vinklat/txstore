@@ -15,7 +15,13 @@ from txstore import (
     parse_storage_url,
     redact_url,
 )
-from txstore.url import join_path, parse_s3_url_path, strip_userinfo
+from txstore.url import (
+    has_unsafe_encoding,
+    join_path,
+    parse_s3_url_path,
+    strip_userinfo,
+    url_path_under,
+)
 
 # --------------------------------------------------------------------------- #
 # join_url
@@ -610,3 +616,32 @@ def test_parse_s3_url_path_empty_prefix_segment_raises(url_path: str) -> None:
 def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
     with pytest.raises(ValueError, match="bucket name"):
         parse_s3_url_path(url_path)
+
+
+@pytest.mark.parametrize(
+    ("path", "prefix", "expected"),
+    [
+        ("/debian/x", "/debian/", True),
+        ("/debian", "/debian/", True),
+        ("/debian/", "/debian/", True),
+        ("/x", "/", True),
+        ("/debian/a/../b", "/debian/", True),
+        ("/debian-evil/x", "/debian/", False),
+        ("/debian/../x", "/debian/", False),
+        ("/debian/%2e%2e/x", "/debian/", False),
+        ("/debian/..;x/x", "/debian/", False),
+        ("/debian\\..\\x", "/debian/", False),
+        ("/deb%69an/x", "/debian/", True),
+    ],
+)
+def test_url_path_under(path: str, prefix: str, expected: bool) -> None:
+    """The prefix pin `join_url` and the redirect check share → VALIDATION.md."""
+    assert url_path_under(path, prefix) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("/a%2541", True), ("/a%0a", True), ("/a\x00", True), ("/a%20b", False), ("/a", False)],
+)
+def test_has_unsafe_encoding(path: str, expected: bool) -> None:
+    assert has_unsafe_encoding(path) is expected

@@ -22,7 +22,7 @@ their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-
 
 ```python
 make_storage(url, *, create_path=False, verify_ssl=None, s3_access=None, s3_secret=None,
-             s3_default_acl=None, s3_bucket_acl=None)
+             s3_default_acl=None, s3_bucket_acl=None, http_redirects=None)
 ```
 
 → [STORAGE.md](STORAGE.md#construction).
@@ -35,6 +35,7 @@ make_storage(url, *, create_path=False, verify_ssl=None, s3_access=None, s3_secr
 | `s3_secret` | `TXSTORE_S3_SECRET` | none | Secret; required for `s3://`. |
 | `s3_default_acl` | `TXSTORE_S3_DEFAULT_ACL` | `none` (`NO_ACL`) | Object ACL for writes that pass none → [STORAGE.md](STORAGE.md#s3-acl-rules); values → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
 | `s3_bucket_acl` | `TXSTORE_S3_BUCKET_ACL` | `None` | Bucket ACL at creation → [STORAGE.md](STORAGE.md#construction). |
+| `http_redirects` | none | `None` | `RedirectPolicy` an `http(s)` storage follows; `None` follows no redirect, and other schemes ignore it → [VALIDATION.md](VALIDATION.md#http-redirects). |
 
 ## History retention
 
@@ -83,6 +84,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
   userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
   `ALL_PROXY` / `NO_PROXY` included.
+- On a followed redirect, the HTTP backend sends URL userinfo and netrc credentials only to the base
+  origin and its `https` upgrade → [VALIDATION.md](VALIDATION.md#http-redirects).
 - The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP

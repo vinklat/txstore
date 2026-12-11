@@ -5,6 +5,12 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+| Change | Migration |
+| -- | -- |
+| Redirect policy | `RedirectPolicy` is exported; `StorageHTTP(redirects=...)` and `make_storage(http_redirects=...)` follow the redirects it approves → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| Redirect refusal | Breaking: `redirect <status> not followed` now reads `redirect <status> to <target> refused: <reason>`, and each refused target origin logs a warning; update a match on the old text → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| Redirect body | A redirect response is closed unread; `requests` read it whole before the refusal. |
+
 ## 0.1.4 - 2026-12-05
 
 S3 TLS trust follows boto3's CA bundle lookup, and invalid AWS or CA settings raise

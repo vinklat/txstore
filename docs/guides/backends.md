@@ -90,8 +90,24 @@ CA bundles for S3, the two CA lookups overlapping → [CONFIG.md](../../CONFIG.m
 [STORAGE.md](../../STORAGE.md#construction).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
-path that would leave the base origin or prefix is rejected, and a redirect is refused rather than
-followed → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety).
+path that would leave the base origin or prefix is rejected, and a redirect is refused unless a
+redirect policy approves it → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety).
+
+**How do I read from a server that redirects to a CDN?** Pass a `RedirectPolicy` naming the CDN
+prefix. The refusal message and its warning name the target to allow:
+
+```python
+from txstore import RedirectPolicy, make_storage
+
+web = make_storage(
+    "https://downloads.example.com/releases",
+    http_redirects=RedirectPolicy(allow=("https://cdn.example.net/releases",)),
+)
+```
+
+A policy also follows redirects under the base URL and the upgrade of a plain `http` URL to `https`;
+it needs TLS verification. Rules and residual risks →
+[VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Further reading
 

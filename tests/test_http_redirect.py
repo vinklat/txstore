@@ -1,0 +1,392 @@
+"""`txstore._http_redirect`: redirect policy and per-hop check → VALIDATION.md#http-redirects.
+
+Pure: no request is sent. End-to-end chains, credentials, and logging → `test_storage_http.py`.
+"""
+
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+import pytest
+from helpers.http import HOSTILE_LOCATIONS
+
+from txstore import RedirectPolicy
+from txstore._http_redirect import (
+    FOLLOWED_STATUSES,
+    check_redirect,
+    is_base_origin,
+    shown_target,
+)
+
+_BASE = "https://repo.example/debian"
+_CURRENT = "https://repo.example/debian/pool/a.deb"
+_CDN = RedirectPolicy(allow=("https://cdn.example/debian",))
+
+
+def _check(
+    location: str,
+    *,
+    policy: RedirectPolicy = _CDN,
+    base: str = _BASE,
+    current: str = _CURRENT,
+    status: int = 302,
+) -> str:
+    return check_redirect(policy, base, current, status, [location])
+
+
+# --------------------------------------------------------------------------- #
+# Policy construction
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "allow",
+    [
+        (),
+        ("https://cdn.example",),
+        ("https://cdn.example/",),
+        ("https://CDN.Example:8443/debian/",),
+        ("https://cdn.example/deb%20ian",),
+        ("https://a.example/x", "https://b.example/y"),
+    ],
+)
+def test_policy_accepts_https_host_prefixes(allow: tuple[str, ...]) -> None:
+    assert RedirectPolicy(allow=allow).allow == allow
+
+
+def test_policy_takes_a_list_as_a_tuple() -> None:
+    policy = RedirectPolicy(allow=["https://cdn.example/"])  # type: ignore[arg-type]
+    assert policy.allow == ("https://cdn.example/",)
+    assert policy == RedirectPolicy(allow=("https://cdn.example/",))
+    assert hash(policy) == hash(RedirectPolicy(allow=("https://cdn.example/",)))
+
+
+@pytest.mark.parametrize("allow", ["https://cdn.example/", b"https://cdn.example/", None])
+def test_policy_refuses_an_allow_list_that_is_not_a_sequence(allow: object) -> None:
+    with pytest.raises(ValueError, match="tuple of URL prefixes"):
+        RedirectPolicy(allow=allow)  # type: ignore[arg-type]
+
+
+def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
+    with pytest.raises(ValueError, match="not a string: int"):
+        RedirectPolicy(allow=(443,))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        pytest.param("http://cdn.example/", "not an https URL", id="plain-http"),
+        pytest.param("cdn.example/debian", "not an https URL", id="no-scheme"),
+        pytest.param("https://cdn.example/?x=1", "query or fragment", id="query"),
+        pytest.param("https://cdn.example/#x", "query or fragment", id="fragment"),
+        pytest.param("https://u:pw@cdn.example/", "userinfo", id="userinfo"),
+        pytest.param("https://*.cdn.example/", "wildcards", id="wildcard"),
+        pytest.param("https://cdn%2eexample/", "no plain DNS host", id="encoded-host"),
+        pytest.param("https:///debian", "no plain DNS host", id="no-host"),
+        pytest.param("https://cdn.example:99999/", "does not parse", id="bad-port"),
+        pytest.param("https://10.0.0.1/", "IP address", id="ipv4"),
+        pytest.param("https://2130706433/", "IP address", id="decimal"),
+        pytest.param("https://0x7f.1/", "IP address", id="hex"),
+        pytest.param("https://0177.1/", "IP address", id="octal"),
+        pytest.param("https://127.1/", "IP address", id="short"),
+        pytest.param("https://[::1]/", "IP address", id="ipv6"),
+        pytest.param("https://[::ffff:127.0.0.1]/", "IP address", id="ipv4-mapped"),
+        pytest.param("https://cdn.example/a/../b", "dot segment", id="dot-dot"),
+        pytest.param("https://cdn.example/a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
+        pytest.param("https://cdn.example/a/./b", "dot segment", id="dot"),
+        pytest.param("https://cdn.example/a;x/b", ";params", id="params"),
+        pytest.param("https://cdn.example/%252e%252e/", "doubly encoded", id="double-encoded"),
+        pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
+        pytest.param("https://cdn.example\\@evil.example/", "backslash", id="backslash"),
+        pytest.param("https://cdn.example /", "whitespace", id="space"),
+        pytest.param("https://cdn.ex\tample/", "whitespace", id="tab"),
+        pytest.param("https://cdń.example/", "not ASCII", id="non-ascii"),
+        pytest.param("", "not an https URL", id="empty"),
+    ],
+)
+def test_policy_refuses_an_invalid_entry(entry: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        RedirectPolicy(allow=(entry,))
+
+
+def test_policy_entry_refusal_redacts_the_entry() -> None:
+    with pytest.raises(ValueError, match="userinfo") as excinfo:
+        RedirectPolicy(allow=("https://user:s3cr3t@cdn.example/",))
+    assert "s3cr3t" not in str(excinfo.value)
+    assert "***@cdn.example" in str(excinfo.value)
+
+
+def test_policy_entry_refusal_never_echoes_a_non_ascii_entry() -> None:
+    with pytest.raises(ValueError, match="<unparseable URL>"):
+        RedirectPolicy(allow=("https://cdń.example/",))
+
+
+# --------------------------------------------------------------------------- #
+# Statuses and Location headers
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("status", sorted(FOLLOWED_STATUSES))
+def test_followed_statuses(status: int) -> None:
+    assert _check("/debian/pool/b.deb", status=status) == "https://repo.example/debian/pool/b.deb"
+
+
+@pytest.mark.parametrize("status", [300, 304, 305, 306, 399])
+def test_other_3xx_statuses_are_refused(status: int) -> None:
+    with pytest.raises(ValueError, match=f"status {status} is not a followed redirect"):
+        _check("/debian/pool/b.deb", status=status)
+
+
+@pytest.mark.parametrize(
+    ("locations", "reason"),
+    [
+        ([], "no Location header"),
+        (["/debian/a", "/debian/b"], "several Location headers"),
+        ([""], "Location is empty"),
+    ],
+)
+def test_location_count_and_emptiness(locations: list[str], reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        check_redirect(_CDN, _BASE, _CURRENT, 302, locations)
+
+
+# --------------------------------------------------------------------------- #
+# Approved targets
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        pytest.param("b.deb", "https://repo.example/debian/pool/b.deb", id="relative"),
+        pytest.param("/debian/dists/x", "https://repo.example/debian/dists/x", id="rooted"),
+        pytest.param("https://repo.example/debian/", "https://repo.example/debian/", id="base"),
+        pytest.param("https://repo.example/debian", "https://repo.example/debian", id="no-slash"),
+        pytest.param(
+            "https://REPO.example:443/debian/x", "https://repo.example/debian/x", id="case"
+        ),
+        pytest.param("//repo.example/debian/x", "https://repo.example/debian/x", id="scheme-rel"),
+        pytest.param(
+            "https://cdn.example/debian/a.deb", "https://cdn.example/debian/a.deb", id="cdn"
+        ),
+        pytest.param("https://cdn.example/debian", "https://cdn.example/debian", id="cdn-entry"),
+        pytest.param(
+            "https://cdn.example/debian/a.deb?sig=1&exp=2",
+            "https://cdn.example/debian/a.deb?sig=1&exp=2",
+            id="query-kept",
+        ),
+        pytest.param(
+            "https://cdn.example/debian/a#frag", "https://cdn.example/debian/a", id="frag"
+        ),
+        pytest.param(
+            "https://cdn.example/debian/a%7Eb", "https://cdn.example/debian/a~b", id="wire"
+        ),
+    ],
+)
+def test_approved_targets(location: str, expected: str) -> None:
+    assert _check(location) == expected
+
+
+def test_an_entry_on_a_port_matches_only_that_port() -> None:
+    policy = RedirectPolicy(allow=("https://cdn.example:8443/",))
+    assert _check("https://cdn.example:8443/x", policy=policy) == "https://cdn.example:8443/x"
+    with pytest.raises(ValueError, match="outside the base URL"):
+        _check("https://cdn.example/x", policy=policy)
+
+
+def test_an_entry_on_the_root_allows_the_whole_host() -> None:
+    policy = RedirectPolicy(allow=("https://cdn.example",))
+    assert _check("https://cdn.example/any/path", policy=policy) == "https://cdn.example/any/path"
+
+
+def test_an_empty_policy_still_follows_redirects_under_the_base() -> None:
+    policy = RedirectPolicy()
+    assert _check("/debian/x", policy=policy) == "https://repo.example/debian/x"
+    with pytest.raises(ValueError, match="outside the base URL"):
+        _check("https://cdn.example/debian/x", policy=policy)
+
+
+# --------------------------------------------------------------------------- #
+# Refused targets
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("location", "reason"),
+    [
+        pytest.param("/other/x", "outside the base URL", id="same-origin-out-of-prefix"),
+        pytest.param("/debian-evil/x", "outside the base URL", id="base-segment-boundary"),
+        pytest.param("/debian/../other", "outside the base URL", id="dot-dot"),
+        pytest.param("/debian/%2e%2e/other", "outside the base URL", id="encoded-dot-dot"),
+        pytest.param("/debian/..;x/other", "outside the base URL", id="params-dot-dot"),
+        pytest.param("/debian/%252e%252e/other", "doubly encoded", id="double-encoded"),
+        pytest.param("/debian/a%00b", "control character", id="encoded-nul"),
+        pytest.param("https://cdn.example/debian-evil/x", "outside", id="entry-segment-boundary"),
+        pytest.param("https://cdn.example/debian/../x", "outside", id="entry-dot-dot"),
+        pytest.param("https://cdn.example/other", "outside", id="entry-out-of-prefix"),
+        pytest.param("https://cdn.example:8443/debian/x", "outside", id="entry-other-port"),
+        pytest.param("https://repo.example:8443/debian/x", "outside", id="base-other-port"),
+        pytest.param("http://cdn.example/debian/x", "not https", id="downgrade"),
+        pytest.param("http://repo.example/debian/x", "not https", id="downgrade-same-origin"),
+        pytest.param("ftp://cdn.example/debian/x", "not https", id="other-scheme"),
+        pytest.param("https://169.254.169.254/latest/meta-data/", "IP address", id="metadata"),
+        pytest.param("https://2130706433/debian/x", "IP address", id="decimal-ip"),
+        pytest.param("https://0x7f.1/debian/x", "IP address", id="hex-ip"),
+        pytest.param("https://127.1/debian/x", "IP address", id="short-ip"),
+        pytest.param("https://[::1]/debian/x", "IP address", id="ipv6"),
+        pytest.param("https://[::ffff:a9fe:a9fe]/", "IP address", id="ipv4-mapped"),
+        pytest.param("https://cdn.example./debian/x", "outside", id="trailing-dot"),
+        pytest.param("https://cdn.example:99999/debian/x", "does not parse", id="bad-port"),
+        pytest.param("https://[::1/debian/x", "does not parse", id="unclosed-bracket"),
+        pytest.param("https://.cdn.example/debian/x", "does not parse", id="requests-refuses"),
+        pytest.param("/debian/%zz", "doubly encoded", id="requests-re-encodes"),
+    ],
+)
+def test_refused_targets(location: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        _check(location)
+
+
+@pytest.mark.parametrize("location", HOSTILE_LOCATIONS)
+def test_hostile_locations_are_refused(location: str) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011 - each case has its own reason
+        _check(location)
+
+
+def test_an_ip_base_follows_a_redirect_on_its_own_origin() -> None:
+    base = "https://10.0.0.5/debian"
+    current = "https://10.0.0.5/debian/a"
+    assert _check("/debian/b", base=base, current=current) == "https://10.0.0.5/debian/b"
+    with pytest.raises(ValueError, match="IP address"):
+        _check("https://10.0.0.6/debian/b", base=base, current=current)
+
+
+def test_an_ipv6_base_follows_a_redirect_on_its_own_origin() -> None:
+    base = "https://[2001:db8::1]:8443/debian"
+    current = "https://[2001:db8::1]:8443/debian/a"
+    expected = "https://[2001:db8::1]:8443/debian/b"
+    assert _check("/debian/b", base=base, current=current) == expected
+
+
+# --------------------------------------------------------------------------- #
+# Plain http: only the upgrade to the same URL over https
+# --------------------------------------------------------------------------- #
+
+_HTTP_BASE = "http://repo.example/debian"
+_HTTP_CURRENT = "http://repo.example/debian/dists/Release?x=1"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://repo.example/debian/dists/Release?x=1",
+        "https://REPO.example:443/debian/dists/Release?x=1",
+        "https://repo.example/debian/dists/%52elease?x=1",
+    ],
+)
+def test_plain_http_upgrades_to_the_same_url(location: str) -> None:
+    assert (
+        _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
+        == "https://repo.example/debian/dists/Release?x=1"
+    )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param("https://repo.example/debian/dists/Other?x=1", id="other-path"),
+        pytest.param("https://repo.example/debian/dists/Release", id="query-dropped"),
+        pytest.param("https://repo.example/debian/dists/Release?x=2", id="other-query"),
+        pytest.param("https://repo.example:8443/debian/dists/Release?x=1", id="other-port"),
+        pytest.param("https://cdn.example/debian/dists/Release?x=1", id="allowed-cdn"),
+        pytest.param("http://repo.example/debian/dists/Release?x=2", id="plain-http"),
+        pytest.param("/debian/dists/Other", id="relative"),
+        pytest.param("//repo.example/debian/dists/Release?x=1", id="protocol-relative"),
+    ],
+)
+def test_plain_http_refuses_anything_but_the_upgrade(location: str) -> None:
+    with pytest.raises(ValueError, match="not https|same URL over https"):
+        _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
+
+
+def test_plain_http_on_another_port_never_upgrades() -> None:
+    with pytest.raises(ValueError, match="same URL over https"):
+        _check(
+            "https://repo.example/debian/a",
+            base="http://repo.example:8080/debian",
+            current="http://repo.example:8080/debian/a",
+        )
+
+
+def test_after_the_upgrade_the_https_form_of_the_base_counts_as_the_base() -> None:
+    current = "https://repo.example/debian/a"
+    assert _check("/debian/b", base=_HTTP_BASE, current=current) == "https://repo.example/debian/b"
+    assert _check("https://cdn.example/debian/b", base=_HTTP_BASE, current=current)
+    with pytest.raises(ValueError, match="outside the base URL"):
+        _check("/other", base=_HTTP_BASE, current=current)
+
+
+def test_a_base_on_another_port_has_no_https_form() -> None:
+    with pytest.raises(ValueError, match="outside the base URL"):
+        _check(
+            "https://repo.example/debian/b",
+            base="http://repo.example:8080/debian",
+            current="https://repo.example/debian/a",
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Credentials origin and shown target
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("base", "url", "expected"),
+    [
+        ("https://repo.example/debian", "https://repo.example/debian/x", True),
+        ("https://repo.example/debian", "https://REPO.example:443/other", True),
+        ("https://repo.example/debian", "https://repo.example:8443/debian/x", False),
+        ("https://repo.example/debian", "https://cdn.example/debian/x", False),
+        ("http://repo.example/debian", "http://repo.example/debian/x", True),
+        ("http://repo.example/debian", "https://repo.example/debian/x", True),
+        ("http://repo.example:8080/debian", "https://repo.example/debian/x", False),
+        ("https://repo.example/debian", "http://repo.example/debian/x", False),
+    ],
+)
+def test_is_base_origin(base: str, url: str, expected: bool) -> None:
+    assert is_base_origin(base, url) is expected
+
+
+@pytest.mark.parametrize(
+    ("locations", "expected"),
+    [
+        ([], "<no Location>"),
+        (["/a", "/b"], "<several Location headers>"),
+        (["https://cdń.example/"], "<unparseable URL>"),
+        (["https://[::1/"], "<unparseable URL>"),
+        (["https://cdn.example/a\nb"], "<unparseable URL>"),
+        (["/debian/x#frag"], "https://repo.example/debian/x"),
+        (["https://u:pw@cdn.example/x?token=t"], "https://***@cdn.example/x?***"),
+    ],
+)
+def test_shown_target(locations: list[str], expected: str) -> None:
+    assert shown_target(_CURRENT, locations) == expected
+
+
+def test_shown_target_is_capped() -> None:
+    shown = shown_target(_CURRENT, ["https://cdn.example/" + "a" * 1000])
+    assert shown.endswith("...")
+    assert len(shown) == 256 + 3
+
+
+def test_a_parser_disagreement_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last guard behind the host and userinfo rows: `requests` dialing another host."""
+    monkeypatch.setattr(
+        "txstore._http_redirect._prepared", lambda url: urlsplit("https://evil.example/debian/x")
+    )
+    with pytest.raises(ValueError, match="disagree"):
+        _check("https://cdn.example/debian/x")
+
+
+def test_a_base_of_another_scheme_has_no_https_origin() -> None:
+    assert is_base_origin("ftp://repo.example/debian", "https://repo.example/debian/x") is False

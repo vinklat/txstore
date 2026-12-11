@@ -222,16 +222,46 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected doubly encoded URL join: {shown}")
     if _has_control_char(joined_parsed.path):
         raise ValueError(f"Rejected control character URL join: {shown}")
-    decoded_path = unquote(joined_parsed.path)
-    base_path = unquote(urlparse(normalized_base).path)
+    if not url_path_under(joined_parsed.path, unquote(urlparse(normalized_base).path)):
+        raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
+    return resolved
+
+
+def url_path_under(path: str, prefix: str) -> bool:
+    """Return True when the URL path `path` stays under the decoded `prefix`.
+
+    The path is percent-decoded once, a backslash counts as `/`, each segment's `;params` is
+    dropped, and dot segments are resolved before the comparison, as an origin may do each
+    before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A caller
+    refuses doubly encoded paths and control characters first.
+
+    Args:
+        path (str): URL path as sent, percent-encoded.
+        prefix (str): decoded path prefix ending in `/`.
+
+    Returns:
+        bool: True when the resolved path equals the prefix, with or without its trailing `/`,
+            or starts with it.
+    """
+    decoded_path = unquote(path)
     # an origin resolves `..` after decoding, so the pin resolves it too: comparing the
     # decoded path alone still reads `/debian/../outside` as starting with `/debian/`
     resolved_path = posixpath.normpath(_SEGMENT_PARAMS.sub("", decoded_path.replace("\\", "/")))
     if not resolved_path.endswith("/") and decoded_path.endswith("/"):
         resolved_path += "/"
-    if resolved_path != base_path.rstrip("/") and not resolved_path.startswith(base_path):
-        raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
-    return resolved
+    return resolved_path == prefix.rstrip("/") or resolved_path.startswith(prefix)
+
+
+def has_unsafe_encoding(path: str) -> bool:
+    """Return True when the URL path is doubly encoded or holds a control character.
+
+    Args:
+        path (str): URL path as sent, percent-encoded.
+
+    Returns:
+        bool: True when `join_url` would refuse the path before its prefix check.
+    """
+    return _is_doubly_encoded(path) or _has_control_char(path)
 
 
 def join_path(base_path: str, path: str, no_root: bool = True) -> str:

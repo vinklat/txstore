@@ -233,8 +233,9 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected query or fragment URL join (base {redact_url(base_url)!r})")
 
     normalized_base = base_url.rstrip("/") + "/"
+    base_path = urlsplit(normalized_base).path
     # The request goes to the base as written, so the pin takes the base path as written too.
-    base_problem = url_path_problem(urlsplit(normalized_base).path)
+    base_problem = url_path_problem(base_path)
     if base_problem:
         raise ValueError(f"Cannot join URLs: base path {base_problem}: {redact_url(base_url)!r}")
     # urllib's own error may quote the key, so the refusal is raised after the handler.
@@ -258,7 +259,7 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected doubly encoded URL join: {shown}")
     if _has_control_char(joined_parsed.path):
         raise ValueError(f"Rejected control character URL join: {shown}")
-    if not url_path_under(joined_parsed.path, url_path_prefix(urlsplit(normalized_base).path)):
+    if not url_path_under(joined_parsed.path, url_path_prefix(base_path)):
         raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
     return resolved
 
@@ -295,8 +296,8 @@ def url_path_problem(path: str) -> str:
 
     A prefix path is one an origin serves as written: one decode pass settles it, and resolving it
     changes nothing. A path that resolution would change pins one path while the request goes to
-    another, so it is refused rather than resolved
-    → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
+    another, so it is refused rather than resolved. Trailing `/`s are dropped first, as
+    `url_path_prefix` drops them → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
 
     Args:
         path (str): URL path as sent, percent-encoded.
@@ -304,6 +305,7 @@ def url_path_problem(path: str) -> str:
     Returns:
         str: the reason, worded to follow "its path", or `""`.
     """
+    path = path.rstrip("/") + "/"
     if has_unsafe_encoding(path):
         return "is doubly encoded or holds a control character"
     if has_stray_percent(path):
@@ -320,7 +322,9 @@ def url_path_problem(path: str) -> str:
 def url_path_prefix(path: str) -> str:
     """Return the decoded prefix a URL path pins, ending in `/`.
 
-    The path passes `url_path_problem`, so decoding it once is all an origin does to it
+    This decodes only; it checks nothing. The caller passes a path that `url_path_problem` accepts,
+    so decoding it once is all an origin does to it: `join_url` and `StorageHTTP` check a base
+    path, and `_entry_problem` an allow-list entry, before the prefix is built
     → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
 
     Args:
@@ -379,7 +383,8 @@ def has_dot_segment(path: str) -> bool:
 
     Returns:
         bool: True when an origin, or `requests` preparing the URL again, would resolve a segment
-            → [VALIDATION.md](VALIDATION.md#http-redirects).
+            → [VALIDATION.md](VALIDATION.md#http-url-join-safety),
+            [VALIDATION.md](VALIDATION.md#http-redirects).
     """
     return any(segment in (".", "..") for segment in decode_path(path).split("/"))
 

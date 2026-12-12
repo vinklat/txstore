@@ -160,6 +160,7 @@ _SENDABLE_ENTRIES = [
     pytest.param("https://cdn.example/a%7e/", id="encoded-unreserved"),
     pytest.param("https://cdn.example/a%2fb", id="encoded-slash"),
     pytest.param("https://cdn.example/100%25", id="encoded-percent"),
+    pytest.param("https://cdn.example/debian//", id="trailing-double-slash"),
 ]
 _UNSENDABLE_ENTRIES = [
     pytest.param("https://.cdn.example/", id="empty-label"),

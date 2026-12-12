@@ -739,7 +739,7 @@ def test_url_path_prefix_decodes_a_base_path_once(path: str, expected: str) -> N
 
 
 @pytest.mark.parametrize(
-    "path", ["", "/", "/debian", "/debian/", "/a%2fb/", "/deb%20ian/", "/a..b/"]
+    "path", ["", "/", "//", "/debian", "/debian/", "/debian//", "/a%2fb/", "/deb%20ian/", "/a..b/"]
 )
 def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) -> None:
     assert url_path_problem(path) == ""

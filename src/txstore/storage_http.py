@@ -176,7 +176,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         if not parsed.hostname:
             raise StorageException(f"Invalid HTTP URL: {self._shown}")
         # `join_url` refuses such a base on every read; refusing it here names the cause once.
-        path_problem = url_path_problem(parsed.path.rstrip("/") + "/")
+        path_problem = url_path_problem(parsed.path)
         if path_problem:
             raise ValueError(f"HTTP base URL path {path_problem}: {self._shown}")
         self._base_url = urlunsplit(parsed._replace(netloc=strip_userinfo(parsed.netloc)))

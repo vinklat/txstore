@@ -165,7 +165,7 @@ def shown_url(url: str) -> str:
     """Return url redacted and cut after `_SHOWN_MAX` characters, for a request URL in a message.
 
     A redirect lets the server choose the URL, so its length is capped as well
-    → [VALIDATION.md](VALIDATION.md#http-redirects).
+    → [CONFIG.md](CONFIG.md#secrets).
 
     Args:
         url (str): URL that may hold userinfo or a query.

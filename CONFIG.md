@@ -66,6 +66,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - Credentials in a URL's userinfo (`user:password@host`) and its query string are replaced by `***`
   in logs, `repr`, and exception messages; which URLs are accepted →
   [VALIDATION.md](VALIDATION.md#storage-urls).
+- The HTTP backend cuts a request URL in a log line or message, once redacted, after 256 characters
+  and marks it `...`.
 - `redact_url` is the caller-side helper for the same redaction: it masks userinfo and the query,
   keeps the path, `;params`, and fragment as written, and returns `<unparseable URL>` for a URL that
   breaks the authority, control character, or authority marker rule →

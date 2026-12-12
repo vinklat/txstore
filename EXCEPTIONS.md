@@ -9,8 +9,9 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 - Backend and storage-format failures raise `StorageException` or its subclass; a caller handling
   `StorageException` handles every storage failure.
 - Wrap a library error (`ClientError`, `BotoCoreError`, `OSError`, `requests` errors) in
-  `StorageException` with `raise ... from exc`; never let it escape a public `Storage` method.
-  Errors from a `put_stream` source stream → [STORAGE.md](STORAGE.md#storage-abi).
+  `StorageException` with `raise ... from exc`, except as the next rule says; never let it escape a
+  public `Storage` method. Errors from a `put_stream` source stream →
+  [STORAGE.md](STORAGE.md#storage-abi).
 - A `requests` error raised while sending a request for a URL with a query → `StorageException`
   raised after the handler, with no cause and no context: its text quotes the query, which a
   redirect target may carry as a bearer signature.

@@ -12,7 +12,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Redirect body | A redirect response is closed unread; `requests` read it whole before the refusal. |
 | HTTP settings | Breaking: `StorageHTTP.base_url`, `verify`, and `redirects` are read-only; build a new storage instead of assigning one → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP failure cause | A request failure for a URL with a query no longer chains the `requests` error, as cause or context, whose text quotes the query → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
-| HTTP shown URL | A request URL in an HTTP log line or message is cut after 256 characters and marked `...`; a match on a longer URL matches its first 256 characters → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| HTTP shown URL | A request URL in an HTTP log line or message is cut after 256 characters and marked `...`; a match on a longer URL matches its first 256 characters → [CONFIG.md](CONFIG.md#secrets). |
 
 ## 0.1.4 - 2026-12-05
 

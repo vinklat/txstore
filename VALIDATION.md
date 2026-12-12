@@ -90,9 +90,9 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
 | Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
 | Refusal target | The target as the Target resolution row resolves it, shown per the Shown URL row. | — |
-| Shown URL | A request URL in a log line or message, the refused target and every hop included, is redacted, cut after 256 characters and marked `...`, since a redirect lets the server choose it. | — |
-| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses; the reason says which. | — |
-| Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
+| Shown URL | The refused target and every hop appear in a log line or message as any request URL, since a redirect lets the server choose it → [CONFIG.md](CONFIG.md#secrets). | — |
+| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses; the reason names the first rule the hop breaks, which can come before `Location` (no policy, hop limit, status). | — |
+| Refusal warning | Each refusal also logs the message as a warning, once per target origin (the `http` or `https` default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
 | Refusal warning placeholder | Every target shown as `<unresolved>` shares one warning. | — |
 | Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
 

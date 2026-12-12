@@ -35,7 +35,8 @@ MAX_REDIRECTS: Final = 5
 # Redirect statuses a policy may follow; any other 3xx is refused.
 FOLLOWED_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 _UNPARSEABLE: Final = "<unparseable URL>"
-# What a refusal shows for a target no single `Location` resolves to; its reason says why.
+# What a refusal shows for a target no single `Location` resolves to; its reason names the first
+# rule the hop breaks, which can come before `Location`.
 _UNRESOLVED: Final = "<unresolved>"
 
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}

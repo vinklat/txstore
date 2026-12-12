@@ -103,11 +103,12 @@ chooses every `Location` after it. Followed blindly, a redirect could:
 - downgrade to plain `http`, exposing the body and credentials;
 - slip past a check through a URL that urllib and `requests` read differently.
 
-So every hop is checked before it is requested: `https` only, under the base URL or an allow-list
-prefix, no IP address outside the base URL, credentials only on the base origin, and a bounded
-number of hops. A policy needs TLS verification, since a body from another host is trusted only on
-its certificate. What the checks leave open, such as an allowed host whose DNS points into your
-network → [VALIDATION.md](../../VALIDATION.md#redirect-residual-risks).
+So every hop is checked before it is requested: `https` only, under the base URL (or its `https`
+upgrade) or an allow-list prefix, no IP address outside those, credentials only on the base origin
+and its `https` upgrade, and a bounded number of hops. A policy needs TLS verification, since a body
+from another host is trusted only on its certificate. What the checks leave open, such as an allowed
+host whose DNS points into your network →
+[VALIDATION.md](../../VALIDATION.md#redirect-residual-risks).
 
 **How do I read from a server that redirects to a CDN?** Pass a `RedirectPolicy` naming the CDN
 prefix. The refusal message and its warning name the target to allow:
@@ -122,8 +123,8 @@ web = make_storage(
 ```
 
 A policy also follows `https` redirects under the base URL, and the upgrade of a plain `http` URL on
-port 80 to the same URL over `https`; it needs TLS verification. Keep each entry as narrow as the
-logged prefix: the server chooses any path and query under it. Rules →
+port 80 to the same URL over `https`. Keep each entry as narrow as the path of the logged target
+allows: the server chooses any path and query under it. Rules →
 [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Further reading

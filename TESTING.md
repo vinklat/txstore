@@ -55,9 +55,9 @@ not copied here.
 | Construction | URL dispatch, missing-host and empty-URL refusal, `create_path`, credential resolution and refusal, a default ACL never becoming the bucket ACL, `NO_ACL`, and URL credential redaction, chained causes included. |
 | Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup, and the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust) and its shared data loader → [STYLE.md](STYLE.md#performance). |
 | Construction CA refusals | The empty CA bundle refusal and an unusable bundle path wrapped on each backend → [STORAGE.md](STORAGE.md#construction). |
-| HTTP backend | Redirects refused for every read method without a policy, header allowlist, credentials absent from `repr`, logs, and messages. |
+| HTTP backend | Without a redirect policy, redirects refused for every read method; header allowlist; credentials absent from `repr`, logs, and messages. |
 | HTTP redirects | Approved chains for every read method; each hostile `Location` form in `tests/helpers/http.py` never requested; credentials and cookies only where the Credentials and Cookies rows allow → [VALIDATION.md](VALIDATION.md#http-redirects). |
-| HTTP redirect responses | Redirect bodies unread and closed, and a `HEAD` answer closed. |
+| HTTP redirect responses | Redirect bodies unread and closed, and a `HEAD` answer closed → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP redirect refusals | Refusal message and warning → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | Transaction wiring | `maybe_transaction` commits on success, discards on failure, is a no-op on a non-transactional storage, and passes its retention policy to the prune. |
 | History records | Appended only for non-empty commits and removed on revert; a malformed record, including one that is no real instant, rejected on load; an id outside the [Record](STORAGE.md#record) `id` range or a bool refused with `ValueError` by `TransactionModel` and `transaction_begin`. |

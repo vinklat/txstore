@@ -65,16 +65,18 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
-| Default | Without a `RedirectPolicy`, no redirect is followed. | 3xx response → `StorageException` |
+| Default | No policy → [CONFIG.md](CONFIG.md#storage-construction). | 3xx response → `StorageException` |
 | Statuses | 301, 302, 303, 307, and 308 are followed; any other 3xx is not. | Other 3xx → `StorageException` |
 | `Location` count | Exactly one value, counted on the raw headers, since `requests` joins repeats with `, `. | None or several → `StorageException` |
 | `Location` characters | Non-empty ASCII with no whitespace, control character, or backslash. | Violation → `StorageException` |
 | `Location` scheme | A value naming a scheme writes `//` after it, since urllib reads `https:host/x` as a relative path. | Violation → `StorageException` |
-| Target | `Location` resolved against the URL it answered; `https`, so never a downgrade to `http`, without userinfo; the fragment is dropped and the query kept. | Another scheme, userinfo, or a target urllib cannot parse → `StorageException` |
-| Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal, compared lowercased with the default port filled in; a trailing dot is kept, so it matches no entry. | `%`, non-ASCII, or another host character → `StorageException` |
+| Target resolution | `Location` resolved against the URL it answered; the fragment is dropped and the query kept. | A target urllib cannot parse → `StorageException` |
+| Target scheme | `https`, so never a downgrade to `http`. | Another scheme → `StorageException` |
+| Target userinfo | No userinfo. | Userinfo → `StorageException` |
+| Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal, compared lowercased with the default port filled in; a trailing dot is kept, so `host.` matches only an entry or base URL written with the same dot. | `%`, non-ASCII, or another host character → `StorageException` |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
-| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same decoded path and query, both URLs as `requests` sends them. | Anything else → `StorageException` |
+| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded, and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
 | IP literal | A target off the base origin whose host is an IP literal is refused: dotted, decimal, hex, octal, and short IPv4, and bracketed IPv6. An IP base URL is followed only under the base URL, per the `https` row. | → `StorageException` |
 | Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
@@ -83,8 +85,10 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Cookies | No cookie crosses a hop. | — |
 | TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
 | Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
-| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`; the target as the Target row resolves it, redacted, cut after 256 characters and marked `...`, or a `<...>` placeholder when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
-| Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
+| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
+| Refusal target | The target as the Target resolution row resolves it, redacted, cut after 256 characters and marked `...`. | — |
+| Refusal placeholder | `<...>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
+| Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, or once per placeholder for a target shown as `<...>`, so a caller that handles the exception still shows the target to allow. | — |
 | Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
 
 ### Redirect allow-list entries
@@ -103,7 +107,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | A base or allow-listed host name that resolves to an internal address is followed; txstore never filters resolved addresses. | Allow only hosts trusted as far as their DNS. |
 | The server chooses the path and query under an allowed prefix. | Keep entries narrow; never allow a host with side-effecting `GET` endpoints. |
 | A followed body is authenticated only by the final host's TLS certificate. | Authenticate content above txstore, as a signed repository does. |
-| Each hop has its own per-operation timeout and no read has a total deadline, so redirects add up to five more connect and header waits. | → [ROADMAP.md](ROADMAP.md#features) |
+| Redirects add up to five more connect and header waits to one read; timeouts and the missing total deadline → [STORAGE.md](STORAGE.md#storage-abi). | → [ROADMAP.md](ROADMAP.md#features) |
 | An allow-list entry on the base origin outside the base prefix receives the base credentials, since they are scoped by origin. | Allow on the base origin only paths trusted with its credentials. |
 
 ## S3 URL path split

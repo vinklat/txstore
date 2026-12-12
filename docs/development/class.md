@@ -14,6 +14,7 @@ owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guide
 | Reclamation | `txstore/_reclaim.py` | `ReclaimMixin`, inherited by `FootmarkMixin` |
 | Capability stubs | `txstore/_capabilities.py` | `ReadOnlyStorageMixin`, `WriteOnlyStorageMixin`, `TransactionNotSupportedMixin` |
 | Backends | `txstore/storage_fs.py`, `storage_s3.py`, `storage_http.py`, `storage_null.py` | Concrete classes |
+| HTTP redirects | `txstore/_http_redirect.py` | `RedirectPolicy`, held read-only by `StorageHTTP` with `verify` → [VALIDATION.md](../../VALIDATION.md#http-redirects) |
 
 ## Class diagram
 
@@ -42,9 +43,10 @@ owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guide
 
 `tests/test_capabilities.py` proves the stubs; `tests/test_base.py` the shared `put`, `get`,
 `get_digests`, and `transfer`, size cap included; `tests/test_streams.py` `GuardedStream`;
-`tests/test_storage_*.py` each backend; `tests/test_transactions.py` the mixin on the in-memory
-`MemoryTxnStorage` from `tests/helpers/storage.py` as well as on FS and S3;
-`tests/test_transaction.py` `maybe_transaction` with stubs.
+`tests/test_storage_*.py` each backend; `tests/test_http_redirect.py` the redirect policy and the
+per-hop check; `tests/test_transactions.py` the mixin on the in-memory `MemoryTxnStorage` from
+`tests/helpers/storage.py` as well as on FS and S3; `tests/test_transaction.py` `maybe_transaction`
+with stubs.
 
 ## Related contracts
 

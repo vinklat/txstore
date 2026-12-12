@@ -32,7 +32,8 @@ empty for a backend with no transport.
 | Query and fragment | Routing keeps only netloc and path, so the URL holds no `?` or `#`, even an empty one. | `?` or `#` in the URL → `ValueError`, without echoing the URL |
 | Direct backend URLs | A `StorageHTTP` base URL or `StorageS3` endpoint holds no `?` or `#` either: a query would never be sent, and botocore echoes the endpoint in its errors. | `?` or `#` → `ValueError` from the constructor, without echoing the URL |
 | Direct backend authority | A `StorageHTTP` base URL or `StorageS3` endpoint follows the authority, control character, and authority marker rows above. | Violation → `ValueError` from the constructor, without echoing the URL |
-| Path parameters | The path keeps each segment's `;params`, the last one's included: in an `fs` path, an `s3` bucket and prefix, and a `StorageS3` endpoint. An `http(s)` base path → [base path segments](#http-url-join-safety). | — |
+| Path parameters | The path keeps each segment's `;params`, the last one's included: in an `http(s)` or `fs` path, an `s3` bucket and prefix, and a `StorageS3` endpoint. | — |
+| Path parameters in `http(s)` | A `StorageHTTP` base path holding them is refused → [Base path pin](#http-url-join-safety). | — |
 | `fs://` | `StorageType.fs`; no transport, so the scheme is empty. | — |
 | `s3://` | `StorageType.s3`; transport scheme normalized to `https`. | — |
 | `http://`, `https://` | `StorageType.http`; scheme preserved. | — |
@@ -50,9 +51,8 @@ source, such as a key supplied by a caller or read back from storage.
 | Scheme | Resolved scheme equals the base scheme, case-insensitive. | → `ValueError("Rejected cross-scheme URL join: ...")` |
 | Origin | Resolved netloc equals the base netloc, case-insensitive. | → `ValueError("Rejected cross-origin URL join: ...")` |
 | Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
-| Base path pin | The base path is pinned as written: one decode pass settles it and resolving it changes nothing. | → `ValueError("Cannot join URLs: base path ...")` |
+| Base path pin | The base path is pinned as written, so resolving it changes nothing: no dot segment, `;params`, backslash, or empty segment, raw or encoded; no stray `%`, double encoding, or control character. | → `ValueError("Cannot join URLs: base path ...")` |
 | Base path trailing `/` | Trailing `/`s are dropped before the pin, so `/a///` pins `/a/`. | — |
-| Base path segments | No dot segment, `;params`, backslash, or empty segment, raw or encoded; no double encoding and no control character; a stray `%` → [Stray `%`](#http-url-join-safety). | → `ValueError("Cannot join URLs: base path ...")` |
 | Base path in `StorageHTTP` | The constructor, and so `make_storage`, applies the base path rows. | → `ValueError("HTTP base URL path ...")` |
 | Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
 | Rooted or encoded reference | `urljoin` reads a rooted or scheme-carrying reference as replacing the prefix, and leaves `%2e%2e` encoded for an origin to decode and resolve itself; the prefix rule catches both. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
@@ -60,7 +60,7 @@ source, such as a key supplied by a caller or read back from storage.
 | Stray `%` | Resolved path, as written, holds no `%` that starts no `%XX` escape: `requests` would re-quote every `%` of the URL to `%25`, the base path's escapes included, and send another path. | → `ValueError("Rejected stray percent URL join: ...")` |
 | Control characters | Resolved path holds no C0 control or DEL, raw or percent-decoded once. | → `ValueError("Rejected control character URL join: ...")` |
 | Query and fragment | The key holds no raw `?` or `#`, so it names the whole path it fetches; `%3F` and `%23` name the characters literally. Checked on the key before it is resolved. | → `ValueError("Rejected query or fragment URL join ...")`, naming only the redacted base |
-| Path parameters | Every rule reads each segment's `;params`, the last one's included, as part of the path. | Violation → the error of the rule it breaks |
+| Path parameters | Every rule but the prefix rule reads each segment's `;params`, the last one's included, as part of the path. | — |
 | Path parameters and prefix | The prefix rule drops each segment's `;params` before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Redirects | The pins above hold for the first request only; each further hop → [HTTP redirects](#http-redirects). | — |
 | `StorageHTTP` join | A key join rejected by any rule above is re-raised by the backend, never as the raw `ValueError`. | Rejected join in `StorageHTTP` → `StorageException` |

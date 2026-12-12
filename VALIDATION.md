@@ -49,6 +49,7 @@ source, such as a key supplied by a caller or read back from storage.
 | Scheme | Resolved scheme equals the base scheme, case-insensitive. | → `ValueError("Rejected cross-scheme URL join: ...")` |
 | Origin | Resolved netloc equals the base netloc, case-insensitive. | → `ValueError("Rejected cross-origin URL join: ...")` |
 | Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
+| Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
 | Rooted or encoded reference | `urljoin` reads a rooted or scheme-carrying reference as replacing the prefix, and leaves `%2e%2e` encoded for an origin to decode and resolve itself; the prefix rule catches both. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Double encoding | Resolved path holds no escape after one percent-decode pass. | → `ValueError("Rejected doubly encoded URL join: ...")` |
 | Control characters | Resolved path holds no C0 control or DEL, raw or percent-decoded once. | → `ValueError("Rejected control character URL join: ...")` |
@@ -78,8 +79,9 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Port 0 | An explicit port 0 counts as the default port, as `requests` drops it. | — |
 | Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
-| Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
-| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded, and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
+| Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix and Decoding rules. | → `StorageException` |
+| Dot segment | The target path, percent-decoded once, holds no `.` or `..` segment: the session prepares the URL again to send it, and that pass would resolve one the check saw. | → `StorageException` |
+| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded per the Decoding row of [HTTP URL join safety](#http-url-join-safety), and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
 | IP literal | A target outside the base URL and its `https` form whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
 | IP base URL | Its IP host is followed only under the base URL, per the `https` row; allow-list entries, always DNS hosts, still apply. | Elsewhere on that host → `StorageException` |

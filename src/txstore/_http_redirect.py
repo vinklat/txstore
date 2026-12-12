@@ -16,11 +16,12 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final, NamedTuple
-from urllib.parse import SplitResult, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import SplitResult, urljoin, urlsplit, urlunsplit
 
 import requests
 
 from txstore.url import (
+    decode_path,
     has_query_or_fragment,
     has_unsafe_encoding,
     parse_url,
@@ -194,7 +195,7 @@ def _base_https(base_url: str) -> _Prefix | None:
     """Return the https origin and path prefix of the base URL, or None when it has none."""
     parts = urlsplit(base_url.rstrip("/") + "/")
     https = _https_form(_origin(parts))
-    return None if https is None else _Prefix(*https, unquote(parts.path))
+    return None if https is None else _Prefix(*https, decode_path(parts.path))
 
 
 def is_base_origin(base_url: str, url: str) -> bool:
@@ -228,7 +229,7 @@ def _parse_entry(entry: object) -> _Prefix:
 
 def _entry_path(path: str) -> str:
     """Return the decoded path prefix an entry path names, ending in `/`."""
-    return unquote(path).rstrip("/") + "/"
+    return decode_path(path).rstrip("/") + "/"
 
 
 def _entry_problem(entry: str) -> str:
@@ -260,7 +261,7 @@ def _entry_problem(entry: str) -> str:
         return "it names an IP address; name a DNS host"
     if has_unsafe_encoding(parts.path):
         return "its path is doubly encoded or holds a control character"
-    if any(s in (".", "..") or ";" in s for s in unquote(parts.path).split("/")):
+    if _has_dot_segment(parts.path) or ";" in decode_path(parts.path):
         return "its path holds a dot segment or ;params"
     try:
         sent = _resolve(entry)
@@ -384,7 +385,7 @@ def _is_upgrade(current_url: str, target: _Target) -> bool:
     wire = _prepared(current_url)
     return (
         _https_form(_origin(urlsplit(current_url))) == (target.host, target.port)
-        and unquote(target.path) == unquote(wire.path or "/")
+        and decode_path(target.path) == decode_path(wire.path or "/")
         and target.query == wire.query
     )
 
@@ -412,7 +413,16 @@ def _resolve(url: str) -> _Target:
     path = wire.path or "/"
     if has_unsafe_encoding(path):
         raise _Refusal("target path is doubly encoded or holds a control character")
+    # `requests` turns `%2e` into `.` and removes dot segments only when it prepares the URL again,
+    # as the session does to send it; refusing them keeps the URL checked the one sent.
+    if _has_dot_segment(path):
+        raise _Refusal("target path holds a dot segment")
     return _Target(wire.geturl(), host, port, path, wire.query)
+
+
+def _has_dot_segment(path: str) -> bool:
+    """Return True when a segment of the URL path, percent-decoded once, is `.` or `..`."""
+    return any(segment in (".", "..") for segment in decode_path(path).split("/"))
 
 
 def _prepared(url: str) -> SplitResult:

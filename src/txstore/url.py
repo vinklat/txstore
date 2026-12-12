@@ -240,22 +240,38 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected doubly encoded URL join: {shown}")
     if _has_control_char(joined_parsed.path):
         raise ValueError(f"Rejected control character URL join: {shown}")
-    if not url_path_under(joined_parsed.path, unquote(urlparse(normalized_base).path)):
+    if not url_path_under(joined_parsed.path, decode_path(urlparse(normalized_base).path)):
         raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
     return resolved
 
 
-def url_path_under(path: str, prefix: str) -> bool:
-    """Return True when the URL path `path` stays under the decoded `prefix`.
+def decode_path(path: str) -> str:
+    """Return the URL path percent-decoded once, losslessly.
 
-    The path is percent-decoded once, a backslash counts as `/`, each segment's `;params` is
-    dropped, and dot segments are resolved before the comparison, as an origin may do each
-    before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A path
+    A byte sequence that is not UTF-8 decodes to lone surrogates rather than U+FFFD, so two paths
+    decode to the same string only when they name the same bytes
+    -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
+
+    Args:
+        path (str): URL path, percent-encoded.
+
+    Returns:
+        str: decoded path; compare it, never send or show it.
+    """
+    return unquote(path, errors="surrogateescape")
+
+
+def url_path_under(path: str, prefix: str) -> bool:
+    """Return True when the URL path `path` stays under the `decode_path` form of `prefix`.
+
+    The path is percent-decoded once by `decode_path`, a backslash counts as `/`, each segment's
+    `;params` is dropped, and dot segments are resolved before the comparison, as an origin may do
+    each before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A path
     `has_unsafe_encoding` flags is never under the prefix, since one decode pass does not settle it.
 
     Args:
         path (str): URL path as sent, percent-encoded.
-        prefix (str): decoded path prefix ending in `/`.
+        prefix (str): path prefix decoded by `decode_path`, ending in `/`.
 
     Returns:
         bool: True when the resolved path equals the prefix, with or without its trailing `/`,
@@ -263,7 +279,7 @@ def url_path_under(path: str, prefix: str) -> bool:
     """
     if has_unsafe_encoding(path):
         return False
-    decoded_path = unquote(path)
+    decoded_path = decode_path(path)
     # an origin resolves `..` after decoding, so the pin resolves it too: comparing the
     # decoded path alone still reads `/debian/../outside` as starting with `/debian/`
     resolved_path = posixpath.normpath(_SEGMENT_PARAMS.sub("", decoded_path.replace("\\", "/")))

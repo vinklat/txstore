@@ -332,6 +332,7 @@ _NOT_HTTPS = "target is not https"
 _IP = "target host is an IP address outside the base URL"
 _ENCODING = "target path is doubly encoded or holds a control character"
 _UNPARSED = "target does not parse"
+_DOT = "target path holds a dot segment"
 
 
 @pytest.mark.parametrize(
@@ -340,7 +341,10 @@ _UNPARSED = "target does not parse"
         pytest.param("/other/x", _OUTSIDE, id="same-origin-out-of-prefix"),
         pytest.param("/debian-evil/x", _OUTSIDE, id="base-segment-boundary"),
         pytest.param("/debian/../other", _OUTSIDE, id="dot-dot"),
-        pytest.param("/debian/%2e%2e/other", _OUTSIDE, id="encoded-dot-dot"),
+        pytest.param("/debian/%2e%2e/other", _DOT, id="encoded-dot-dot"),
+        # `requests` resolves it only when the session prepares the URL again to send it
+        pytest.param("/debian/a/%2e%2e/b", _DOT, id="encoded-dot-dot-under-prefix"),
+        pytest.param("/debian/a/%2e/b", _DOT, id="encoded-dot"),
         pytest.param("/debian/..;x/other", _OUTSIDE, id="params-dot-dot"),
         pytest.param("/debian/%252e%252e/other", _ENCODING, id="double-encoded"),
         pytest.param("/debian/a%00b", _ENCODING, id="encoded-nul"),
@@ -369,6 +373,15 @@ _UNPARSED = "target does not parse"
 )
 def test_check_redirect_refuses_a_target(location: str, reason: str) -> None:
     assert _refusal(location).reason == reason
+
+
+def test_check_redirect_compares_the_bytes_of_an_entry_path() -> None:
+    """An entry naming U+FFFD covers only that character, not every byte that is not UTF-8."""
+    policy = RedirectPolicy(allow=("https://cdn.example/%EF%BF%BD",))
+    assert _check("https://cdn.example/%EF%BF%BD/x", policy=policy) == (
+        "https://cdn.example/%EF%BF%BD/x"
+    )
+    assert _refusal("https://cdn.example/%FF/admin", policy=policy).reason == _OUTSIDE
 
 
 @pytest.mark.parametrize(("location", "reason"), HOSTILE_LOCATIONS)
@@ -495,13 +508,33 @@ def test_check_redirect_from_plain_http_on_port_zero_upgrades_to_the_same_url() 
 
 
 def test_check_redirect_from_plain_http_compares_the_paths_requests_sends() -> None:
-    """`requests` sends the current `%2e%2e` as written but resolves the target's `..`."""
+    """`requests` sends the current `%2e%2e` as `..` but resolves the target's literal `..`."""
     with pytest.raises(RedirectRefused, match="same URL over https"):
         _check(
             "https://repo.example/debian/a/../b",
             base=_HTTP_BASE,
             current="http://repo.example/debian/a/%2e%2e/b",
         )
+
+
+def test_check_redirect_from_plain_http_refuses_an_encoded_dot_segment_upgrade() -> None:
+    """The session prepares the target again and would send `/debian/b`, not the path checked."""
+    with pytest.raises(RedirectRefused, match="dot segment"):
+        _check(
+            "https://repo.example/debian/a/%2e%2e/b",
+            base=_HTTP_BASE,
+            current="http://repo.example/debian/a/%2e%2e/b",
+        )
+
+
+def test_check_redirect_from_plain_http_compares_the_bytes_of_the_path() -> None:
+    """`%FF` and `%FE` both decode to U+FFFD with replacement; they name different paths."""
+    current = "http://repo.example/debian/%FF"
+    assert _check("https://repo.example/debian/%FF", base=_HTTP_BASE, current=current) == (
+        "https://repo.example/debian/%FF"
+    )
+    with pytest.raises(RedirectRefused, match="same URL over https"):
+        _check("https://repo.example/debian/%FE", base=_HTTP_BASE, current=current)
 
 
 def test_check_redirect_from_plain_http_on_another_port_never_upgrades() -> None:

@@ -649,6 +649,11 @@ def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
         # one decode pass leaves these under the prefix, yet an origin may decode again
         ("/debian/%252e%252e/x", "/debian/", False),
         ("/debian/..%00/x", "/debian/", False),
+        # decoded without loss: bytes that are not UTF-8 never match U+FFFD or each other
+        ("/%FF/admin", "/\ufffd/", False),
+        ("/%EF%BF%BD/x", "/\ufffd/", True),
+        ("/%FE/x", "/\udcff/", False),
+        ("/%FF/x", "/\udcff/", True),
     ],
 )
 def test_url_path_under(path: str, prefix: str, expected: bool) -> None:

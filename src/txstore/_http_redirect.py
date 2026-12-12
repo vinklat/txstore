@@ -25,6 +25,7 @@ from txstore.url import (
     has_unsafe_encoding,
     parse_url,
     redact_url,
+    shown_url,
     strip_userinfo,
     url_path_under,
 )
@@ -33,8 +34,6 @@ from txstore.url import (
 MAX_REDIRECTS: Final = 5
 # Redirect statuses a policy may follow; any other 3xx is refused.
 FOLLOWED_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
-# Longest target a refusal names, so a server cannot flood a log line.
-_SHOWN_MAX: Final = 256
 _UNPARSEABLE: Final = "<unparseable URL>"
 
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
@@ -51,12 +50,12 @@ _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII | re.IGNORECASE)
 _Origin = tuple[str, str, int | None]
 
 
-class RedirectRefused(ValueError):
-    """A hop `check_redirect` refuses.
+class RedirectRefused(Exception):
+    """A hop `check_redirect` refuses; `StorageHTTP` raises it as `StorageException`.
 
     Attributes:
         reason: Why the hop is refused; it never names the target.
-        target: The target as a message shows it: redacted, capped, or a `<...>` placeholder.
+        target: The target as a message shows it: `shown_url`, or a `<...>` placeholder.
         origin: Scheme, host, and default-filled port of the target, or the placeholder.
     """
 
@@ -101,22 +100,6 @@ class _Target(NamedTuple):
     port: int
     path: str
     query: str
-
-
-class _Located(NamedTuple):
-    """The single `Location` resolved against the URL it answered, as one parse reads it.
-
-    Attributes:
-        url: The resolved target, fragment dropped; `""` when it does not resolve.
-        problem: Why it does not resolve; `""` when it does.
-        shown: The target as a message shows it, or a `<...>` placeholder.
-        origin: The key a refusal warning is deduplicated on.
-    """
-
-    url: str
-    problem: str
-    shown: str
-    origin: str
 
 
 @dataclass(frozen=True)
@@ -292,11 +275,12 @@ def check_redirect(
     Raises:
         RedirectRefused: With the reason, and the target as a message shows it.
     """
-    located = _locate(current_url, locations)
     try:
-        return _decide(policy, base_url, current_url, status, hops, located)
+        return _decide(policy, base_url, current_url, status, locations, hops)
     except _Refusal as exc:
-        raise RedirectRefused(str(exc), located.shown, located.origin) from None
+        reason = str(exc)
+    # Raised after the handler, so no refusal chains a library error that quotes the target.
+    raise RedirectRefused(reason, *_shown(current_url, locations))
 
 
 def _decide(
@@ -304,8 +288,8 @@ def _decide(
     base_url: str,
     current_url: str,
     status: int,
+    locations: Sequence[str],
     hops: int,
-    located: _Located,
 ) -> str:
     """Return the next URL, or raise `_Refusal` with the first rule the hop breaks."""
     if policy is None:
@@ -314,9 +298,7 @@ def _decide(
         raise _Refusal(f"more than {MAX_REDIRECTS} redirects")
     if status not in FOLLOWED_STATUSES:
         raise _Refusal(f"status {status} is not a followed redirect")
-    if located.problem:
-        raise _Refusal(located.problem)
-    target = _resolve(located.url)
+    target = _resolve(_join(current_url, locations))
     if urlsplit(current_url).scheme.lower() == "http":
         if not _is_upgrade(current_url, target):
             raise _Refusal("plain http redirects only to the same URL over https")
@@ -332,36 +314,52 @@ def _decide(
     raise _Refusal("target is outside the base URL and every allowed prefix")
 
 
-def _locate(current_url: str, locations: Sequence[str]) -> _Located:
-    """Resolve the single `Location` value against the URL it answered, checking its form."""
-    if len(locations) != 1:
-        placeholder = "<no Location>" if not locations else "<several Location headers>"
-        reason = "no Location header" if not locations else "several Location headers"
-        return _Located("", reason, placeholder, placeholder)
+def _join(current_url: str, locations: Sequence[str]) -> str:
+    """Return the single `Location` resolved against the URL it answered, fragment dropped.
+
+    Raises:
+        _Refusal: If there is no single `Location`, or it breaks a form rule or does not parse.
+    """
+    if not locations:
+        raise _Refusal("no Location header")
+    if len(locations) > 1:
+        raise _Refusal("several Location headers")
     location = locations[0]
     if not location or not location.isascii() or _UNSAFE_CHARS.search(location):
-        return _unresolved(
+        raise _Refusal(
             "Location is empty, not ASCII, or holds whitespace, a control character, or a backslash"
         )
     scheme = _SCHEME.match(location)
     # `https:host/x` is a path relative to the current URL to urllib, and a host to others.
     if scheme and not location[scheme.end() :].startswith("//"):
-        return _unresolved("Location names a scheme without '//'")
+        raise _Refusal("Location names a scheme without '//'")
+    unparseable = False
     try:
         joined = urljoin(current_url, location).partition("#")[0]
         parse_url(joined)
     except ValueError:
-        return _unresolved("target does not parse")
-    shown = redact_url(joined)
-    if len(shown) > _SHOWN_MAX:
-        shown = shown[:_SHOWN_MAX] + "..."
-    scheme_name, host, port = _origin(urlsplit(joined))
-    return _Located(joined, "", shown, f"{scheme_name}://{host}:{port}")
+        unparseable = True
+    if unparseable:
+        raise _Refusal("target does not parse")
+    return joined
 
 
-def _unresolved(problem: str) -> _Located:
-    """Return a `_Located` for a `Location` that does not resolve to a URL to show."""
-    return _Located("", problem, _UNPARSEABLE, _UNPARSEABLE)
+def _shown(current_url: str, locations: Sequence[str]) -> tuple[str, str]:
+    """Return the target a refusal shows and the origin its warning is keyed on.
+
+    Both come from `_join`, the one parse the decision reads, so a refusal never shows or keys a
+    target other than the one refused; both are a `<...>` placeholder when no single `Location`
+    resolves.
+    """
+    if len(locations) != 1:
+        placeholder = "<no Location>" if not locations else "<several Location headers>"
+        return placeholder, placeholder
+    try:
+        joined = _join(current_url, locations)
+    except _Refusal:
+        return _UNPARSEABLE, _UNPARSEABLE
+    scheme, host, port = _origin(urlsplit(joined))
+    return shown_url(joined), f"{scheme}://{host}:{port}"
 
 
 def _is_upgrade(current_url: str, target: _Target) -> bool:
@@ -406,8 +404,12 @@ def _prepared(url: str) -> SplitResult:
     Raises:
         _Refusal: If `requests` refuses the URL.
     """
+    # The library's text may quote the target's query, so the refusal is raised after the handler
+    # and carries no context.
     try:
-        prepared = requests.Request("GET", url).prepare().url
+        prepared: str | None = requests.Request("GET", url).prepare().url
     except (requests.RequestException, ValueError):
-        raise _Refusal("target does not parse") from None
-    return urlsplit(prepared or "")
+        prepared = None
+    if prepared is None:
+        raise _Refusal("target does not parse")
+    return urlsplit(prepared)

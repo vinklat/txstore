@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import pytest
 
+from txstore import RedirectPolicy
+
 _FORM = "not ASCII, or holds whitespace"
 _HOST = "not a plain DNS name"
 _OUTSIDE = "outside the base URL and every allowed prefix"
 _NO_SLASHES = "scheme without '//'"
 
+# The allow-list the policy and backend tests redirect under.
+CDN_POLICY = RedirectPolicy(allow=("https://cdn.example/debian",))
+
 # Hostile `Location` values and the reason each is refused: each would reach `evil.example` (or an
 # address) through a parser differential, a lenient form, or a lookalike host
 # → VALIDATION.md#http-redirects.
-HOSTILE_LOCATIONS = [  # against an allow-list of https://cdn.example/debian
+HOSTILE_LOCATIONS = [  # against CDN_POLICY
     pytest.param("https://evil.example\\@cdn.example/debian/x", _FORM, id="backslash-before-at"),
     pytest.param("https://cdn.example\\@evil.example/debian/x", _FORM, id="backslash-host"),
     pytest.param("https://cdn.example@evil.example/debian/x", "userinfo", id="userinfo"),

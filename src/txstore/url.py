@@ -17,6 +17,8 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _SEGMENT_PARAMS = re.compile(r";[^/\\]*")
 # query and fragment delimiters: `urljoin` ends the path at the first one
 _URL_DELIMITERS = ("?", "#")
+# longest request URL a message shows, so a server choosing it cannot flood a log line
+_SHOWN_MAX = 256
 
 
 def _is_doubly_encoded(value: str) -> bool:
@@ -159,6 +161,22 @@ def redact_url(url: str) -> str:
     return redacted
 
 
+def shown_url(url: str) -> str:
+    """Return url redacted and cut after `_SHOWN_MAX` characters, for a request URL in a message.
+
+    A redirect lets the server choose the URL, so its length is capped as well
+    → [VALIDATION.md](VALIDATION.md#http-redirects).
+
+    Args:
+        url (str): URL that may hold userinfo or a query.
+
+    Returns:
+        str: `redact_url(url)`, its first `_SHOWN_MAX` characters followed by `...` when longer.
+    """
+    redacted = redact_url(url)
+    return redacted if len(redacted) <= _SHOWN_MAX else redacted[:_SHOWN_MAX] + "..."
+
+
 def join_url(base_url: str, path: str) -> str:
     """Join path with base_url and return the resulting URL string.
 
@@ -232,8 +250,8 @@ def url_path_under(path: str, prefix: str) -> bool:
 
     The path is percent-decoded once, a backslash counts as `/`, each segment's `;params` is
     dropped, and dot segments are resolved before the comparison, as an origin may do each
-    before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A caller
-    refuses doubly encoded paths and control characters first.
+    before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A path
+    `has_unsafe_encoding` flags is never under the prefix, since one decode pass does not settle it.
 
     Args:
         path (str): URL path as sent, percent-encoded.
@@ -241,8 +259,10 @@ def url_path_under(path: str, prefix: str) -> bool:
 
     Returns:
         bool: True when the resolved path equals the prefix, with or without its trailing `/`,
-            or starts with it.
+            or starts with it, and the path is not unsafely encoded.
     """
+    if has_unsafe_encoding(path):
+        return False
     decoded_path = unquote(path)
     # an origin resolves `..` after decoding, so the pin resolves it too: comparing the
     # decoded path alone still reads `/debian/../outside` as starting with `/debian/`
@@ -259,7 +279,8 @@ def has_unsafe_encoding(path: str) -> bool:
         path (str): URL path as sent, percent-encoded.
 
     Returns:
-        bool: True when `join_url` would refuse the path before its prefix check.
+        bool: True when one decode pass leaves an escape, or a C0 control or DEL appears raw or
+            decoded -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
     """
     return _is_doubly_encoded(path) or _has_control_char(path)
 
@@ -320,7 +341,7 @@ def is_unsafe_path(path: str) -> bool:
     if not path:
         return True
 
-    if _is_doubly_encoded(path) or _has_control_char(path):
+    if has_unsafe_encoding(path):
         return True
 
     decoded = unquote(path)

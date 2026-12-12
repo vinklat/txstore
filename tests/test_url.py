@@ -19,6 +19,7 @@ from txstore.url import (
     has_unsafe_encoding,
     join_path,
     parse_s3_url_path,
+    shown_url,
     strip_userinfo,
     url_path_under,
 )
@@ -324,6 +325,19 @@ _HIDDEN_USERINFO_URLS = [
 @pytest.mark.parametrize(("url", "_match"), _HIDDEN_USERINFO_URLS)
 def test_redact_url_hides_userinfo_urllib_does_not_see(url: str, _match: str) -> None:
     assert redact_url(url) == "<unparseable URL>"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://h/" + "a" * 246, "https://h/" + "a" * 246),
+        ("https://h/" + "a" * 247, "https://h/" + "a" * 246 + "..."),
+        ("https://u:pw@h/x?sig=s", "https://***@h/x?***"),
+    ],
+)
+def test_shown_url_redacts_and_caps(url: str, expected: str) -> None:
+    """A redirect lets the server choose the URL → VALIDATION.md#http-redirects."""
+    assert shown_url(url) == expected
 
 
 @pytest.mark.parametrize(("url", "match"), _HIDDEN_USERINFO_URLS)
@@ -632,6 +646,9 @@ def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
         ("/debian/..;x/x", "/debian/", False),
         ("/debian\\..\\x", "/debian/", False),
         ("/deb%69an/x", "/debian/", True),
+        # one decode pass leaves these under the prefix, yet an origin may decode again
+        ("/debian/%252e%252e/x", "/debian/", False),
+        ("/debian/..%00/x", "/debian/", False),
     ],
 )
 def test_url_path_under(path: str, prefix: str, expected: bool) -> None:

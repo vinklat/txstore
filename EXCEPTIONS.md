@@ -12,8 +12,8 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
   `StorageException` with `raise ... from exc`; never let it escape a public `Storage` method.
   Errors from a `put_stream` source stream → [STORAGE.md](STORAGE.md#storage-abi).
 - A `requests` error raised while sending a request for a URL with a query → `StorageException`
-  raised `from None`, not `from exc`: its text quotes the query, which a redirect target may carry
-  as a bearer signature.
+  raised after the handler, with no cause and no context: its text quotes the query, which a
+  redirect target may carry as a bearer signature.
 - Invalid arguments and configuration raise `ValueError`, except a URL that parses but cannot name a
   storage (empty, HTTP or S3 without host, `s3://` without resolved keys) or an AWS environment that
   botocore rejects: `make_storage` or the backend constructor raises `StorageException` →

@@ -9,7 +9,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from helpers.http import HOSTILE_LOCATIONS
+import requests
+from helpers.http import CDN_POLICY, HOSTILE_LOCATIONS
 
 from txstore import RedirectPolicy
 from txstore._http_redirect import (
@@ -22,13 +23,12 @@ from txstore._http_redirect import (
 
 _BASE = "https://repo.example/debian"
 _CURRENT = "https://repo.example/debian/pool/a.deb"
-_CDN = RedirectPolicy(allow=("https://cdn.example/debian",))
 
 
 def _check(
     location: str,
     *,
-    policy: RedirectPolicy | None = _CDN,
+    policy: RedirectPolicy | None = CDN_POLICY,
     base: str = _BASE,
     current: str = _CURRENT,
     status: int = 302,
@@ -141,12 +141,14 @@ def test_check_redirect_without_a_policy_refuses_every_hop() -> None:
     assert refused.target == "https://repo.example/debian/pool/b.deb"
 
 
-@pytest.mark.parametrize(("hops", "followed"), [(MAX_REDIRECTS - 1, True), (MAX_REDIRECTS, False)])
-def test_check_redirect_follows_at_most_max_redirects(hops: int, followed: bool) -> None:
-    if followed:
-        assert _check("/debian/b", hops=hops) == "https://repo.example/debian/b"
-    else:
-        assert _refusal("/debian/b", hops=hops).reason == "more than 5 redirects"
+def test_check_redirect_follows_the_last_allowed_hop() -> None:
+    assert _check("/debian/b", hops=MAX_REDIRECTS - 1) == "https://repo.example/debian/b"
+
+
+def test_check_redirect_refuses_a_hop_past_max_redirects() -> None:
+    assert (
+        _refusal("/debian/b", hops=MAX_REDIRECTS).reason == f"more than {MAX_REDIRECTS} redirects"
+    )
 
 
 @pytest.mark.parametrize("status", sorted(FOLLOWED_STATUSES))
@@ -172,7 +174,7 @@ def test_check_redirect_refuses_anything_but_one_non_empty_location(
     locations: list[str], reason: str
 ) -> None:
     with pytest.raises(RedirectRefused, match=reason):
-        check_redirect(_CDN, _BASE, _CURRENT, 302, locations, 0)
+        check_redirect(CDN_POLICY, _BASE, _CURRENT, 302, locations, 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -225,6 +227,16 @@ def test_check_redirect_matches_an_entry_on_a_port_only_on_that_port() -> None:
     assert _check("https://cdn.example:8443/x", policy=policy) == "https://cdn.example:8443/x"
     with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("https://cdn.example/x", policy=policy)
+
+
+def test_check_redirect_matches_an_entry_with_a_trailing_dot_only_with_that_dot() -> None:
+    policy = RedirectPolicy(allow=("https://cdn.example./debian",))
+    assert (
+        _check("https://CDN.Example.:443/debian/x", policy=policy)
+        == "https://cdn.example./debian/x"
+    )
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
+        _check("https://cdn.example/debian/x", policy=policy)
 
 
 def test_check_redirect_matches_an_entry_on_port_zero_on_the_default_port() -> None:
@@ -282,6 +294,7 @@ def test_check_redirect_under_a_base_without_a_path_covers_the_whole_origin() ->
         pytest.param("https://[::1]/debian/x", "IP address", id="ipv6"),
         pytest.param("https://[::ffff:a9fe:a9fe]/", "IP address", id="ipv4-mapped"),
         pytest.param("https://cdn.example./debian/x", "outside", id="trailing-dot"),
+        pytest.param("https://127.0.0.1./debian/x", "IP address", id="trailing-dot-ip"),
         pytest.param("https://cdn.example:99999/debian/x", "does not parse", id="bad-port"),
         pytest.param("https://[::1/debian/x", "does not parse", id="unclosed-bracket"),
         pytest.param("https://.cdn.example/debian/x", "does not parse", id="requests-refuses"),
@@ -323,6 +336,21 @@ def test_check_redirect_refuses_a_parser_disagreement(monkeypatch: pytest.Monkey
         _check("https://cdn.example/debian/x")
 
 
+def test_check_redirect_refusal_never_chains_the_requests_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The library's text may quote the target's query, a bearer signature → EXCEPTIONS.md."""
+
+    def refuse(self: requests.Request) -> requests.PreparedRequest:
+        raise requests.exceptions.InvalidURL("Invalid URL: /debian/x?sig=s3cr3t")
+
+    monkeypatch.setattr(requests.Request, "prepare", refuse)
+    refused = _refusal("https://cdn.example/debian/x?sig=s3cr3t")
+    assert str(refused) == "target does not parse"
+    assert refused.__cause__ is None
+    assert refused.__context__ is None
+
+
 def test_check_redirect_under_an_ip_base_follows_a_redirect_on_its_own_origin() -> None:
     base = "https://10.0.0.5/debian"
     current = "https://10.0.0.5/debian/a"
@@ -361,22 +389,37 @@ def test_check_redirect_from_plain_http_upgrades_to_the_same_url(location: str) 
     )
 
 
+_NOT_THE_UPGRADE = "plain http redirects only to the same URL over https"
+_NOT_HTTPS = "target is not https"
+
+
 @pytest.mark.parametrize(
-    "location",
+    ("location", "reason"),
     [
-        pytest.param("https://repo.example/debian/dists/Other?x=1", id="other-path"),
-        pytest.param("https://repo.example/debian/dists/Release", id="query-dropped"),
-        pytest.param("https://repo.example/debian/dists/Release?x=2", id="other-query"),
-        pytest.param("https://repo.example:8443/debian/dists/Release?x=1", id="other-port"),
-        pytest.param("https://cdn.example/debian/dists/Release?x=1", id="allowed-cdn"),
-        pytest.param("http://repo.example/debian/dists/Release?x=2", id="plain-http"),
-        pytest.param("/debian/dists/Other", id="relative"),
-        pytest.param("//repo.example/debian/dists/Release?x=1", id="protocol-relative"),
+        pytest.param(
+            "https://repo.example/debian/dists/Other?x=1", _NOT_THE_UPGRADE, id="other-path"
+        ),
+        pytest.param(
+            "https://repo.example/debian/dists/Release", _NOT_THE_UPGRADE, id="query-dropped"
+        ),
+        pytest.param(
+            "https://repo.example/debian/dists/Release?x=2", _NOT_THE_UPGRADE, id="other-query"
+        ),
+        pytest.param(
+            "https://repo.example:8443/debian/dists/Release?x=1", _NOT_THE_UPGRADE, id="other-port"
+        ),
+        pytest.param(
+            "https://cdn.example/debian/dists/Release?x=1", _NOT_THE_UPGRADE, id="allowed-cdn"
+        ),
+        pytest.param("http://repo.example/debian/dists/Release?x=2", _NOT_HTTPS, id="plain-http"),
+        pytest.param("/debian/dists/Other", _NOT_HTTPS, id="relative"),
+        pytest.param("//repo.example/debian/dists/Release?x=1", _NOT_HTTPS, id="protocol-relative"),
     ],
 )
-def test_check_redirect_from_plain_http_refuses_anything_but_the_upgrade(location: str) -> None:
-    with pytest.raises(RedirectRefused, match="not https|same URL over https"):
-        _check(location, base=_HTTP_BASE, current=_HTTP_CURRENT)
+def test_check_redirect_from_plain_http_refuses_anything_but_the_upgrade(
+    location: str, reason: str
+) -> None:
+    assert _refusal(location, base=_HTTP_BASE, current=_HTTP_CURRENT).reason == reason
 
 
 def test_check_redirect_from_plain_http_on_port_zero_upgrades_to_the_same_url() -> None:
@@ -469,7 +512,7 @@ def test_check_redirect_refusal_shows_the_target_it_resolved(
     locations: list[str], expected: str
 ) -> None:
     with pytest.raises(RedirectRefused) as excinfo:
-        check_redirect(_CDN, _BASE, _CURRENT, 302, locations, 0)
+        check_redirect(CDN_POLICY, _BASE, _CURRENT, 302, locations, 0)
     assert excinfo.value.target == expected
 
 

@@ -89,7 +89,8 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
 | Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
 | Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
-| Refusal target | The target as the Target resolution row resolves it, redacted, cut after 256 characters and marked `...`. | — |
+| Refusal target | The target as the Target resolution row resolves it, shown per the Shown URL row. | — |
+| Shown URL | A request URL in a log line or message, the refused target and every hop included, is redacted, cut after 256 characters and marked `...`, since a redirect lets the server choose it. | — |
 | Refusal placeholder | `<...>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
 | Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
 | Refusal warning placeholder | A target shown as `<...>` warns once per placeholder. | — |

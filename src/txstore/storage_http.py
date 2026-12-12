@@ -8,8 +8,8 @@ via `TransactionNotSupportedMixin`.
 Redirects are refused unless a `RedirectPolicy` approves each hop: `join_url` pins only the first
 request, so an unchecked 3xx would lead a fetch off the configured origin or prefix
 → [VALIDATION.md](VALIDATION.md#http-redirects). URLs are redacted with
-`redact_url` wherever they reach a log line or a message
-→ [CONFIG.md](CONFIG.md#secrets).
+`redact_url` wherever they reach a log line or a message → [CONFIG.md](CONFIG.md#secrets), and
+a request URL, which a redirect lets the server choose, is capped by `shown_url` too.
 """
 
 from __future__ import annotations
@@ -33,7 +33,14 @@ from txstore.base import (
     StorageNotSupportedException,
     StorageType,
 )
-from txstore.url import has_query_or_fragment, join_url, parse_url, redact_url, strip_userinfo
+from txstore.url import (
+    has_query_or_fragment,
+    join_url,
+    parse_url,
+    redact_url,
+    shown_url,
+    strip_userinfo,
+)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -73,18 +80,6 @@ _AuthHook = Callable[[requests.PreparedRequest], requests.PreparedRequest]
 def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
     """Send no credentials: a non-None `auth` keeps `requests` from falling back to netrc."""
     return request
-
-
-def _locations(response: requests.Response) -> list[str]:
-    """Return every `Location` value of `response`; `response.headers` joins repeats with `, `."""
-    getlist = getattr(getattr(response.raw, "headers", None), "getlist", None)
-    if callable(getlist):
-        return [str(value) for value in getlist("Location")]
-    # Only a response built without urllib3, as a test double is, lacks the raw headers. The merged
-    # value fails closed: its `, ` separator holds whitespace, which the `Location` characters rule
-    # refuses.
-    value = response.headers.get("Location")
-    return [] if value is None else [value]
 
 
 class _ContentReader:
@@ -216,11 +211,11 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         response is closed unread → [VALIDATION.md](VALIDATION.md#http-redirects).
 
         Args:
-            method: `GET`, whose body the caller streams, or `HEAD`.
+            method: `GET` or `HEAD`.
             path: Path relative to `base_url`.
 
         Returns:
-            The response, whatever its non-redirect status; a `HEAD` answer already released.
+            The streamed response, whatever its non-redirect status; the caller closes it.
 
         Raises:
             StorageException: If the join is rejected, a request fails, or a redirect is refused.
@@ -234,9 +229,6 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
             response = self._send(method, url)
             # Every 3xx, not just `is_redirect`: a 300 or 304, or one without `Location`, too.
             if not 300 <= response.status_code < 400:
-                if method == "HEAD":
-                    # No body to read: release the connection the streamed request holds.
-                    response.close()
                 return response
             response.close()
             url = self._next_hop(method, url, response, hops)
@@ -248,7 +240,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         Raises:
             StorageException: If the request fails.
         """
-        shown = redact_url(url)
+        shown = shown_url(url)
         auth = self._auth_for(url, shown)
         logger.debug("%s %s...", method, shown)
         try:
@@ -267,27 +259,30 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         # `RequestException` subclasses `OSError`, so it is caught first.
         except requests.RequestException as exc:
             # The library's text may quote the URL; `url` holds no credentials, but its query or a
-            # malformed form still never reaches the message. A query, which a redirect target may
-            # carry as a bearer signature, never reaches the chained cause either
-            # → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
+            # malformed form still never reaches the message.
             message = f"HTTP {method} {shown} failed: {type(exc).__name__}"
-            if urlsplit(url).query:
-                raise StorageException(message) from None
-            raise StorageException(message) from exc
+            if not urlsplit(url).query:
+                raise StorageException(message) from exc
         except OSError as exc:
             # The one bare `OSError` requests raises here: a CA bundle path that does not resolve,
             # named in its text → [STORAGE.md](STORAGE.md#construction).
             raise StorageException(
                 f"HTTP {method} {shown} failed: unusable CA bundle: {exc}"
             ) from exc
-        return response
+        else:
+            return response
+        # A query, which a redirect target may carry as a bearer signature, reaches neither the
+        # cause nor the context: raised after the handler → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
+        raise StorageException(message)
 
     def _auth_for(self, url: str, shown: str) -> tuple[str, str] | _AuthHook | None:
         """Return the credentials for *url*: none off the base origin and its https upgrade.
 
-        A netrc entry for the host wins over URL userinfo → [CONFIG.md](CONFIG.md#secrets).
+        A netrc entry for the host wins over URL userinfo → [CONFIG.md](CONFIG.md#secrets). The
+        first netrc entry sent over plain http also logs a warning, naming *shown*.
         """
         if not is_base_origin(self.base_url, url):
+            # Not `None`: `requests` would fill a `None` auth from netrc.
             return _no_auth
         netrc_auth = requests.utils.get_netrc_auth(url)
         plain_http = urlsplit(url).scheme.lower() == "http"
@@ -303,13 +298,13 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
             StorageException: If the redirect is refused → `_refuse`.
         """
         status = response.status_code
+        # The raw urllib3 headers: `response.headers` joins a repeated `Location` with `, `.
+        locations: list[str] = response.raw.headers.getlist("Location")
         try:
-            target = check_redirect(
-                self._redirects, self._base_url, url, status, _locations(response), hops
-            )
+            target = check_redirect(self.redirects, self.base_url, url, status, locations, hops)
         except RedirectRefused as refused:
             self._refuse(method, url, status, refused)
-        logger.debug("Redirect %d to %s followed", status, redact_url(target))
+        logger.debug("Redirect %d to %s followed", status, shown_url(target))
         return target
 
     def _refuse(self, method: str, url: str, status: int, refused: RedirectRefused) -> NoReturn:
@@ -319,7 +314,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
             StorageException: Always; the message names the redacted target and the reason.
         """
         message = (
-            f"HTTP {method} {redact_url(url)}: redirect {status} to {refused.target} refused: "
+            f"HTTP {method} {shown_url(url)}: redirect {status} to {refused.target} refused: "
             f"{refused.reason}"
         )
         if refused.origin not in self._warned_redirects:
@@ -339,7 +334,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         if response.ok:
             return
         response.close()
-        shown = redact_url(response.url)
+        shown = shown_url(response.url)
         if response.status_code == 404:
             raise StorageNotFoundException(f"HTTP object not found: {shown}")
         raise StorageException(f"HTTP {method} {shown}: status {response.status_code}")
@@ -360,14 +355,14 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
                 another error status, so a 403, 405, or 429 never reads as
                 absent -> [STORAGE.md](STORAGE.md#storage-abi).
         """
-        response = self._request("HEAD", path)
-        self._raise_for_status("HEAD", response)
-
-        ret: dict[str, Any] = {"http_status_code": response.status_code}
-        for name in METADATA_HEADERS:
-            value = response.headers.get(name)
-            if value is not None:
-                ret[name] = value
+        # Streamed like every hop, so it holds its connection until it is closed.
+        with self._request("HEAD", path) as response:
+            self._raise_for_status("HEAD", response)
+            ret: dict[str, Any] = {"http_status_code": response.status_code}
+            for name in METADATA_HEADERS:
+                value = response.headers.get(name)
+                if value is not None:
+                    ret[name] = value
         return ret
 
     def exists(self, path: str) -> bool:
@@ -406,7 +401,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         guarded = GuardedStream(
             cast(IO[bytes], _ContentReader(response)),
             errors=(requests.RequestException,),
-            path=redact_url(response.url),
+            path=shown_url(response.url),
             metrics=self.metrics,
         )
         return cast(IO[bytes], guarded)

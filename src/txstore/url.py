@@ -15,7 +15,7 @@ logger.addHandler(logging.NullHandler())
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 # a percent escape: `%` followed by two hex digits
 _ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
-# a `%` that starts no escape: `requests` then re-quotes every `%` of the URL to `%25`
+# a `%` that starts no escape: `requests` then re-quotes every `%` of the path to `%25`
 _STRAY_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 # a `;params` suffix an origin may drop from a segment before resolving `..`
 _SEGMENT_PARAMS = re.compile(r";[^/\\]*")
@@ -202,10 +202,10 @@ def join_url(base_url: str, path: str) -> str:
     therefore runs on the decoded path, and a key still holding an escape after one
     pass is doubly encoded and rejected outright. A path holding a control character
     is rejected too, and the pin drops `;params` before resolving `..`, the two
-    paddings an origin may strip first. Every check sees each segment's `;params`, the
-    last one's included. The base path is pinned as written, so a base path that
-    resolving would change is refused (`url_path_problem`), as is a `%` that starts no
-    escape, since `requests` re-quotes the whole path around it.
+    paddings an origin may strip first. Every other check reads each segment's `;params`,
+    the last one's included, as part of the path. The base path is pinned as written,
+    so a base path that resolving would change is refused (`url_path_problem`), as is a
+    `%` that starts no escape, since `requests` re-quotes the whole path around it.
     `is_unsafe_path` rejects those keys where a caller applies it, and this pin catches
     whatever reaches the network without it
     → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
@@ -310,7 +310,7 @@ def url_path_problem(path: str) -> str:
     # first, as `join_url` and the redirect check test it: `requests` re-quotes around it
     if has_stray_percent(path):
         return "holds a % that starts no escape"
-    # double encoding first, as `join_url` tests it
+    # double encoding next, before control characters, as `join_url` tests it
     if is_doubly_encoded(path):
         return "is doubly encoded"
     if has_control_char(path):
@@ -401,7 +401,7 @@ def has_dot_segment(path: str) -> bool:
 def has_stray_percent(path: str) -> bool:
     """Return True when the URL path, as written, holds a `%` that starts no `%XX` escape.
 
-    `requests` cannot parse such a path, so it re-quotes every `%` in the URL, the base path's
+    `requests` cannot parse such a path, so it re-quotes every `%` in the path, the base path's
     escapes included, and sends another path than the one checked
     → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
 

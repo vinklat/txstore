@@ -248,14 +248,16 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
         ("https://h/a%00/", "control character"),
     ],
 )
-def test_join_url_refuses_a_base_path_resolving_would_change(base: str, reason: str) -> None:
+@pytest.mark.parametrize("key", ["x", "../debian/x"])
+def test_join_url_refuses_a_base_path_resolving_would_change(
+    base: str, reason: str, key: str
+) -> None:
     """The request goes to the base as written, so a base the pin would resolve is refused.
 
     Resolved, `https://h/debian;v=1/` would admit `../debian/x`, a sibling of the base.
     """
-    for key in ("x", "../debian/x"):
-        with pytest.raises(ValueError, match=f"Cannot join URLs: base path .*{reason}"):
-            join_url(base, key)
+    with pytest.raises(ValueError, match=f"Cannot join URLs: base path .*{reason}"):
+        join_url(base, key)
 
 
 @pytest.mark.parametrize(

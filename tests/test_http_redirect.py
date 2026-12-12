@@ -370,15 +370,25 @@ def test_check_redirect_under_an_empty_policy_follows_redirects_under_the_base()
     "base",
     ["https://repo.example/a//b/", "https://repo.example/a/./b", "https://repo.example/a/b;v=1"],
 )
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param("/a/b/x", id="under-the-resolved-base"),
+        pytest.param("/a/c/x", id="outside-either-base"),
+    ],
+)
 def test_check_redirect_under_a_base_path_resolving_would_change_follows_nothing(
-    base: str,
+    base: str, location: str
 ) -> None:
-    """`StorageHTTP` refuses such a base; the redirect check, called anyway, fails closed."""
+    """`StorageHTTP` refuses such a base; the redirect check, called anyway, fails closed.
+
+    `/a/b/x` is under the base once resolved, so it fails only while the pin takes the base as
+    written.
+    """
     policy = RedirectPolicy()
     current = "https://repo.example/a/b/f"
-    for location in ("/a/b/x", "/a/c/x"):
-        with pytest.raises(RedirectRefused, match="outside the base URL"):
-            _check(location, policy=policy, base=base, current=current)
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
+        _check(location, policy=policy, base=base, current=current)
 
 
 @pytest.mark.parametrize("location", ["/debian/100%25.txt", "/debian/a%25b"])

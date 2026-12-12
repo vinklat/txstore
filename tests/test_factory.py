@@ -10,7 +10,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from botocore.exceptions import ProfileNotFound
 
-from txstore import NO_ACL, StorageException, StorageFS, StorageHTTP, make_storage
+from txstore import (
+    NO_ACL,
+    RedirectPolicy,
+    StorageException,
+    StorageFS,
+    StorageHTTP,
+    make_storage,
+)
 
 _S3_URL = "s3://endpoint/bucket"
 _CREDS: dict[str, Any] = {"s3_access": "k", "s3_secret": "s"}
@@ -390,3 +397,42 @@ def test_make_storage_invalid_verify_ssl_env(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("TXSTORE_VERIFY_SSL", "maybe")
     with pytest.raises(ValueError, match="TXSTORE_VERIFY_SSL"):
         make_storage("fs:///tmp/repo")
+
+
+def test_make_storage_passes_the_redirect_policy_to_http() -> None:
+    policy = RedirectPolicy(allow=("https://cdn.example/debian",))
+    storage = make_storage("https://repo.example/debian", http_redirects=policy)
+    assert isinstance(storage, StorageHTTP)
+    assert storage.redirects is policy
+
+
+def test_make_storage_http_follows_no_redirect_by_default() -> None:
+    storage = make_storage("https://repo.example/debian")
+    assert isinstance(storage, StorageHTTP)
+    assert storage.redirects is None
+
+
+@pytest.mark.parametrize("verify_ssl", [None, False])
+def test_make_storage_ignores_the_redirect_policy_off_http(
+    tmp_path: Path, verify_ssl: bool | None
+) -> None:
+    """Off HTTP neither redirects nor TLS apply, so the pair is not refused."""
+    storage = make_storage(
+        f"fs://{tmp_path}", http_redirects=RedirectPolicy(), verify_ssl=verify_ssl
+    )
+    assert isinstance(storage, StorageFS)
+
+
+@pytest.mark.parametrize(
+    ("verify_ssl", "env"), [(False, None), (None, "0")], ids=["argument", "variable"]
+)
+def test_make_storage_refuses_a_redirect_policy_without_tls_verification(
+    verify_ssl: bool | None, env: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No variable can turn redirects on, and none can turn TLS off under them → CONFIG.md."""
+    if env is not None:
+        monkeypatch.setenv("TXSTORE_VERIFY_SSL", env)
+    with pytest.raises(ValueError, match="TLS verification"):
+        make_storage(
+            "https://repo.example/debian", verify_ssl=verify_ssl, http_redirects=RedirectPolicy()
+        )

@@ -2,7 +2,9 @@
 
 The `Storage` hierarchy: the abstract base, the transaction mixin, the capability stubs, and the
 four backends. This page is a class diagram plus commentary rather than a flow. Every rule shown is
-owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guides/backends.md).
+owned by [STORAGE.md](../../STORAGE.md), except the HTTP redirect policy and read-only HTTP settings
+→ [VALIDATION.md](../../VALIDATION.md#http-redirects); the user view is
+[backends.md](../guides/backends.md).
 
 ## Code map
 
@@ -14,6 +16,7 @@ owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guide
 | Reclamation | `txstore/_reclaim.py` | `ReclaimMixin`, inherited by `FootmarkMixin` |
 | Capability stubs | `txstore/_capabilities.py` | `ReadOnlyStorageMixin`, `WriteOnlyStorageMixin`, `TransactionNotSupportedMixin` |
 | Backends | `txstore/storage_fs.py`, `storage_s3.py`, `storage_http.py`, `storage_null.py` | Concrete classes |
+| HTTP redirects | `txstore/_http_redirect.py` | `RedirectPolicy`, held read-only by `StorageHTTP` with `verify` → [VALIDATION.md](../../VALIDATION.md#http-redirects) |
 
 ## Class diagram
 
@@ -37,18 +40,24 @@ owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guide
   keys outside the root → [STORAGE.md](../../STORAGE.md#backends).
 - `StorageS3.put_stream` keeps the ABI signature; the post-write public probe is a constructor flag,
   not a write argument → [STORAGE.md](../../STORAGE.md#s3-acl-rules).
+- `StorageHTTP` exposes `base_url`, `verify`, and `redirects` as read-only properties, unlike the
+  plain attributes of FS and S3: a redirect policy holds only with `verify`, so no assignment may
+  bypass the URL and TLS checks → [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Testing notes
 
 `tests/test_capabilities.py` proves the stubs; `tests/test_base.py` the shared `put`, `get`,
 `get_digests`, and `transfer`, size cap included; `tests/test_streams.py` `GuardedStream`;
-`tests/test_storage_*.py` each backend; `tests/test_transactions.py` the mixin on the in-memory
-`MemoryTxnStorage` from `tests/helpers/storage.py` as well as on FS and S3;
-`tests/test_transaction.py` `maybe_transaction` with stubs.
+`tests/test_storage_*.py` each backend; `tests/test_http_redirect.py` the redirect policy and the
+per-hop check; `tests/test_transactions.py` the mixin on the in-memory `MemoryTxnStorage` from
+`tests/helpers/storage.py` as well as on FS and S3; `tests/test_transaction.py` `maybe_transaction`
+with stubs.
 
 ## Related contracts
 
 - [STORAGE.md](../../STORAGE.md#storage-abi) owns the ABI and every backend row.
 - [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions) owns the exception classes.
+- [VALIDATION.md](../../VALIDATION.md#http-redirects) owns the redirect policy and the read-only
+  HTTP settings.
 - Sibling pages: [architecture.md](architecture.md), [transactions.md](transactions.md),
   [s3.md](s3.md), [footmark.md](footmark.md).

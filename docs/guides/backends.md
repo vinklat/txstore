@@ -74,7 +74,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | -- | -- |
 | `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
 | `StorageException` (AWS or CA settings) | AWS settings botocore rejects, at S3 construction; with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup, also at S3 construction, or a CA bundle path that does not resolve, at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
-| `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
+| `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid redirect allow-list or allow-list entry, a redirect policy with TLS verification off (`http_redirects` with `verify_ssl` resolving false, or `StorageHTTP(redirects=...)` with `verify=False`), an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `StorageNotSupportedException` | `list`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
@@ -90,8 +90,42 @@ CA bundles for S3, the two CA lookups overlapping → [CONFIG.md](../../CONFIG.m
 [STORAGE.md](../../STORAGE.md#construction).
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
-path that would leave the base origin or prefix is rejected, and a redirect is refused rather than
-followed → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety).
+path that would leave the base origin or prefix is rejected →
+[VALIDATION.md](../../VALIDATION.md#http-url-join-safety), and a redirect is refused unless a
+redirect policy approves it → [VALIDATION.md](../../VALIDATION.md#http-redirects).
+
+**Why are redirect checks so strict?** The join guards pin only the first request; the server
+chooses every `Location` after it. Followed blindly, a redirect could:
+
+- reach a host the caller never named, such as an internal service or a cloud metadata address
+  (SSRF);
+- send the base URL's credentials, URL userinfo or netrc, to that host;
+- downgrade to plain `http`, exposing the body and credentials;
+- slip past a check through a URL that urllib and `requests` read differently.
+
+So every hop is checked before it is requested: `https` only, under the base URL (or its `https`
+upgrade) or an allow-list prefix, no IP address outside those, credentials only on the base origin
+and its `https` upgrade, and a bounded number of hops. A policy needs TLS verification, since a body
+from another host is trusted only on its certificate. What the checks leave open, such as an allowed
+host whose DNS points into your network →
+[VALIDATION.md](../../VALIDATION.md#redirect-residual-risks).
+
+**How do I read from a server that redirects to a CDN?** Pass a `RedirectPolicy` naming the CDN
+prefix. The refusal message and its warning name the target to allow:
+
+```python
+from txstore import RedirectPolicy, make_storage
+
+web = make_storage(
+    "https://downloads.example.com/releases",
+    http_redirects=RedirectPolicy(allow=("https://cdn.example.net/releases",)),
+)
+```
+
+A policy also follows `https` redirects under the base URL, and the upgrade of a plain `http` URL on
+port 80 to the same URL over `https`. Keep each entry as narrow as the path of the logged target
+allows: the server chooses any path and query under it. Rules →
+[VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Further reading
 
@@ -100,4 +134,6 @@ followed → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety).
 - [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).
+- [VALIDATION.md](../../VALIDATION.md#http-url-join-safety) and
+  [VALIDATION.md](../../VALIDATION.md#http-redirects) for HTTP path guards and redirect rules.
 - [EXCEPTIONS.md](../../EXCEPTIONS.md) for the full error list.

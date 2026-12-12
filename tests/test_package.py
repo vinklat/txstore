@@ -36,6 +36,7 @@ _EXPECTED_ALL = sorted(
         "ObjectOperation",
         "PruneResult",
         "REQUEST_TIMEOUT",
+        "RedirectPolicy",
         "SUPPORT_HASH_LIST",
         "Storage",
         "StorageException",
@@ -86,13 +87,15 @@ _LEAVES = {
 _BACKENDS = {"storage_fs", "storage_http", "storage_null", "storage_s3"}
 # Importers allowed to name a backend module: the façade and the factory.
 _BACKEND_IMPORTERS = {"__init__", "factory"}
-# Core and Transactions rows of STRUCTURE.md#dependencies: the txstore modules each listed module
-# may import at run time; `history` is held by deny rules instead, since its row lists no allowlist.
+# Core, S3 helpers, and Transactions rows of STRUCTURE.md#dependencies: the txstore modules each
+# listed module may import at run time; `history` is held by deny rules instead, since its row lists
+# no allowlist.
 _ALLOWED_IMPORTS = {
     "base": {"hexdigest", "metrics"},
     "_capabilities": {"base"},
     "_streams": {"base"},
     "url": {"base"},
+    "_http_redirect": {"url"},
     "_reserved": {"base"},
     "_fs_paths": {"base"},
     "_s3_acl": {"base", "_s3_client"},

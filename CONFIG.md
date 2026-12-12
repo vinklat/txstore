@@ -22,7 +22,7 @@ their libraries' standard environment → [Secrets](#secrets), [TLS trust](#tls-
 
 ```python
 make_storage(url, *, create_path=False, verify_ssl=None, s3_access=None, s3_secret=None,
-             s3_default_acl=None, s3_bucket_acl=None)
+             s3_default_acl=None, s3_bucket_acl=None, http_redirects=None)
 ```
 
 → [STORAGE.md](STORAGE.md#construction).
@@ -35,6 +35,7 @@ make_storage(url, *, create_path=False, verify_ssl=None, s3_access=None, s3_secr
 | `s3_secret` | `TXSTORE_S3_SECRET` | none | Secret; required for `s3://`. |
 | `s3_default_acl` | `TXSTORE_S3_DEFAULT_ACL` | `none` (`NO_ACL`) | Object ACL for writes that pass none → [STORAGE.md](STORAGE.md#s3-acl-rules); values → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
 | `s3_bucket_acl` | `TXSTORE_S3_BUCKET_ACL` | `None` | Bucket ACL at creation → [STORAGE.md](STORAGE.md#construction). |
+| `http_redirects` | none | `None` | `RedirectPolicy` an `http(s)` storage follows; `None` follows no redirect, and other schemes ignore it → [VALIDATION.md](VALIDATION.md#http-redirects). |
 
 ## History retention
 
@@ -65,6 +66,8 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - Credentials in a URL's userinfo (`user:password@host`) and its query string are replaced by `***`
   in logs, `repr`, and exception messages; which URLs are accepted →
   [VALIDATION.md](VALIDATION.md#storage-urls).
+- The HTTP backend cuts a URL it requests, or a redirect target, in a log line or message, once
+  redacted, after 256 characters and marks it `...`.
 - `redact_url` is the caller-side helper for the same redaction: it masks userinfo and the query,
   keeps the path, `;params`, and fragment as written, and returns `<unparseable URL>` for a URL that
   breaks the authority, control character, or authority marker rule →
@@ -79,10 +82,12 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
   the S3 settings, never in a key.
 - Prefer the variables, or a caller's secret store, to literals in code.
 - The HTTP backend sends URL userinfo as Basic auth on URLs stripped of it, so no `requests` error
-  or chained cause quotes the credentials.
+  or chained cause quotes the credentials; queries in chained causes →
+  [EXCEPTIONS.md](EXCEPTIONS.md#rules).
 - The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
-  userinfo, and routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` /
-  `ALL_PROXY` / `NO_PROXY` included.
+  userinfo; which redirect hops carry them → [VALIDATION.md](VALIDATION.md#http-redirects). It
+  routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` /
+  `NO_PROXY` included.
 - The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
@@ -106,6 +111,7 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 
 ## Maintenance
 
-A new setting adds its keyword argument, its `_env` read with a `TXSTORE_` literal, and its row here
-in the same change; `scripts/check_docs.py` fails when a read variable has no
+A new setting adds its keyword argument and its row here in the same change. A setting read from the
+environment also adds an `_env` read with a `TXSTORE_` literal; an object-valued setting such as
+`http_redirects` names no variable. `scripts/check_docs.py` fails when a read variable has no
 [Environment variables](#environment-variables) row or a row names no read variable.

@@ -17,6 +17,7 @@ test.
 
 from importlib.metadata import version as _pkg_version
 
+from txstore._http_redirect import RedirectPolicy
 from txstore._s3_client import BucketCannedACL, ObjectCannedACL
 from txstore._timestamp import Timestamp
 from txstore.base import (
@@ -85,6 +86,7 @@ __all__ = [
     "ObjectCannedACL",
     "ObjectOperation",
     "PruneResult",
+    "RedirectPolicy",
     "Storage",
     "StorageException",
     "StorageFS",

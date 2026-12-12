@@ -15,7 +15,14 @@ from txstore import (
     parse_storage_url,
     redact_url,
 )
-from txstore.url import join_path, parse_s3_url_path, strip_userinfo
+from txstore.url import (
+    has_unsafe_encoding,
+    join_path,
+    parse_s3_url_path,
+    shown_url,
+    strip_userinfo,
+    url_path_under,
+)
 
 # --------------------------------------------------------------------------- #
 # join_url
@@ -320,6 +327,19 @@ def test_redact_url_hides_userinfo_urllib_does_not_see(url: str, _match: str) ->
     assert redact_url(url) == "<unparseable URL>"
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        pytest.param("https://h/" + "a" * 246, "https://h/" + "a" * 246, id="at-cap"),
+        pytest.param("https://h/" + "a" * 247, "https://h/" + "a" * 246 + "...", id="past-cap"),
+        pytest.param("https://u:pw@h/x?sig=s", "https://***@h/x?***", id="redacted"),
+    ],
+)
+def test_shown_url_redacts_and_caps(url: str, expected: str) -> None:
+    """A redirect lets the server choose the URL → VALIDATION.md#http-redirects."""
+    assert shown_url(url) == expected
+
+
 @pytest.mark.parametrize(("url", "match"), _HIDDEN_USERINFO_URLS)
 def test_parse_storage_url_refuses_userinfo_urllib_does_not_see(
     url: str, match: str, caplog: pytest.LogCaptureFixture
@@ -610,3 +630,42 @@ def test_parse_s3_url_path_empty_prefix_segment_raises(url_path: str) -> None:
 def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
     with pytest.raises(ValueError, match="bucket name"):
         parse_s3_url_path(url_path)
+
+
+@pytest.mark.parametrize(
+    ("path", "prefix", "expected"),
+    [
+        ("/debian/x", "/debian/", True),
+        ("/debian", "/debian/", True),
+        ("/debian/", "/debian/", True),
+        ("/x", "/", True),
+        ("/debian/a/../b", "/debian/", True),
+        ("/debian-evil/x", "/debian/", False),
+        ("/debian-evil/x", "/debian", False),
+        ("/debian/x", "/debian", True),
+        ("/debian/../x", "/debian/", False),
+        ("/debian/%2e%2e/x", "/debian/", False),
+        ("/debian/..;x/x", "/debian/", False),
+        ("/debian\\..\\x", "/debian/", False),
+        ("/deb%69an/x", "/debian/", True),
+        # one decode pass leaves these under the prefix, yet an origin may decode again
+        ("/debian/%252e%252e/x", "/debian/", False),
+        ("/debian/..%00/x", "/debian/", False),
+        # decoded without loss: bytes that are not UTF-8 never match U+FFFD or each other
+        ("/%FF/admin", "/\ufffd/", False),
+        ("/%EF%BF%BD/x", "/\ufffd/", True),
+        ("/%FE/x", "/\udcff/", False),
+        ("/%FF/x", "/\udcff/", True),
+    ],
+)
+def test_url_path_under(path: str, prefix: str, expected: bool) -> None:
+    """The prefix pin `join_url` and the redirect check share → VALIDATION.md."""
+    assert url_path_under(path, prefix) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("/a%2541", True), ("/a%0a", True), ("/a\x00", True), ("/a%20b", False), ("/a", False)],
+)
+def test_has_unsafe_encoding(path: str, expected: bool) -> None:
+    assert has_unsafe_encoding(path) is expected

@@ -5,6 +5,16 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+| Change | Migration |
+| -- | -- |
+| Redirect policy | `RedirectPolicy` is exported; `StorageHTTP(redirects=...)` and `make_storage(http_redirects=...)` follow the redirects it approves → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| Redirect refusal | Breaking: `redirect <status> not followed` now reads `redirect <status> to <target> refused: <reason>`, and each refused target origin logs a warning; update a match on the old text → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| Redirect body | A redirect response is closed unread; `requests` read it whole before the refusal. |
+| HTTP settings | Breaking: `StorageHTTP.base_url`, `verify`, and `redirects` are read-only; build a new storage instead of assigning one → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| HTTP failure cause | A request failure for a URL with a query no longer chains the `requests` error, as cause or context, whose text quotes the query → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
+| HTTP shown URL | A requested URL or redirect target in an HTTP log line or message is cut after 256 characters and marked `...`; a match on a longer URL matches its first 256 characters → [CONFIG.md](CONFIG.md#secrets). |
+| HTTP join decoding | `join_url` compares percent-decoded paths byte for byte, so a non-UTF-8 escape no longer matches a different one through U+FFFD; a key that left a non-UTF-8 base prefix this way is now refused → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+
 ## 0.1.4 - 2026-12-05
 
 S3 TLS trust follows boto3's CA bundle lookup, and invalid AWS or CA settings raise

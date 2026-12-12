@@ -1,7 +1,7 @@
 # Validation contract
 
-Owns: input constraints at the storage-URL, storage-path, configuration, retention, and read size
-cap boundaries. Routing → [AGENTS.md](AGENTS.md#canonical-sources).
+Owns: input constraints at the storage-URL, storage-path, HTTP redirect, configuration, retention,
+and read size cap boundaries. Routing → [AGENTS.md](AGENTS.md#canonical-sources).
 
 ## Principles
 
@@ -49,13 +49,78 @@ source, such as a key supplied by a caller or read back from storage.
 | Scheme | Resolved scheme equals the base scheme, case-insensitive. | → `ValueError("Rejected cross-scheme URL join: ...")` |
 | Origin | Resolved netloc equals the base netloc, case-insensitive. | → `ValueError("Rejected cross-origin URL join: ...")` |
 | Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
+| Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
 | Rooted or encoded reference | `urljoin` reads a rooted or scheme-carrying reference as replacing the prefix, and leaves `%2e%2e` encoded for an origin to decode and resolve itself; the prefix rule catches both. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Double encoding | Resolved path holds no escape after one percent-decode pass. | → `ValueError("Rejected doubly encoded URL join: ...")` |
 | Control characters | Resolved path holds no C0 control or DEL, raw or percent-decoded once. | → `ValueError("Rejected control character URL join: ...")` |
 | Query and fragment | The key holds no raw `?` or `#`, so it names the whole path it fetches; `%3F` and `%23` name the characters literally. Checked on the key before it is resolved. | → `ValueError("Rejected query or fragment URL join ...")`, naming only the redacted base |
 | Path parameters | The prefix rule drops each segment's `;params` before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
-| Redirects | `StorageHTTP` never follows a redirect: the pins above hold for the first request only. | 3xx response → `StorageException` |
+| Redirects | The pins above hold for the first request only; each further hop → [HTTP redirects](#http-redirects). | — |
 | `StorageHTTP` join | A join rejected by any rule above is re-raised by the backend, never as the raw `ValueError`. | Rejected join in `StorageHTTP` → `StorageException` |
+
+## HTTP redirects
+
+Implemented by `RedirectPolicy` and `check_redirect()` in `txstore/_http_redirect.py`; `StorageHTTP`
+checks each hop before it requests it, and `requests` never follows a redirect itself. A refused hop
+→ `StorageException`, its message in the Refusal row.
+
+| Rule | Constraint | Failure |
+| -- | -- | -- |
+| Default | No policy → [CONFIG.md](CONFIG.md#storage-construction). | 3xx response → `StorageException` |
+| Statuses | 301, 302, 303, 307, and 308 are followed; any other 3xx is not. | Other 3xx → `StorageException` |
+| `Location` count | Exactly one value, counted on the raw headers, since `requests` joins repeats with `, `. | None or several → `StorageException` |
+| `Location` characters | Non-empty ASCII with no whitespace, control character, or backslash. | Violation → `StorageException` |
+| `Location` scheme | A value naming a scheme writes `//` after it, since urllib reads `https:host/x` as a relative path. | Violation → `StorageException` |
+| Target resolution | `Location` resolved against the URL it answered, as `requests` sent it; the fragment is dropped and the query kept. | A target urllib cannot parse → `StorageException` |
+| Target scheme | `https`, so never a downgrade to `http`. | Another scheme → `StorageException` |
+| Target userinfo | No userinfo. | Userinfo → `StorageException` |
+| Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal. | `%`, non-ASCII, or another host character → `StorageException` |
+| Host comparison | Lowercased, with the default port filled in. | — |
+| Port 0 | An explicit port 0 counts as the default port, as `requests` drops it. | — |
+| Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
+| Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
+| Path | Double encoding and Control characters rows; every prefix match by its Prefix and Decoding rows → [HTTP URL join safety](#http-url-join-safety). | → `StorageException` |
+| Dot segment | The target path, percent-decoded once, holds no `.` or `..` segment: the session prepares the URL again to send it, and that pass would resolve one the check saw. | → `StorageException` |
+| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same path and query, both URLs as `requests` sends them; the path compared once decoded → [Decoding](#http-url-join-safety), the query as written. | Anything else → `StorageException` |
+| `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
+| IP literal | A target outside the base URL and its `https` form whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
+| IP base URL | Its IP host is followed only under the base URL, per the `https` row; allow-list entries, always DNS hosts, still apply. | Elsewhere on that host → `StorageException` |
+| Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
+| Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
+| Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`. | — |
+| Cookies | No cookie crosses a hop. | — |
+| TLS | A followed body is trusted on its TLS certificate, so a policy needs verification. | `redirects` with `verify` false, or `http_redirects` with `verify_ssl` resolving false → `ValueError` |
+| Settings | `StorageHTTP.base_url`, `verify`, and `redirects` are read-only, so no assignment bypasses the URL and TLS checks; build a new storage instead. | — |
+| Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
+| Refusal target | The target as the Target resolution row resolves it, shown per the Shown URL row. | — |
+| Shown URL | The refused target and every hop appear in a log line or message as any request URL, since a redirect lets the server choose it → [CONFIG.md](CONFIG.md#secrets). | — |
+| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
+| Refusal reason | The reason names the first rule the hop breaks, which can come before `Location` (no policy, hop limit, status). | — |
+| Refusal warning | Each refusal also logs the message as a warning, once per target origin (the `http` or `https` default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
+| Refusal warning placeholder | Every target shown as `<unresolved>` shares one warning. | — |
+| Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
+
+### Redirect allow-list entries
+
+| Rule | Constraint | Failure |
+| -- | -- | -- |
+| Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, another type, or a non-string entry → `ValueError` naming its type |
+| Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
+| Sent form | The entry passes the Parser agreement and Path rows above as a target, so `requests` sends it as written and some target can match it. | → `ValueError` naming the redacted entry |
+| Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
+| Path | A prefix matched on a segment boundary, with no dot segment, `;params`, double encoding, or control character. | → `ValueError` naming the redacted entry |
+| Path normalization | The entry's path, as sent, lies under its own prefix by the [Prefix](#http-url-join-safety) rule, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |
+
+### Redirect residual risks
+
+| Risk | Mitigation |
+| -- | -- |
+| A base or allow-listed host name that resolves to an internal address is followed; txstore never filters resolved addresses. | Allow only hosts trusted as far as their DNS. |
+| The server chooses the path and query under an allowed prefix. | Keep entries narrow; never allow a host with side-effecting `GET` endpoints. |
+| A followed body is authenticated only by the final host's TLS certificate. | Authenticate content above txstore, as a signed repository does. |
+| Redirects add one connect and header wait per hop to one read, up to the Hop limit row above; timeouts and the missing total deadline → [STORAGE.md](STORAGE.md#storage-abi). | → [ROADMAP.md](ROADMAP.md#features) |
+| An allow-list entry on the base origin outside the base prefix receives the base credentials, since they are scoped by origin. | Allow on the base origin only paths trusted with its credentials. |
+| A token a server carries in a target's path, refused or followed, appears in log lines and messages: the Shown URL row redacts only userinfo and the query → [CONFIG.md](CONFIG.md#secrets). | Carry tokens in the query; keep logs as private as such a token. |
 
 ## S3 URL path split
 

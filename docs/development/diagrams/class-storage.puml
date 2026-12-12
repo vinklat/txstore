@@ -54,7 +54,9 @@ class StorageS3 {
   + create_bucket() / delete_bucket() / verify_public(path)
 }
 class StorageHTTP {
-  base_url: str
+  base_url: str {readOnly}
+  verify: bool {readOnly}
+  redirects: RedirectPolicy | None {readOnly}
 }
 class StorageNull
 

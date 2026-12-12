@@ -9,8 +9,12 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 - Backend and storage-format failures raise `StorageException` or its subclass; a caller handling
   `StorageException` handles every storage failure.
 - Wrap a library error (`ClientError`, `BotoCoreError`, `OSError`, `requests` errors) in
-  `StorageException` with `raise ... from exc`; never let it escape a public `Storage` method.
-  Errors from a `put_stream` source stream → [STORAGE.md](STORAGE.md#storage-abi).
+  `StorageException` with `raise ... from exc`, except as the next rule says; never let it escape a
+  public `Storage` method. Errors from a `put_stream` source stream →
+  [STORAGE.md](STORAGE.md#storage-abi).
+- A `requests` error raised while sending a request for a URL with a query → `StorageException`
+  raised after the handler, with no cause and no context: its text quotes the query, which a
+  redirect target may carry as a bearer signature.
 - Invalid arguments and configuration raise `ValueError`, except a URL that parses but cannot name a
   storage (empty, HTTP or S3 without host, `s3://` without resolved keys) or an AWS environment that
   botocore rejects: `make_storage` or the backend constructor raises `StorageException` →
@@ -37,6 +41,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | `ValueError` | Empty S3 bucket, or an S3 prefix with an empty segment → [VALIDATION.md](VALIDATION.md#s3-url-path-split). |
 | `ValueError` | Unsafe HTTP join passed to `join_url`; `StorageHTTP` raises `StorageException` instead → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | `ValueError` | Invalid canned ACL → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
+| `ValueError` | Invalid redirect allow-list or allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `ValueError` | Invalid environment value → [VALIDATION.md](VALIDATION.md#environment-values). |
 | `ValueError` | Out-of-range retention → [VALIDATION.md](VALIDATION.md#history-retention). |
 | `ValueError` | Invalid `max_size` passed to a capped read → [VALIDATION.md](VALIDATION.md#read-size-cap). |

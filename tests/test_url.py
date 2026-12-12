@@ -641,6 +641,8 @@ def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
         ("/x", "/", True),
         ("/debian/a/../b", "/debian/", True),
         ("/debian-evil/x", "/debian/", False),
+        ("/debian-evil/x", "/debian", False),
+        ("/debian/x", "/debian", True),
         ("/debian/../x", "/debian/", False),
         ("/debian/%2e%2e/x", "/debian/", False),
         ("/debian/..;x/x", "/debian/", False),

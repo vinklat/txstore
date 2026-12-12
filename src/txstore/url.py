@@ -261,8 +261,8 @@ def decode_path(path: str) -> str:
     return unquote(path, errors="surrogateescape")
 
 
-def url_path_under(path: str, prefix: str) -> bool:
-    """Return True when the URL path `path` stays under the `decode_path` form of `prefix`.
+def url_path_under(path: str, decoded_prefix: str) -> bool:
+    """Return True when the URL path `path` stays under `decoded_prefix`.
 
     The path is percent-decoded once by `decode_path`, a backslash counts as `/`, each segment's
     `;params` is dropped, and dot segments are resolved before the comparison, as an origin may do
@@ -271,7 +271,8 @@ def url_path_under(path: str, prefix: str) -> bool:
 
     Args:
         path (str): URL path as sent, percent-encoded.
-        prefix (str): path prefix decoded by `decode_path`, ending in `/`.
+        decoded_prefix (str): path prefix decoded by `decode_path`; matched on a segment
+            boundary whether or not it ends in `/`.
 
     Returns:
         bool: True when the resolved path equals the prefix, with or without its trailing `/`,
@@ -285,7 +286,8 @@ def url_path_under(path: str, prefix: str) -> bool:
     resolved_path = posixpath.normpath(_SEGMENT_PARAMS.sub("", decoded_path.replace("\\", "/")))
     if not resolved_path.endswith("/") and decoded_path.endswith("/"):
         resolved_path += "/"
-    return resolved_path == prefix.rstrip("/") or resolved_path.startswith(prefix)
+    prefix = decoded_prefix.rstrip("/")
+    return resolved_path == prefix or resolved_path.startswith(prefix + "/")
 
 
 def has_unsafe_encoding(path: str) -> bool:

@@ -108,10 +108,25 @@ def test_make_storage_fs_without_create_path_does_not_create_dir(tmp_path: Path)
     assert not target.exists()
 
 
-def test_make_storage_refuses_http_base_path_parameters() -> None:
-    """`join_url` pins the base path as written, which `;params` would not be → VALIDATION.md."""
-    with pytest.raises(ValueError, match=r"HTTP base URL path holds ;params"):
-        make_storage("https://h.example/debian;v=1")
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        pytest.param("debian;v=1", ";params", id="params"),
+        pytest.param("a/./b", "dot segment", id="dot"),
+        pytest.param("a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
+        pytest.param("a\\b", "backslash", id="backslash"),
+        pytest.param("a%5Cb", "backslash", id="encoded-backslash"),
+        pytest.param("/a", "empty segment", id="empty-segment"),
+        pytest.param("a%2F%2Fb", "empty segment", id="encoded-empty-segment"),
+        pytest.param("100%/x", "starts no escape", id="stray-percent"),
+    ],
+)
+def test_make_storage_refuses_an_http_base_path_resolving_would_change(
+    path: str, reason: str
+) -> None:
+    """`join_url` pins the base path as written, which resolving would change → VALIDATION.md."""
+    with pytest.raises(ValueError, match=f"HTTP base URL path holds .*{reason}"):
+        make_storage(f"https://h.example/{path}")
 
 
 def test_make_storage_keeps_the_last_segment_parameters(tmp_path: Path) -> None:

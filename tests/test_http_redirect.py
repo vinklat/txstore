@@ -5,6 +5,7 @@ Pure: no request is sent. End-to-end chains, credentials, and logging → `test_
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -116,6 +117,7 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example/a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
         pytest.param("https://cdn.example/a/./b", "dot segment", id="dot"),
         pytest.param("https://cdn.example/a;x/b", ";params", id="params"),
+        pytest.param("https://cdn.example/a;x", ";params", id="params-last-segment"),
         pytest.param("https://cdn.example/%252e%252e/", "doubly encoded", id="double-encoded"),
         pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
         pytest.param("https://.cdn.example/", "requests does not send it", id="empty-label"),
@@ -185,6 +187,21 @@ def test_policy_entry_that_is_valid_leads_to_a_followed_target(entry: str) -> No
     target = _under(entry)
     assert _check(target, policy=RedirectPolicy(allow=(entry,))).endswith("/f")
     assert check_redirect(RedirectPolicy(), entry, entry, 302, [target], 0).endswith("/f")
+
+
+_ENTRY_PATH_TOKENS = ["/", "a", "%2e", "%2F", ";", "%5C", "%25", "%7e", "~", "%C3%A9", "%FF", "//"]
+
+
+def test_policy_entry_that_is_accepted_is_one_requests_sends_as_written() -> None:
+    """Every entry the policy takes is matched by a target under it, as sent."""
+    for size in range(1, 4):
+        for tokens in itertools.product(_ENTRY_PATH_TOKENS, repeat=size):
+            entry = "https://cdn.example/" + "".join(tokens)
+            try:
+                policy = RedirectPolicy(allow=(entry,))
+            except ValueError:
+                continue
+            assert _check(_under(entry), policy=policy).endswith("/f"), entry
 
 
 @pytest.mark.parametrize("entry", _UNSENDABLE_ENTRIES)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import traceback
 
@@ -16,6 +17,8 @@ from txstore import (
     redact_url,
 )
 from txstore.url import (
+    has_dot_segment,
+    has_stray_percent,
     has_unsafe_encoding,
     join_path,
     parse_s3_url_path,
@@ -242,6 +245,7 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
         ("https://h/a%5Cb/", "backslash"),
         ("https://h/a%2541/", "doubly encoded"),
         ("https://h/100%/x/", "starts no escape"),
+        ("https://h/a%00/", "control character"),
     ],
 )
 def test_join_url_refuses_a_base_path_resolving_would_change(base: str, reason: str) -> None:
@@ -743,6 +747,87 @@ def test_url_path_prefix_decodes_a_base_path_once(path: str, expected: str) -> N
 )
 def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) -> None:
     assert url_path_problem(path) == ""
+    assert url_path_under(path or "/", url_path_prefix(path))
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        pytest.param("/a%zz/", "holds a % that starts no escape", id="stray-percent"),
+        pytest.param("/a%2541%/", "holds a % that starts no escape", id="stray-percent-first"),
+        pytest.param("/a%2541/", "is doubly encoded", id="doubly-encoded"),
+        pytest.param("/a%00/", "holds a control character", id="control-character"),
+        pytest.param("/a/./b/", "holds a dot segment", id="dot"),
+        pytest.param("/a/%2e%2e/b/", "holds a dot segment", id="encoded-dot-dot"),
+        pytest.param("/a;v/", "holds ;params", id="params"),
+        pytest.param("/a%3Bv/", "holds ;params", id="encoded-params"),
+        pytest.param("/a\\b/", "holds a backslash", id="backslash"),
+        pytest.param("/a%5cb/", "holds a backslash", id="encoded-backslash"),
+        pytest.param("/a//b/", "holds an empty segment", id="empty-segment"),
+        pytest.param("//a/", "holds an empty segment", id="leading-empty-segment"),
+        pytest.param("/a%2F%2Fb/", "holds an empty segment", id="encoded-empty-segment"),
+    ],
+)
+def test_url_path_problem_names_the_rule_a_path_breaks(path: str, reason: str) -> None:
+    assert reason in url_path_problem(path)
+
+
+_PATH_TOKENS = [
+    "/",
+    "a",
+    ".",
+    "%2e",
+    "%2F",
+    ";",
+    "%3B",
+    "\\",
+    "%5C",
+    "%25",
+    "%",
+    "%41",
+    "//",
+    "%00",
+]
+
+
+def test_url_path_problem_accepts_only_a_path_the_pin_keeps_as_written() -> None:
+    """A path `url_path_problem` accepts resolves to itself, so its prefix pins the path sent."""
+    for size in range(1, 4):
+        for tokens in itertools.product(_PATH_TOKENS, repeat=size):
+            path = "/" + "".join(tokens)
+            if url_path_problem(path) == "":
+                assert url_path_under(path, url_path_prefix(path)), path
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a/./b", True),
+        ("/a/..", True),
+        ("/a/%2e%2E/b", True),
+        ("/a..b", False),
+        ("/a/.b/", False),
+        ("/a/b", False),
+    ],
+)
+def test_has_dot_segment(path: str, expected: bool) -> None:
+    assert has_dot_segment(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a%zz", True),
+        ("/a%2", True),
+        ("/100%", True),
+        ("/a%%41", True),
+        ("/a%25", False),
+        ("/a%41", False),
+        ("/a", False),
+    ],
+)
+def test_has_stray_percent(path: str, expected: bool) -> None:
+    assert has_stray_percent(path) is expected
 
 
 @pytest.mark.parametrize(

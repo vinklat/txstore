@@ -504,7 +504,6 @@ def test_check_redirect_from_plain_http_upgrades_to_the_same_url(location: str) 
 
 
 _NOT_THE_UPGRADE = "plain http redirects only to the same URL over https"
-_NOT_HTTPS = "target is not https"
 
 
 @pytest.mark.parametrize(

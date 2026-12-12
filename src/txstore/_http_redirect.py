@@ -266,7 +266,7 @@ def _entry_problem(entry: str) -> str:
     try:
         _resolve(entry)
     except _Refusal as exc:
-        return f"requests would refuse it as a target ({exc}), so no target can match it"
+        return f"requests would refuse it ({exc}), so no target can match it"
     return ""
 
 

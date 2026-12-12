@@ -52,7 +52,7 @@ source, such as a key supplied by a caller or read back from storage.
 | Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Path parameters | Every rule but the prefix rule reads each segment's `;params`, the last one's included, as part of the path. | — |
 | Path parameters and prefix | The prefix rule drops each segment's `;params` before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
-| Base path pin | The base path is pinned as written, so resolving it changes nothing: no dot segment, `;params`, backslash, or empty segment, raw or encoded, and it passes the Stray `%`, Double encoding, and Control characters rows; a raw control character → [Storage URLs](#storage-urls) first. | → `ValueError("Cannot join URLs: base path ...")` |
+| Base path pin | The base path is pinned as written, so resolving it changes nothing: no dot segment, `;params`, backslash, or empty segment, raw or encoded, and it passes the Stray `%`, Double encoding, and Control characters rows below; a raw control character → [Storage URLs](#storage-urls) first. | → `ValueError("Cannot join URLs: base path ...")` |
 | Base path trailing `/` | Trailing `/`s are dropped before the pin, so `/a///` pins `/a/`. | — |
 | Base path in `StorageHTTP` | The constructor, and so `make_storage`, applies the Base path pin and Base path trailing `/` rows. | → `ValueError("HTTP base URL path ...")` |
 | Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
@@ -112,7 +112,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | -- | -- | -- |
 | Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, another type, or a non-string entry → `ValueError` naming its type |
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
-| Sent form | The entry passes the Parser agreement row above as a target, so `requests` sends it as written; its path → Path form below. | → `ValueError` naming the redacted entry |
+| Sent form | The entry passes the Parser agreement row above as a target, so urllib and `requests` read the same origin from it; its path → Path form below. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary. | → `ValueError` naming the redacted entry |
 | Path form | Passes the [Base path pin and Base path trailing `/`](#http-url-join-safety) rows, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |

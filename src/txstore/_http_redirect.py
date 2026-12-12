@@ -239,8 +239,9 @@ def _entry_problem(entry: str) -> str:
 
     The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry; an
     entry also takes no query and no IP host, and its path passes `url_path_problem`, as a base
-    path does. Last, the entry goes through `_resolve` itself, so an entry `requests` parses or
-    encodes differently, which no target could match, is refused here rather than at every hop.
+    path does. Last, the entry goes through `_resolve` itself, so an entry whose origin urllib and
+    `requests` read differently, which no target could match, is refused here rather than at every
+    hop.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
@@ -266,7 +267,7 @@ def _entry_problem(entry: str) -> str:
     try:
         _resolve(entry)
     except _Refusal:
-        return "requests does not send it as written, so no target can match it"
+        return "urllib and requests disagree on its origin, so no target can match it"
     return ""
 
 

@@ -52,5 +52,7 @@ propagates.
 
 ## Further reading
 
-- [STORAGE.md](../../STORAGE.md) for every behavior above.
+- [STORAGE.md](../../STORAGE.md) for the storage, transaction, and history behavior above.
+- [VALIDATION.md](../../VALIDATION.md) for the URL, path, and `http(s)` base path rules behind the
+  `ValueError` row.
 - [EXCEPTIONS.md](../../EXCEPTIONS.md) for the full error list.

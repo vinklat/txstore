@@ -79,9 +79,9 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Port 0 | An explicit port 0 counts as the default port, as `requests` drops it. | — |
 | Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
-| Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix and Decoding rules. | → `StorageException` |
+| Path | Double encoding and Control characters rows; every prefix match by its Prefix and Decoding rows → [HTTP URL join safety](#http-url-join-safety). | → `StorageException` |
 | Dot segment | The target path, percent-decoded once, holds no `.` or `..` segment: the session prepares the URL again to send it, and that pass would resolve one the check saw. | → `StorageException` |
-| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded per the Decoding row of [HTTP URL join safety](#http-url-join-safety), and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
+| Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same path and query, both URLs as `requests` sends them; the path compared once decoded → [Decoding](#http-url-join-safety), the query as written. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
 | IP literal | A target outside the base URL and its `https` form whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
 | IP base URL | Its IP host is followed only under the base URL, per the `https` row; allow-list entries, always DNS hosts, still apply. | Elsewhere on that host → `StorageException` |

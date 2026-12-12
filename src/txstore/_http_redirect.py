@@ -136,8 +136,9 @@ class RedirectPolicy:
 
         Raises:
             ValueError: If `allow` is a string or not a sequence, or an entry is not an `https`
-                URL naming a DNS host, or carries userinfo, a query, a fragment, a dot segment,
-                or `;params`; the message names the entry redacted.
+                URL naming a DNS host, carries userinfo, a query, or a fragment, or its path
+                fails `url_path_problem`; the message names the entry redacted
+                → [VALIDATION.md](VALIDATION.md#http-redirects).
         """
         if isinstance(self.allow, str | bytes) or not isinstance(self.allow, Sequence):
             kind = type(self.allow).__name__

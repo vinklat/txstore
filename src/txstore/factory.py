@@ -63,9 +63,10 @@ def make_storage(
         ValueError: If the URL scheme is not supported, its authority does not parse
             (unencoded `/`, `?`, `#`, or non-ASCII in credentials), the URL carries a query or
             fragment, an ``s3://`` URL holds ``@``, names no bucket, or has an empty prefix
-            segment, an ``fs://`` URL path is not absolute, a setting or its variable holds an
-            invalid value, or `http_redirects` is given for an ``http(s)://`` URL while
-            `verify_ssl` resolves to false.
+            segment, an ``fs://`` URL path is not absolute, an ``http(s)://`` base path fails
+            `url_path_problem` → [VALIDATION.md](VALIDATION.md#http-url-join-safety), a setting
+            or its variable holds an invalid value, or `http_redirects` is given for an
+            ``http(s)://`` URL while `verify_ssl` resolves to false.
 
     Returns:
         Storage: A backend instance routed by the URL scheme.

@@ -296,7 +296,8 @@ def url_path_problem(path: str) -> str:
 
     A prefix path is one an origin serves as written: one decode pass settles it, and resolving it
     changes nothing. A path that resolution would change pins one path while the request goes to
-    another, so it is refused rather than resolved. Trailing `/`s are dropped first, as
+    another, so it is refused rather than resolved. A `%` that starts no escape is refused too,
+    since `requests` re-quotes the whole path around it. Trailing `/`s are dropped first, as
     `url_path_prefix` drops them → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
 
     Args:
@@ -449,7 +450,9 @@ def is_unsafe_path(path: str) -> bool:
     too: `..\etc` splits into no `..` segment on `/`, yet an origin that treats `\`
     as `/` resolves it upward, and no legitimate key holds a backslash. A key
     holding a control character is unsafe, and a `..;params` segment counts as `..`:
-    an origin may strip either padding before it resolves `..`.
+    an origin may strip either padding before it resolves `..`. A key still holding a `%XX`
+    escape after one decode pass is doubly encoded and unsafe; `%25` decodes to a lone `%`,
+    which is no escape. A `%` that starts no escape passes here, and `join_url` refuses it.
 
     A key must also be relative in the URL sense, not only in the leading-slash sense.
     `urljoin` resolves a reference carrying a scheme against the origin rather than the
@@ -520,6 +523,9 @@ def has_query_or_fragment(url: str) -> bool:
 
 def parse_storage_url(url: str) -> tuple[StorageType, str, str, str]:
     """Parse a storage URL into its routing tuple.
+
+    The path keeps each segment's `;params`, the last one's included, for every scheme
+    → [VALIDATION.md](VALIDATION.md#storage-urls).
 
     Args:
         url (str): storage URL.

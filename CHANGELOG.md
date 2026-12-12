@@ -5,6 +5,11 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.5 - 2026-12-12
+
+HTTP storage follows redirects a `RedirectPolicy` approves, and unsafe HTTP base paths and keys are
+refused. Release → [v0.1.5](https://github.com/vinklat/txstore/releases/tag/v0.1.5).
+
 | Change | Migration |
 | -- | -- |
 | Redirect policy | `RedirectPolicy` is exported; `StorageHTTP(redirects=...)` and `make_storage(http_redirects=...)` follow the redirects it approves → [VALIDATION.md](VALIDATION.md#http-redirects). |

@@ -5,6 +5,7 @@ Pure: no request is sent. End-to-end chains, credentials, and logging → `test_
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -116,14 +117,15 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example/a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
         pytest.param("https://cdn.example/a/./b", "dot segment", id="dot"),
         pytest.param("https://cdn.example/a;x/b", ";params", id="params"),
+        pytest.param("https://cdn.example/a;x", ";params", id="params-last-segment"),
         pytest.param("https://cdn.example/%252e%252e/", "doubly encoded", id="double-encoded"),
         pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
         pytest.param("https://.cdn.example/", "requests does not send it", id="empty-label"),
-        pytest.param("https://cdn.example/a%zz/", "requests does not send it", id="stray-percent"),
-        pytest.param("https://cdn.example/a%5cb", "normalizes", id="encoded-backslash"),
-        pytest.param("https://cdn.example/a%5Cb", "normalizes", id="encoded-backslash-upper"),
-        pytest.param("https://cdn.example/a//b", "normalizes", id="empty-segment"),
-        pytest.param("https://cdn.example/a%2F%2Fb", "normalizes", id="encoded-empty-segment"),
+        pytest.param("https://cdn.example/a%zz/", "starts no escape", id="stray-percent"),
+        pytest.param("https://cdn.example/a%5cb", "holds a backslash", id="encoded-backslash"),
+        pytest.param("https://cdn.example/a%5Cb", "holds a backslash", id="encoded-backslash-uc"),
+        pytest.param("https://cdn.example/a//b", "empty segment", id="empty-segment"),
+        pytest.param("https://cdn.example/a%2F%2Fb", "empty segment", id="encoded-empty-segment"),
         pytest.param("https://cdn.example\\@evil.example/", "backslash", id="backslash"),
         pytest.param("https://cdn.example /", "whitespace", id="space"),
         pytest.param("https://cdn.ex\tample/", "whitespace", id="tab"),
@@ -159,6 +161,8 @@ _SENDABLE_ENTRIES = [
     pytest.param("https://cdn.example/deb%20ian", id="encoded-space"),
     pytest.param("https://cdn.example/a%7e/", id="encoded-unreserved"),
     pytest.param("https://cdn.example/a%2fb", id="encoded-slash"),
+    pytest.param("https://cdn.example/100%25", id="encoded-percent"),
+    pytest.param("https://cdn.example/debian//", id="trailing-double-slash"),
 ]
 _UNSENDABLE_ENTRIES = [
     pytest.param("https://.cdn.example/", id="empty-label"),
@@ -183,6 +187,21 @@ def test_policy_entry_that_is_valid_leads_to_a_followed_target(entry: str) -> No
     target = _under(entry)
     assert _check(target, policy=RedirectPolicy(allow=(entry,))).endswith("/f")
     assert check_redirect(RedirectPolicy(), entry, entry, 302, [target], 0).endswith("/f")
+
+
+_ENTRY_PATH_TOKENS = ["/", "a", "%2e", "%2F", ";", "%5C", "%25", "%7e", "~", "%C3%A9", "%FF", "//"]
+
+
+def test_policy_entry_that_is_accepted_is_one_requests_sends_as_written() -> None:
+    """Every entry the policy takes is matched by a target under it, as sent."""
+    for size in range(1, 4):
+        for tokens in itertools.product(_ENTRY_PATH_TOKENS, repeat=size):
+            entry = "https://cdn.example/" + "".join(tokens)
+            try:
+                policy = RedirectPolicy(allow=(entry,))
+            except ValueError:
+                continue
+            assert _check(_under(entry), policy=policy).endswith("/f"), entry
 
 
 @pytest.mark.parametrize("entry", _UNSENDABLE_ENTRIES)
@@ -347,6 +366,37 @@ def test_check_redirect_under_an_empty_policy_follows_redirects_under_the_base()
         _check("https://cdn.example/debian/x", policy=policy)
 
 
+@pytest.mark.parametrize(
+    "base",
+    ["https://repo.example/a//b/", "https://repo.example/a/./b", "https://repo.example/a/b;v=1"],
+)
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param("/a/b/x", id="under-the-resolved-base"),
+        pytest.param("/a/c/x", id="outside-either-base"),
+    ],
+)
+def test_check_redirect_under_a_base_path_resolving_would_change_follows_nothing(
+    base: str, location: str
+) -> None:
+    """`StorageHTTP` refuses such a base; the redirect check, called anyway, fails closed.
+
+    `/a/b/x` is under the base once resolved, so it fails only while the pin takes the base as
+    written.
+    """
+    policy = RedirectPolicy()
+    current = "https://repo.example/a/b/f"
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
+        _check(location, policy=policy, base=base, current=current)
+
+
+@pytest.mark.parametrize("location", ["/debian/100%25.txt", "/debian/a%25b"])
+def test_check_redirect_follows_an_encoded_percent(location: str) -> None:
+    """One decode of `%25` leaves a lone `%`, which is no double encoding."""
+    assert _check(location) == f"https://repo.example{location}"
+
+
 def test_check_redirect_under_a_base_without_a_path_covers_the_whole_origin() -> None:
     assert (
         _check("/b/c", base="https://repo.example", current="https://repo.example/a")
@@ -364,6 +414,7 @@ _OUTSIDE = "target is outside the base URL and every allowed prefix"
 _NOT_HTTPS = "target is not https"
 _IP = "target host is an IP address outside the base URL"
 _ENCODING = "target path is doubly encoded or holds a control character"
+_STRAY = "target path holds a % that starts no escape"
 _UNPARSED = "target does not parse"
 _DOT = "target path holds a dot segment"
 
@@ -404,8 +455,10 @@ _DOT = "target path holds a dot segment"
         pytest.param("https://cdn.example:99999/debian/x", _UNPARSED, id="bad-port"),
         pytest.param("https://[::1/debian/x", _UNPARSED, id="unclosed-bracket"),
         pytest.param("https://.cdn.example/debian/x", _UNPARSED, id="requests-refuses"),
-        pytest.param("/debian/%zz", _ENCODING, id="requests-re-encodes"),
-        pytest.param("/debian/a%2", _ENCODING, id="requests-re-encodes-a-short-escape"),
+        pytest.param("/debian/%zz", _STRAY, id="stray-percent"),
+        pytest.param("/debian/a%2", _STRAY, id="stray-percent-short-escape"),
+        pytest.param("/debian/100%", _STRAY, id="stray-percent-at-the-end"),
+        pytest.param("/debian/%zz/%252e", _STRAY, id="stray-percent-before-double-encoding"),
     ],
 )
 def test_check_redirect_refuses_a_target(location: str, reason: str) -> None:

@@ -86,6 +86,41 @@ def test_storage_http_get_returns_body(storage: StorageHTTP) -> None:
     assert storage.metrics.read_bytes == len(b"Origin: Debian\n")
 
 
+@responses.activate
+def test_storage_http_sends_a_key_with_path_parameters_as_written(storage: StorageHTTP) -> None:
+    """Each segment's `;params`, the last one's included, stay in the URL sent."""
+    responses.add(responses.GET, "http://repo.example.com/pool/a;b/c;v=1.deb", body=b"x")
+    assert storage.get("pool/a;b/c;v=1.deb") == b"x"
+    assert responses.calls[0].request.url == "http://repo.example.com/pool/a;b/c;v=1.deb"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "reason"),
+    [
+        pytest.param("https://repo.example.com/debian;v=1", ";params", id="params"),
+        pytest.param("https://repo.example.com//debian", "empty segment", id="empty-segment"),
+        pytest.param("https://h/a/./b", "dot segment", id="dot"),
+        pytest.param("https://h/a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
+        pytest.param("https://h/a%5Cb", "backslash", id="encoded-backslash"),
+        pytest.param("https://h/a%00/", "control character", id="control-character"),
+        pytest.param("https://h/100%/x", "starts no escape", id="stray-percent"),
+    ],
+)
+def test_storage_http_refuses_a_base_path_resolving_would_change(
+    base_url: str, reason: str
+) -> None:
+    """`join_url` would refuse every key under it → VALIDATION.md#http-url-join-safety."""
+    with pytest.raises(ValueError, match=f"HTTP base URL path .*{reason}"):
+        StorageHTTP(base_url)
+
+
+def test_storage_http_base_path_refusal_redacts_the_userinfo() -> None:
+    with pytest.raises(ValueError, match="HTTP base URL path holds ;params") as excinfo:
+        StorageHTTP("https://user:s3cr3t@h.example/debian;v=1")
+    assert "s3cr3t" not in str(excinfo.value)
+    assert "***@h.example" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("verify", [True, False])
 @responses.activate
 def test_storage_http_passes_verify_to_requests(verify: bool) -> None:

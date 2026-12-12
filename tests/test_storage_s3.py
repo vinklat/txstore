@@ -87,6 +87,13 @@ def test_storage_s3_drops_endpoint_userinfo_on_direct_construction(
     assert "hunter2" not in repr(storage) + caplog.text
 
 
+def test_storage_s3_keeps_the_endpoint_path_parameters() -> None:
+    storage = StorageS3(
+        "https://s3.example.invalid/p;v=1", "b", "ak", "sk", verify_public_acl=False
+    )
+    assert storage.endpoint == "https://s3.example.invalid/p;v=1"
+
+
 @pytest.mark.parametrize(
     "endpoint",
     ["https://u:p@[hunter2]/x", "https://u:hunter2\uff20x@s3.example.invalid"],

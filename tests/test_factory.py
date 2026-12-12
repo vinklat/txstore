@@ -23,10 +23,10 @@ _S3_URL = "s3://endpoint/bucket"
 _CREDS: dict[str, Any] = {"s3_access": "k", "s3_secret": "s"}
 
 
-def _s3_init_kwargs(**kwargs: Any) -> dict[str, Any]:
-    """Run `make_storage` on an S3 URL and return the keyword arguments `StorageS3` got."""
+def _s3_init_kwargs(url: str = _S3_URL, **kwargs: Any) -> dict[str, Any]:
+    """Run `make_storage` on *url* and return the keyword arguments `StorageS3` got."""
     with patch("txstore.factory.StorageS3.__init__", return_value=None) as init:
-        make_storage(_S3_URL, **kwargs)
+        make_storage(url, **kwargs)
     return dict(init.call_args.kwargs)
 
 
@@ -106,6 +106,41 @@ def test_make_storage_fs_without_create_path_does_not_create_dir(tmp_path: Path)
     target = tmp_path / "missing"
     assert isinstance(make_storage(f"fs://{target}"), StorageFS)
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        pytest.param("debian;v=1", ";params", id="params"),
+        pytest.param("a/./b", "dot segment", id="dot"),
+        pytest.param("a/%2e%2e/b", "dot segment", id="encoded-dot-dot"),
+        pytest.param("a\\b", "backslash", id="backslash"),
+        pytest.param("a%5Cb", "backslash", id="encoded-backslash"),
+        pytest.param("/a", "empty segment", id="empty-segment"),
+        pytest.param("a%2F%2Fb", "empty segment", id="encoded-empty-segment"),
+        pytest.param("100%/x", "starts no escape", id="stray-percent"),
+    ],
+)
+def test_make_storage_refuses_an_http_base_path_resolving_would_change(
+    path: str, reason: str
+) -> None:
+    """`join_url` pins the base path as written, which resolving would change → VALIDATION.md."""
+    with pytest.raises(ValueError, match=f"HTTP base URL path holds .*{reason}"):
+        make_storage(f"https://h.example/{path}")
+
+
+def test_make_storage_keeps_the_last_segment_parameters_in_an_fs_path(tmp_path: Path) -> None:
+    """`;params` are part of the path a storage URL names → VALIDATION.md#storage-urls."""
+    fs = make_storage(f"fs://{tmp_path}/a;b")
+    assert isinstance(fs, StorageFS)
+    assert fs.base_dir == f"{tmp_path}/a;b"
+
+
+def test_make_storage_keeps_the_segment_parameters_in_an_s3_bucket_and_prefix() -> None:
+    """`;params` are part of the path a storage URL names → VALIDATION.md#storage-urls."""
+    url = "s3://endpoint/bucket;b=1/dir;v=1"
+    assert _s3_init_args(url, **_CREDS)[:2] == ("https://endpoint", "bucket;b=1")
+    assert _s3_init_kwargs(url, **_CREDS)["prefix"] == "dir;v=1"
 
 
 def test_make_storage_fs_with_create_path_creates_dir(tmp_path: Path) -> None:

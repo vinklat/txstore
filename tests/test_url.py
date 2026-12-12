@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import traceback
 
@@ -16,11 +17,16 @@ from txstore import (
     redact_url,
 )
 from txstore.url import (
+    has_dot_segment,
+    has_stray_percent,
     has_unsafe_encoding,
     join_path,
     parse_s3_url_path,
+    parse_url,
     shown_url,
     strip_userinfo,
+    url_path_prefix,
+    url_path_problem,
     url_path_under,
 )
 
@@ -71,6 +77,7 @@ def test_join_url_rejects_cross_origin(base: str, path: str) -> None:
         "%2E%2E/secret",  # uppercase encoding
         "%2e%2e%2fsecret",  # dots and separator both encoded
         "..%5c..%5coutside",  # backslash separator an origin resolves upward
+        "x;%2F..%2F..%2Foutside",  # `;params` of the last segment, which `urlparse` split off
     ],
 )
 def test_join_url_rejects_same_origin_prefix_escape(path: str) -> None:
@@ -142,7 +149,8 @@ def test_join_url_rejects_a_doubly_encoded_key() -> None:
     [
         "%252e%252e/outside",
         "pool/a%2520b.deb",
-        "a%25b",
+        "a%2541",
+        "x;%252F",  # in the last segment's `;params`
     ],
 )
 def test_the_double_encoding_rule_has_one_owner(path: str) -> None:
@@ -167,6 +175,7 @@ def test_the_double_encoding_rule_has_one_owner(path: str) -> None:
         "main/..%09/outside",
         "main/..\x00/outside",
         "main/Packages%7f",
+        "x;%0a",  # in the last segment's `;params`
     ],
 )
 def test_the_control_character_rule_has_one_owner(path: str) -> None:
@@ -194,6 +203,9 @@ def test_join_url_rejects_a_path_parameter_parent_segment(path: str) -> None:
         "pool/main/f/foo_1.0.deb",
         "pool/main/f/foo_1.0%2Bdeb10u1.deb",  # an encoded epoch plus stays legitimate
         "dists/bookworm/main/binary-amd64/Packages.xz",
+        "100%25.txt",  # a `%` left by one decode starts no escape
+        "a%25b",
+        "pool/a;b.deb",
     ],
 )
 def test_join_url_keeps_a_legitimate_key(path: str) -> None:
@@ -208,6 +220,7 @@ def test_join_url_keeps_a_legitimate_key(path: str) -> None:
         ("http://h/debian", "dists/stable/Release", "http://h/debian/dists/stable/Release"),
         ("http://h/debian/", "./hello.deb", "http://h/debian/hello.deb"),
         ("http://h", "pool/hello.deb", "http://h/pool/hello.deb"),
+        ("https://h/debian//", "x", "https://h/debian/x"),  # trailing slashes are dropped
     ],
 )
 def test_join_url_keeps_a_relative_key_under_the_prefix(
@@ -215,6 +228,56 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
 ) -> None:
     """The prefix pin leaves every ordinary repository key alone, rooted base or not."""
     assert join_url(base, path) == expected
+
+
+@pytest.mark.parametrize(
+    ("base", "reason"),
+    [
+        ("https://h/debian;v=1/", ";params"),
+        ("https://h/debian;v=1", ";params"),
+        ("https://h/a%3Bv/", ";params"),
+        ("https://h/a/./b/", "dot segment"),
+        ("https://h/a/%2e%2e/b/", "dot segment"),
+        ("https://h/a//b/", "empty segment"),
+        ("https://h//a/", "empty segment"),  # `normpath` keeps a leading `//`
+        ("https://h/a%2F%2Fb/", "empty segment"),
+        ("https://h/a\\b/", "backslash"),
+        ("https://h/a%5Cb/", "backslash"),
+        ("https://h/a%2541/", "doubly encoded"),
+        ("https://h/100%/x/", "starts no escape"),
+        ("https://h/a%00/", "control character"),
+    ],
+)
+@pytest.mark.parametrize("key", ["x", "../debian/x"])
+def test_join_url_refuses_a_base_path_resolving_would_change(
+    base: str, reason: str, key: str
+) -> None:
+    """The request goes to the base as written, so a base the pin would resolve is refused.
+
+    Resolved, `https://h/debian;v=1/` would admit `../debian/x`, a sibling of the base.
+    """
+    with pytest.raises(ValueError, match=f"Cannot join URLs: base path .*{reason}"):
+        join_url(base, key)
+
+
+@pytest.mark.parametrize(
+    ("base", "path"),
+    [
+        ("https://h/a%20b/", "c%zz"),  # sent as `/a%2520b/c%25zz`, a sibling of `/a b/`
+        ("https://h/d/", "a%zz"),
+        ("https://h/d/", "100%"),
+        ("https://h/d/", "a%2"),
+    ],
+)
+def test_join_url_refuses_a_stray_percent(base: str, path: str) -> None:
+    """`requests` re-quotes every `%` of a URL holding one, the base path's escapes included."""
+    with pytest.raises(ValueError, match="Rejected stray percent URL join"):
+        join_url(base, path)
+
+
+def test_parse_url_keeps_the_last_segment_parameters() -> None:
+    """`urlparse` would move `;v=1` out of the path, where no path check sees it."""
+    assert parse_url("https://h/debian;v=1").path == "/debian;v=1"
 
 
 # --------------------------------------------------------------------------- #
@@ -575,6 +638,8 @@ def test_is_unsafe_path_rejects_query_and_fragment_delimiters(path: str) -> None
         "pool/h/hello_1:2.0-1_amd64.deb",
         "main/dep11/icons-64x64@2.xz",
         "main/..a/b;c",
+        "100%25.txt",
+        "a%25b",
     ],
 )
 def test_is_unsafe_path_accepts_relative_key(path: str) -> None:
@@ -646,6 +711,8 @@ def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
         ("/debian/../x", "/debian/", False),
         ("/debian/%2e%2e/x", "/debian/", False),
         ("/debian/..;x/x", "/debian/", False),
+        ("/debian/x;y", "/debian/", True),
+        ("/debian/x;/../../y", "/debian/", False),
         ("/debian\\..\\x", "/debian/", False),
         ("/deb%69an/x", "/debian/", True),
         # one decode pass leaves these under the prefix, yet an origin may decode again
@@ -665,7 +732,117 @@ def test_url_path_under(path: str, prefix: str, expected: bool) -> None:
 
 @pytest.mark.parametrize(
     ("path", "expected"),
-    [("/a%2541", True), ("/a%0a", True), ("/a\x00", True), ("/a%20b", False), ("/a", False)],
+    [
+        ("/", "/"),
+        ("/debian", "/debian/"),
+        ("/debian/", "/debian/"),
+        ("/deb%69an", "/debian/"),
+        ("/%FF/", "/\udcff/"),
+    ],
+)
+def test_url_path_prefix_decodes_a_base_path_once(path: str, expected: str) -> None:
+    assert url_path_prefix(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/", "//", "/debian", "/debian/", "/debian//", "/a%2fb/", "/deb%20ian/", "/a..b/"]
+)
+def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) -> None:
+    assert url_path_problem(path) == ""
+    assert url_path_under(path or "/", url_path_prefix(path))
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        pytest.param("/a%zz/", "holds a % that starts no escape", id="stray-percent"),
+        pytest.param("/a%2541%/", "holds a % that starts no escape", id="stray-percent-first"),
+        pytest.param("/a%2541/", "is doubly encoded", id="doubly-encoded"),
+        pytest.param("/a%00/", "holds a control character", id="control-character"),
+        pytest.param("/a/./b/", "holds a dot segment", id="dot"),
+        pytest.param("/a/%2e%2e/b/", "holds a dot segment", id="encoded-dot-dot"),
+        pytest.param("/a;v/", "holds ;params", id="params"),
+        pytest.param("/a%3Bv/", "holds ;params", id="encoded-params"),
+        pytest.param("/a\\b/", "holds a backslash", id="backslash"),
+        pytest.param("/a%5cb/", "holds a backslash", id="encoded-backslash"),
+        pytest.param("/a//b/", "holds an empty segment", id="empty-segment"),
+        pytest.param("//a/", "holds an empty segment", id="leading-empty-segment"),
+        pytest.param("/a%2F%2Fb/", "holds an empty segment", id="encoded-empty-segment"),
+    ],
+)
+def test_url_path_problem_names_the_rule_a_path_breaks(path: str, reason: str) -> None:
+    assert reason in url_path_problem(path)
+
+
+_PATH_TOKENS = [
+    "/",
+    "a",
+    ".",
+    "%2e",
+    "%2F",
+    ";",
+    "%3B",
+    "\\",
+    "%5C",
+    "%25",
+    "%",
+    "%41",
+    "//",
+    "%00",
+]
+
+
+def test_url_path_problem_accepts_only_a_path_the_pin_keeps_as_written() -> None:
+    """A path `url_path_problem` accepts resolves to itself, so its prefix pins the path sent."""
+    for size in range(1, 4):
+        for tokens in itertools.product(_PATH_TOKENS, repeat=size):
+            path = "/" + "".join(tokens)
+            if url_path_problem(path) == "":
+                assert url_path_under(path, url_path_prefix(path)), path
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a/./b", True),
+        ("/a/..", True),
+        ("/a/%2e%2E/b", True),
+        ("/a..b", False),
+        ("/a/.b/", False),
+        ("/a/b", False),
+    ],
+)
+def test_has_dot_segment(path: str, expected: bool) -> None:
+    assert has_dot_segment(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a%zz", True),
+        ("/a%2", True),
+        ("/100%", True),
+        ("/a%%41", True),
+        ("/a%25", False),
+        ("/a%41", False),
+        ("/a", False),
+    ],
+)
+def test_has_stray_percent(path: str, expected: bool) -> None:
+    assert has_stray_percent(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a%2541", True),
+        ("/a%0a", True),
+        ("/a\x00", True),
+        ("/a%20b", False),
+        ("/a", False),
+        ("/100%25.txt", False),
+        ("/a%25zz", False),
+    ],
 )
 def test_has_unsafe_encoding(path: str, expected: bool) -> None:
     assert has_unsafe_encoding(path) is expected

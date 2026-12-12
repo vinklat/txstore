@@ -50,16 +50,18 @@ source, such as a key supplied by a caller or read back from storage.
 | Scheme | Resolved scheme equals the base scheme, case-insensitive. | → `ValueError("Rejected cross-scheme URL join: ...")` |
 | Origin | Resolved netloc equals the base netloc, case-insensitive. | → `ValueError("Rejected cross-origin URL join: ...")` |
 | Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
-| Base path pin | The base path is pinned as written: one decode pass settles it and resolving it changes nothing. Trailing `/`s are dropped first, so `/a///` pins `/a/`. | → `ValueError("Cannot join URLs: base path ...")` |
-| Base path segments | No dot segment, `;params`, backslash, or empty segment, raw or encoded; a stray `%` → [Stray `%`](#http-url-join-safety). | → `ValueError("Cannot join URLs: base path ...")` |
-| Base path in `StorageHTTP` | The constructor, and so `make_storage`, applies both base path rows. | → `ValueError("HTTP base URL path ...")` |
+| Base path pin | The base path is pinned as written: one decode pass settles it and resolving it changes nothing. | → `ValueError("Cannot join URLs: base path ...")` |
+| Base path trailing `/` | Trailing `/`s are dropped before the pin, so `/a///` pins `/a/`. | — |
+| Base path segments | No dot segment, `;params`, backslash, or empty segment, raw or encoded; no double encoding and no control character; a stray `%` → [Stray `%`](#http-url-join-safety). | → `ValueError("Cannot join URLs: base path ...")` |
+| Base path in `StorageHTTP` | The constructor, and so `make_storage`, applies the base path rows. | → `ValueError("HTTP base URL path ...")` |
 | Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
 | Rooted or encoded reference | `urljoin` reads a rooted or scheme-carrying reference as replacing the prefix, and leaves `%2e%2e` encoded for an origin to decode and resolve itself; the prefix rule catches both. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Double encoding | Resolved path holds no `%XX` escape after one percent-decode pass; a lone `%` it leaves, as `100%25.txt` does, is no escape. | → `ValueError("Rejected doubly encoded URL join: ...")` |
 | Stray `%` | Resolved path, as written, holds no `%` that starts no `%XX` escape: `requests` would re-quote every `%` of the URL to `%25`, the base path's escapes included, and send another path. | → `ValueError("Rejected stray percent URL join: ...")` |
 | Control characters | Resolved path holds no C0 control or DEL, raw or percent-decoded once. | → `ValueError("Rejected control character URL join: ...")` |
 | Query and fragment | The key holds no raw `?` or `#`, so it names the whole path it fetches; `%3F` and `%23` name the characters literally. Checked on the key before it is resolved. | → `ValueError("Rejected query or fragment URL join ...")`, naming only the redacted base |
-| Path parameters | Every rule reads each segment's `;params`, the last one's included, as part of the path; the prefix rule drops them before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
+| Path parameters | Every rule reads each segment's `;params`, the last one's included, as part of the path. | Violation → the error of the rule it breaks |
+| Path parameters and prefix | The prefix rule drops each segment's `;params` before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Redirects | The pins above hold for the first request only; each further hop → [HTTP redirects](#http-redirects). | — |
 | `StorageHTTP` join | A key join rejected by any rule above is re-raised by the backend, never as the raw `ValueError`. | Rejected join in `StorageHTTP` → `StorageException` |
 
@@ -113,7 +115,8 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
 | Sent form | The entry passes the Parser agreement and Path rows above as a target, so `requests` sends it as written and some target can match it. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
-| Path | A prefix matched on a segment boundary that passes the [base path](#http-url-join-safety) rows, as a base path does, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |
+| Path | A prefix matched on a segment boundary. | → `ValueError` naming the redacted entry |
+| Path form | Passes the [base path](#http-url-join-safety) rows, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |
 
 ### Redirect residual risks
 
@@ -155,7 +158,7 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 | Unsafe key backends | No backend applies it: `StorageHTTP` relies on `join_url` → [HTTP URL join safety](#http-url-join-safety), `StorageFS` on its paths row. | — |
 | Unsafe key traversal | No `..` segment split on `/` or `\`, before and after one percent-decode pass; a `..;params` segment counts as `..`. | `is_unsafe_path` returns `True` |
 | Unsafe key characters | No C0 control or DEL, before or after one percent-decode pass, so no `..%00` padding an origin strips reaches `join_url`. | `is_unsafe_path` returns `True` |
-| Unsafe key encoding | A key still holding a `%XX` escape after one percent-decode pass is doubly encoded and rejected → [Double encoding](#http-url-join-safety). | `is_unsafe_path` returns `True` |
+| Unsafe key encoding | Doubly encoded key → [Double encoding](#http-url-join-safety). | `is_unsafe_path` returns `True` |
 | Unsafe key stray `%` | `is_unsafe_path` passes a `%` that starts no escape, such as `a%b`; `join_url` refuses that key → [Stray `%`](#http-url-join-safety). | — |
 | Unsafe key URL form | The first segment holds no `:` and no later segment is empty, so no `scheme:` or protocol-relative form reaches `join_url`; no `?` or `#`, before or after one percent-decode pass, so the key is the whole URL path it fetches. | `is_unsafe_path` returns `True` |
 | `StorageFS` paths | Relative and resolving inside the storage root. | → `StorageException` |

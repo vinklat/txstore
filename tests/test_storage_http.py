@@ -86,6 +86,24 @@ def test_storage_http_get_returns_body(storage: StorageHTTP) -> None:
     assert storage.metrics.read_bytes == len(b"Origin: Debian\n")
 
 
+@responses.activate
+def test_storage_http_sends_a_key_with_path_parameters_as_written(storage: StorageHTTP) -> None:
+    """Each segment's `;params`, the last one's included, stay in the URL sent."""
+    responses.add(responses.GET, "http://repo.example.com/pool/a;b/c;v=1.deb", body=b"x")
+    assert storage.get("pool/a;b/c;v=1.deb") == b"x"
+    assert responses.calls[0].request.url == "http://repo.example.com/pool/a;b/c;v=1.deb"
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["https://repo.example.com/debian;v=1", "https://repo.example.com//debian", "https://h/a/./b"],
+)
+def test_storage_http_refuses_a_base_path_resolving_would_change(base_url: str) -> None:
+    """`join_url` would refuse every key under it → VALIDATION.md#http-url-join-safety."""
+    with pytest.raises(ValueError, match="HTTP base URL path"):
+        StorageHTTP(base_url)
+
+
 @pytest.mark.parametrize("verify", [True, False])
 @responses.activate
 def test_storage_http_passes_verify_to_requests(verify: bool) -> None:

@@ -23,6 +23,7 @@ from txstore.url import (
     shown_url,
     strip_userinfo,
     url_path_prefix,
+    url_path_problem,
     url_path_under,
 )
 
@@ -216,11 +217,7 @@ def test_join_url_keeps_a_legitimate_key(path: str) -> None:
         ("http://h/debian", "dists/stable/Release", "http://h/debian/dists/stable/Release"),
         ("http://h/debian/", "./hello.deb", "http://h/debian/hello.deb"),
         ("http://h", "pool/hello.deb", "http://h/pool/hello.deb"),
-        # the base path is resolved like the key, so it holds its own keys
-        ("https://h/a//b/", "x", "https://h/a/b/x"),
-        ("https://h/a/./b/", "x", "https://h/a/b/x"),
-        ("https://h/debian;v=1/", "x", "https://h/debian;v=1/x"),
-        ("https://h/debian;v=1", "x", "https://h/debian;v=1/x"),
+        ("https://h/debian//", "x", "https://h/debian/x"),  # trailing slashes are dropped
     ],
 )
 def test_join_url_keeps_a_relative_key_under_the_prefix(
@@ -231,17 +228,43 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
 
 
 @pytest.mark.parametrize(
-    ("base", "path"),
+    ("base", "reason"),
     [
-        ("https://h/a//b/", "../../c/x"),
-        ("https://h/a/./b/", "../c/x"),
-        ("https://h/debian;v=1/", "../other/x"),
-        ("https://h/debian;v=1/", "../debian-evil/x"),
+        ("https://h/debian;v=1/", ";params"),
+        ("https://h/debian;v=1", ";params"),
+        ("https://h/a%3Bv/", ";params"),
+        ("https://h/a/./b/", "dot segment"),
+        ("https://h/a/%2e%2e/b/", "dot segment"),
+        ("https://h/a//b/", "empty segment"),
+        ("https://h//a/", "empty segment"),  # `normpath` keeps a leading `//`
+        ("https://h/a%2F%2Fb/", "empty segment"),
+        ("https://h/a\\b/", "backslash"),
+        ("https://h/a%5Cb/", "backslash"),
+        ("https://h/a%2541/", "doubly encoded"),
     ],
 )
-def test_join_url_pins_a_normalized_base_path(base: str, path: str) -> None:
-    """Resolving the base path does not widen it: a key still cannot climb out."""
-    with pytest.raises(ValueError, match="out-of-prefix"):
+def test_join_url_refuses_a_base_path_resolving_would_change(base: str, reason: str) -> None:
+    """The request goes to the base as written, so a base the pin would resolve is refused.
+
+    Resolved, `https://h/debian;v=1/` would admit `../debian/x`, a sibling of the base.
+    """
+    for key in ("x", "../debian/x"):
+        with pytest.raises(ValueError, match=f"Cannot join URLs: base path .*{reason}"):
+            join_url(base, key)
+
+
+@pytest.mark.parametrize(
+    ("base", "path"),
+    [
+        ("https://h/a%20b/", "c%zz"),  # sent as `/a%2520b/c%25zz`, a sibling of `/a b/`
+        ("https://h/d/", "a%zz"),
+        ("https://h/d/", "100%"),
+        ("https://h/d/", "a%2"),
+    ],
+)
+def test_join_url_refuses_a_stray_percent(base: str, path: str) -> None:
+    """`requests` re-quotes every `%` of a URL holding one, the base path's escapes included."""
+    with pytest.raises(ValueError, match="Rejected stray percent URL join"):
         join_url(base, path)
 
 
@@ -706,15 +729,19 @@ def test_url_path_under(path: str, prefix: str, expected: bool) -> None:
         ("/", "/"),
         ("/debian", "/debian/"),
         ("/debian/", "/debian/"),
-        ("/a//b/", "/a/b/"),
-        ("/a/./b", "/a/b/"),
-        ("/debian;v=1/", "/debian/"),
-        ("/deb%69an\\x", "/debian/x/"),
+        ("/deb%69an", "/debian/"),
         ("/%FF/", "/\udcff/"),
     ],
 )
-def test_url_path_prefix_resolves_a_base_path_like_a_target(path: str, expected: str) -> None:
+def test_url_path_prefix_decodes_a_base_path_once(path: str, expected: str) -> None:
     assert url_path_prefix(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/", "/debian", "/debian/", "/a%2fb/", "/deb%20ian/", "/a..b/"]
+)
+def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) -> None:
+    assert url_path_problem(path) == ""
 
 
 @pytest.mark.parametrize(

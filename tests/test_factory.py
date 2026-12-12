@@ -108,11 +108,14 @@ def test_make_storage_fs_without_create_path_does_not_create_dir(tmp_path: Path)
     assert not target.exists()
 
 
+def test_make_storage_refuses_http_base_path_parameters() -> None:
+    """`join_url` pins the base path as written, which `;params` would not be → VALIDATION.md."""
+    with pytest.raises(ValueError, match=r"HTTP base URL path holds a dot segment or ;params"):
+        make_storage("https://h.example/debian;v=1")
+
+
 def test_make_storage_keeps_the_last_segment_parameters(tmp_path: Path) -> None:
     """`;params` are part of the path a storage URL names → VALIDATION.md#storage-urls."""
-    http = make_storage("https://h.example/debian;v=1")
-    assert isinstance(http, StorageHTTP)
-    assert http.base_url == "https://h.example/debian;v=1"
     fs = make_storage(f"fs://{tmp_path}/a;b")
     assert isinstance(fs, StorageFS)
     assert fs.base_dir == f"{tmp_path}/a;b"

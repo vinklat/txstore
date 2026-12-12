@@ -17,9 +17,11 @@ from txstore import (
     redact_url,
 )
 from txstore.url import (
+    has_control_char,
     has_dot_segment,
     has_stray_percent,
     has_unsafe_encoding,
+    is_doubly_encoded,
     join_path,
     parse_s3_url_path,
     parse_url,
@@ -759,6 +761,7 @@ def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) 
         pytest.param("/a%2541%/", "holds a % that starts no escape", id="stray-percent-first"),
         pytest.param("/a%2541/", "is doubly encoded", id="doubly-encoded"),
         pytest.param("/a%00/", "holds a control character", id="control-character"),
+        pytest.param("/a%2541%00/", "is doubly encoded", id="doubly-encoded-first"),
         pytest.param("/a/./b/", "holds a dot segment", id="dot"),
         pytest.param("/a/%2e%2e/b/", "holds a dot segment", id="encoded-dot-dot"),
         pytest.param("/a;v/", "holds ;params", id="params"),
@@ -771,7 +774,7 @@ def test_url_path_problem_accepts_a_path_an_origin_serves_as_written(path: str) 
     ],
 )
 def test_url_path_problem_names_the_rule_a_path_breaks(path: str, reason: str) -> None:
-    assert reason in url_path_problem(path)
+    assert url_path_problem(path) == reason
 
 
 _PATH_TOKENS = [
@@ -830,6 +833,35 @@ def test_has_dot_segment(path: str, expected: bool) -> None:
 )
 def test_has_stray_percent(path: str, expected: bool) -> None:
     assert has_stray_percent(path) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("/a%2541", True),
+        ("/a%252e", True),
+        ("/100%25.txt", False),
+        ("/a%41", False),
+        ("/a%00", False),
+    ],
+)
+def test_is_doubly_encoded(value: str, expected: bool) -> None:
+    assert is_doubly_encoded(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("/a\x00", True),
+        ("/a%00", True),
+        ("/a%0A", True),
+        ("/a%7f", True),
+        ("/a%2500", False),
+        ("/a", False),
+    ],
+)
+def test_has_control_char(value: str, expected: bool) -> None:
+    assert has_control_char(value) is expected
 
 
 @pytest.mark.parametrize(

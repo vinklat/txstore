@@ -25,7 +25,7 @@ _URL_DELIMITERS = ("?", "#")
 _SHOWN_MAX = 256
 
 
-def _is_doubly_encoded(value: str) -> bool:
+def is_doubly_encoded(value: str) -> bool:
     """Return True when value still holds a `%XX` escape after one decode pass.
 
     One decode pass settles a single encoding; a value still holding an escape after
@@ -41,7 +41,7 @@ def _is_doubly_encoded(value: str) -> bool:
     return _ESCAPE.search(unquote(value)) is not None
 
 
-def _has_control_char(value: str) -> bool:
+def has_control_char(value: str) -> bool:
     """Return True when value holds a C0 control or DEL, raw or after one decode pass.
 
     `..%00` or `..%0a` is no `..` segment to a membership test, yet an origin that
@@ -255,9 +255,9 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected cross-origin URL join: {shown}")
     if has_stray_percent(joined_parsed.path):
         raise ValueError(f"Rejected stray percent URL join: {shown}")
-    if _is_doubly_encoded(joined_parsed.path):
+    if is_doubly_encoded(joined_parsed.path):
         raise ValueError(f"Rejected doubly encoded URL join: {shown}")
-    if _has_control_char(joined_parsed.path):
+    if has_control_char(joined_parsed.path):
         raise ValueError(f"Rejected control character URL join: {shown}")
     if not url_path_under(joined_parsed.path, url_path_prefix(base_path)):
         raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
@@ -309,8 +309,11 @@ def url_path_problem(path: str) -> str:
     # first, as `join_url` and the redirect check test it: `requests` re-quotes around it
     if has_stray_percent(path):
         return "holds a % that starts no escape"
-    if has_unsafe_encoding(path):
-        return "is doubly encoded or holds a control character"
+    # double encoding first, as `join_url` tests it
+    if is_doubly_encoded(path):
+        return "is doubly encoded"
+    if has_control_char(path):
+        return "holds a control character"
     decoded = decode_path(path)
     if has_dot_segment(path):
         return "holds a dot segment"
@@ -377,7 +380,7 @@ def has_unsafe_encoding(path: str) -> bool:
         bool: True when one decode pass leaves an escape, or a C0 control or DEL appears raw or
             decoded -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
     """
-    return _is_doubly_encoded(path) or _has_control_char(path)
+    return is_doubly_encoded(path) or has_control_char(path)
 
 
 def has_dot_segment(path: str) -> bool:

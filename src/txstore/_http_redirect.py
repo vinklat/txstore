@@ -22,10 +22,11 @@ import requests
 
 from txstore.url import (
     decode_path,
+    has_control_char,
     has_dot_segment,
     has_query_or_fragment,
     has_stray_percent,
-    has_unsafe_encoding,
+    is_doubly_encoded,
     parse_url,
     redact_url,
     shown_url,
@@ -408,8 +409,10 @@ def _resolve(url: str) -> _Target:
         raise _Refusal("urllib and requests disagree on the target origin")
     # The wire path is the one checked: `requests` re-quotes and unquotes some characters in it.
     path = wire.path or "/"
-    if has_unsafe_encoding(path):
-        raise _Refusal("target path is doubly encoded or holds a control character")
+    if is_doubly_encoded(path):
+        raise _Refusal("target path is doubly encoded")
+    if has_control_char(path):
+        raise _Refusal("target path holds a control character")
     # `requests` turns `%2e` into `.` and removes dot segments only when it prepares the URL again,
     # as the session does to send it; refusing them keeps the URL checked the one sent.
     if has_dot_segment(path):

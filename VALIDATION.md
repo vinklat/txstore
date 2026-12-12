@@ -105,6 +105,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Sent form | The entry passes the Parser agreement and Path rows above as a target, so `requests` sends it as written and some target can match it. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary, with no dot segment, `;params`, double encoding, or control character. | → `ValueError` naming the redacted entry |
+| Path normalization | The entry's path, as sent, lies under its own prefix by the [Prefix](#http-url-join-safety) rule, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |
 
 ### Redirect residual risks
 

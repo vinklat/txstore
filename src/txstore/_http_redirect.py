@@ -222,7 +222,12 @@ def _parse_entry(entry: object) -> _Prefix:
         raise ValueError(f"Invalid redirect allow-list entry {shown!r}: {reason}")
     parts = urlsplit(entry)
     port = parts.port or _DEFAULT_PORTS["https"]
-    return _Prefix(_host_of(parts.netloc), port, unquote(parts.path).rstrip("/") + "/")
+    return _Prefix(_host_of(parts.netloc), port, _entry_path(parts.path))
+
+
+def _entry_path(path: str) -> str:
+    """Return the decoded path prefix an entry path names, ending in `/`."""
+    return unquote(path).rstrip("/") + "/"
 
 
 def _entry_problem(entry: str) -> str:
@@ -230,8 +235,9 @@ def _entry_problem(entry: str) -> str:
 
     The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry; an
     entry also takes no query, no IP host, and no dot segment. Last, the entry goes through
-    `_resolve` itself, so an entry no target could match, one `requests` parses or encodes
-    differently, is refused here rather than at every hop.
+    `_resolve` itself and must lie under its own prefix, so an entry no target could match, one
+    `requests` parses or encodes differently or one whose path normalizes to another (an encoded
+    backslash, an empty segment), is refused here rather than at every hop.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
@@ -256,9 +262,14 @@ def _entry_problem(entry: str) -> str:
     if any(s in (".", "..") or ";" in s for s in unquote(parts.path).split("/")):
         return "its path holds a dot segment or ;params"
     try:
-        _resolve(entry)
+        sent = _resolve(entry)
     except _Refusal:
         return "requests does not send it as written, so no target can match it"
+    if not url_path_under(sent.path, _entry_path(parts.path)):
+        return (
+            "its path normalizes to another path (an encoded backslash or an empty segment), "
+            "so no target can match it"
+        )
     return ""
 
 

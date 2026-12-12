@@ -115,6 +115,10 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
         pytest.param("https://.cdn.example/", "requests does not send it", id="empty-label"),
         pytest.param("https://cdn.example/a%zz/", "requests does not send it", id="stray-percent"),
+        pytest.param("https://cdn.example/a%5cb", "normalizes", id="encoded-backslash"),
+        pytest.param("https://cdn.example/a%5Cb", "normalizes", id="encoded-backslash-upper"),
+        pytest.param("https://cdn.example/a//b", "normalizes", id="empty-segment"),
+        pytest.param("https://cdn.example/a%2F%2Fb", "normalizes", id="encoded-empty-segment"),
         pytest.param("https://cdn.example\\@evil.example/", "backslash", id="backslash"),
         pytest.param("https://cdn.example /", "whitespace", id="space"),
         pytest.param("https://cdn.ex\tample/", "whitespace", id="tab"),
@@ -147,6 +151,7 @@ _SENDABLE_ENTRIES = [
     pytest.param("https://cdn.example./", id="trailing-dot"),
     pytest.param("https://cdn.example/deb%20ian", id="encoded-space"),
     pytest.param("https://cdn.example/a%7e/", id="encoded-unreserved"),
+    pytest.param("https://cdn.example/a%2fb", id="encoded-slash"),
 ]
 _UNSENDABLE_ENTRIES = [
     pytest.param("https://.cdn.example/", id="empty-label"),

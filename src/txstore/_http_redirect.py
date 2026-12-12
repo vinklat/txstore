@@ -326,7 +326,7 @@ def _decide(
         return target.url
     # Allow-list entries name no IP host, so `_allows` refuses it too; this names the reason.
     if _is_ip_literal(target.host):
-        raise _Refusal("target host is an IP address outside the base origin")
+        raise _Refusal("target host is an IP address outside the base URL")
     if policy._allows(target):
         return target.url
     raise _Refusal("target is outside the base URL and every allowed prefix")

@@ -40,6 +40,9 @@ owned by [STORAGE.md](../../STORAGE.md), except the HTTP redirect policy and rea
   keys outside the root → [STORAGE.md](../../STORAGE.md#backends).
 - `StorageS3.put_stream` keeps the ABI signature; the post-write public probe is a constructor flag,
   not a write argument → [STORAGE.md](../../STORAGE.md#s3-acl-rules).
+- `StorageHTTP` exposes `base_url`, `verify`, and `redirects` as read-only properties, unlike the
+  plain attributes of FS and S3: a redirect policy holds only with `verify`, so no assignment may
+  bypass the URL and TLS checks → [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Testing notes
 

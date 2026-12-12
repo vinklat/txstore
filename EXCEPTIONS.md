@@ -40,7 +40,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | `ValueError` | Empty S3 bucket, or an S3 prefix with an empty segment → [VALIDATION.md](VALIDATION.md#s3-url-path-split). |
 | `ValueError` | Unsafe HTTP join passed to `join_url`; `StorageHTTP` raises `StorageException` instead → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | `ValueError` | Invalid canned ACL → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
-| `ValueError` | Invalid redirect allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
+| `ValueError` | Invalid redirect allow-list or allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `ValueError` | Invalid environment value → [VALIDATION.md](VALIDATION.md#environment-values). |
 | `ValueError` | Out-of-range retention → [VALIDATION.md](VALIDATION.md#history-retention). |
 | `ValueError` | Invalid `max_size` passed to a capped read → [VALIDATION.md](VALIDATION.md#read-size-cap). |

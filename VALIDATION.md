@@ -74,13 +74,13 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Target scheme | `https`, so never a downgrade to `http`. | Another scheme → `StorageException` |
 | Target userinfo | No userinfo. | Userinfo → `StorageException` |
 | Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal. | `%`, non-ASCII, or another host character → `StorageException` |
-| Host comparison | Lowercased, with the default port filled in. | — |
+| Host comparison | Lowercased, with the default port filled in; an explicit port 0 counts as the default port, as `requests` drops it. | — |
 | Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
 | Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded, and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
-| IP literal | A target off the base origin whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
+| IP literal | A target outside the base URL and its `https` form whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
 | IP base URL | Followed only under the base URL, per the `https` row. | → `StorageException` |
 | Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
 | Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
@@ -111,7 +111,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | A base or allow-listed host name that resolves to an internal address is followed; txstore never filters resolved addresses. | Allow only hosts trusted as far as their DNS. |
 | The server chooses the path and query under an allowed prefix. | Keep entries narrow; never allow a host with side-effecting `GET` endpoints. |
 | A followed body is authenticated only by the final host's TLS certificate. | Authenticate content above txstore, as a signed repository does. |
-| Redirects add up to five more connect and header waits to one read; timeouts and the missing total deadline → [STORAGE.md](STORAGE.md#storage-abi). | → [ROADMAP.md](ROADMAP.md#features) |
+| Redirects add one connect and header wait per hop to one read, up to the Hop limit row above; timeouts and the missing total deadline → [STORAGE.md](STORAGE.md#storage-abi). | → [ROADMAP.md](ROADMAP.md#features) |
 | An allow-list entry on the base origin outside the base prefix receives the base credentials, since they are scoped by origin. | Allow on the base origin only paths trusted with its credentials. |
 
 ## S3 URL path split

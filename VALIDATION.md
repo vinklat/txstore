@@ -74,14 +74,15 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Target scheme | `https`, so never a downgrade to `http`. | Another scheme → `StorageException` |
 | Target userinfo | No userinfo. | Userinfo → `StorageException` |
 | Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal. | `%`, non-ASCII, or another host character → `StorageException` |
-| Host comparison | Lowercased, with the default port filled in; an explicit port 0 counts as the default port, as `requests` drops it. | — |
+| Host comparison | Lowercased, with the default port filled in. | — |
+| Port 0 | An explicit port 0 counts as the default port, as `requests` drops it. | — |
 | Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | The path follows the Double encoding and Control characters rows of [HTTP URL join safety](#http-url-join-safety); every prefix match uses its Prefix rule. | → `StorageException` |
 | Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, the same path once decoded, and the same query as written, both URLs as `requests` sends them. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
 | IP literal | A target outside the base URL and its `https` form whose host a resolver reads as an address is refused: dotted, decimal, hex, octal, and short IPv4, a last label of all digits or `0x` hex, and bracketed IPv6. | → `StorageException` |
-| IP base URL | Followed only under the base URL, per the `https` row. | → `StorageException` |
+| IP base URL | Its IP host is followed only under the base URL, per the `https` row; allow-list entries, always DNS hosts, still apply. | Elsewhere on that host → `StorageException` |
 | Hop limit | At most 5 redirects (`MAX_REDIRECTS`) per read. | The sixth → `StorageException` |
 | Redirect body | Every hop is streamed, and a redirect response is closed unread; `requests` would read it whole to fill `Response.next`. | — |
 | Credentials | URL userinfo and netrc credentials go to the base origin and its `https` upgrade only; any other hop carries no `Authorization`. | — |
@@ -91,7 +92,8 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
 | Refusal target | The target as the Target resolution row resolves it, shown per the Shown URL row. | — |
 | Shown URL | The refused target and every hop appear in a log line or message as any request URL, since a redirect lets the server choose it → [CONFIG.md](CONFIG.md#secrets). | — |
-| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses; the reason names the first rule the hop breaks, which can come before `Location` (no policy, hop limit, status). | — |
+| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
+| Refusal reason | The reason names the first rule the hop breaks, which can come before `Location` (no policy, hop limit, status). | — |
 | Refusal warning | Each refusal also logs the message as a warning, once per target origin (the `http` or `https` default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
 | Refusal warning placeholder | Every target shown as `<unresolved>` shares one warning. | — |
 | Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
@@ -100,7 +102,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
-| Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, or another type → `ValueError` |
+| Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, another type, or a non-string entry → `ValueError`, naming the type of a non-string entry |
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
 | Sent form | The entry passes the Parser agreement and Path rows above as a target, so `requests` sends it as written and some target can match it. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |

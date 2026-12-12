@@ -13,6 +13,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | HTTP settings | Breaking: `StorageHTTP.base_url`, `verify`, and `redirects` are read-only; build a new storage instead of assigning one → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP failure cause | A request failure for a URL with a query no longer chains the `requests` error, as cause or context, whose text quotes the query → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | HTTP shown URL | A requested URL or redirect target in an HTTP log line or message is cut after 256 characters and marked `...`; a match on a longer URL matches its first 256 characters → [CONFIG.md](CONFIG.md#secrets). |
+| HTTP join decoding | `join_url` compares percent-decoded paths byte for byte, so a non-UTF-8 escape no longer matches a different one through U+FFFD; a key that left a non-UTF-8 base prefix this way is now refused → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 
 ## 0.1.4 - 2026-12-05
 

@@ -110,7 +110,7 @@ def test_make_storage_fs_without_create_path_does_not_create_dir(tmp_path: Path)
 
 def test_make_storage_refuses_http_base_path_parameters() -> None:
     """`join_url` pins the base path as written, which `;params` would not be → VALIDATION.md."""
-    with pytest.raises(ValueError, match=r"HTTP base URL path holds a dot segment or ;params"):
+    with pytest.raises(ValueError, match=r"HTTP base URL path holds ;params"):
         make_storage("https://h.example/debian;v=1")
 
 

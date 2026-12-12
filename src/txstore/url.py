@@ -306,16 +306,21 @@ def url_path_problem(path: str) -> str:
         str: the reason, worded to follow "its path", or `""`.
     """
     path = path.rstrip("/") + "/"
-    if has_unsafe_encoding(path):
-        return "is doubly encoded or holds a control character"
+    # first, as `join_url` and the redirect check test it: `requests` re-quotes around it
     if has_stray_percent(path):
         return "holds a % that starts no escape"
+    if has_unsafe_encoding(path):
+        return "is doubly encoded or holds a control character"
     decoded = decode_path(path)
-    if has_dot_segment(path) or ";" in decoded:
-        return "holds a dot segment or ;params"
+    if has_dot_segment(path):
+        return "holds a dot segment"
+    if ";" in decoded:
+        return "holds ;params"
+    if "\\" in decoded:
+        return "holds a backslash"
     # `normpath` keeps a leading `//`, so an empty segment is found here, not by resolving
-    if "\\" in decoded or "" in decoded.split("/")[1:-1]:
-        return "normalizes to another path (a backslash or an empty segment)"
+    if "" in decoded.split("/")[1:-1]:
+        return "holds an empty segment"
     return ""
 
 

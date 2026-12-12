@@ -306,12 +306,13 @@ def url_path_problem(path: str) -> str:
     """
     if has_unsafe_encoding(path):
         return "is doubly encoded or holds a control character"
+    if has_stray_percent(path):
+        return "holds a % that starts no escape"
     decoded = decode_path(path)
-    segments = decoded.split("/")
-    if any(segment in (".", "..") for segment in segments) or ";" in decoded:
+    if has_dot_segment(path) or ";" in decoded:
         return "holds a dot segment or ;params"
     # `normpath` keeps a leading `//`, so an empty segment is found here, not by resolving
-    if "\\" in decoded or "" in segments[1:-1]:
+    if "\\" in decoded or "" in decoded.split("/")[1:-1]:
         return "normalizes to another path (a backslash or an empty segment)"
     return ""
 
@@ -368,6 +369,19 @@ def has_unsafe_encoding(path: str) -> bool:
             decoded -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
     """
     return _is_doubly_encoded(path) or _has_control_char(path)
+
+
+def has_dot_segment(path: str) -> bool:
+    """Return True when a segment of the URL path, percent-decoded once, is `.` or `..`.
+
+    Args:
+        path (str): URL path as sent, percent-encoded.
+
+    Returns:
+        bool: True when an origin, or `requests` preparing the URL again, would resolve a segment
+            → [VALIDATION.md](VALIDATION.md#http-redirects).
+    """
+    return any(segment in (".", "..") for segment in decode_path(path).split("/"))
 
 
 def has_stray_percent(path: str) -> bool:

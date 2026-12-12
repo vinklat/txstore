@@ -241,6 +241,7 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
         ("https://h/a\\b/", "backslash"),
         ("https://h/a%5Cb/", "backslash"),
         ("https://h/a%2541/", "doubly encoded"),
+        ("https://h/100%/x/", "starts no escape"),
     ],
 )
 def test_join_url_refuses_a_base_path_resolving_would_change(base: str, reason: str) -> None:

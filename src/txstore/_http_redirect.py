@@ -22,6 +22,7 @@ import requests
 
 from txstore.url import (
     decode_path,
+    has_dot_segment,
     has_query_or_fragment,
     has_stray_percent,
     has_unsafe_encoding,
@@ -411,14 +412,9 @@ def _resolve(url: str) -> _Target:
         raise _Refusal("target path is doubly encoded or holds a control character")
     # `requests` turns `%2e` into `.` and removes dot segments only when it prepares the URL again,
     # as the session does to send it; refusing them keeps the URL checked the one sent.
-    if _has_dot_segment(path):
+    if has_dot_segment(path):
         raise _Refusal("target path holds a dot segment")
     return _Target(wire.geturl(), host, port, path, wire.query)
-
-
-def _has_dot_segment(path: str) -> bool:
-    """Return True when a segment of the URL path, percent-decoded once, is `.` or `..`."""
-    return any(segment in (".", "..") for segment in decode_path(path).split("/"))
 
 
 def _prepared(url: str) -> SplitResult:

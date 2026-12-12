@@ -96,7 +96,12 @@ def test_storage_http_sends_a_key_with_path_parameters_as_written(storage: Stora
 
 @pytest.mark.parametrize(
     "base_url",
-    ["https://repo.example.com/debian;v=1", "https://repo.example.com//debian", "https://h/a/./b"],
+    [
+        "https://repo.example.com/debian;v=1",
+        "https://repo.example.com//debian",
+        "https://h/a/./b",
+        "https://h/100%/x",
+    ],
 )
 def test_storage_http_refuses_a_base_path_resolving_would_change(base_url: str) -> None:
     """`join_url` would refuse every key under it → VALIDATION.md#http-url-join-safety."""

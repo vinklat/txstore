@@ -82,11 +82,10 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 - The HTTP backend sends URL userinfo as Basic auth on URLs stripped of it, so no `requests` error
   or chained cause quotes the credentials; queries in chained causes →
   [EXCEPTIONS.md](EXCEPTIONS.md#rules).
-- The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the base URL's host and its
-  `https` upgrade, overriding URL userinfo; a followed redirect off that origin carries none, even
-  with a netrc entry for its host. It routes through `requests`' environment proxies, `HTTP_PROXY` /
-  `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` included.
-- Credentials on a followed redirect → [VALIDATION.md](VALIDATION.md#http-redirects).
+- The HTTP backend sends `~/.netrc` (or `$NETRC`) credentials for the URL's host, overriding URL
+  userinfo; which redirect hops carry them → [VALIDATION.md](VALIDATION.md#http-redirects). It
+  routes through `requests`' environment proxies, `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` /
+  `NO_PROXY` included.
 - The S3 backend reads botocore's standard environment, `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
   included; CA settings → [TLS trust](#tls-trust).
 - Over plain `http://`, URL userinfo and netrc credentials travel as cleartext Basic auth; the HTTP
@@ -110,7 +109,7 @@ values → [VALIDATION.md](VALIDATION.md#history-retention).
 
 ## Maintenance
 
-A new setting adds its keyword argument and its row here in the same change, and an `_env` read with
-a `TXSTORE_` literal unless its row names no variable, as `http_redirects`, which takes an object,
-does; `scripts/check_docs.py` fails when a read variable has no
+A new setting adds its keyword argument and its row here in the same change. A setting read from the
+environment also adds an `_env` read with a `TXSTORE_` literal; an object-valued setting such as
+`http_redirects` names no variable. `scripts/check_docs.py` fails when a read variable has no
 [Environment variables](#environment-variables) row or a row names no read variable.

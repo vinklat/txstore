@@ -2,7 +2,9 @@
 
 The `Storage` hierarchy: the abstract base, the transaction mixin, the capability stubs, and the
 four backends. This page is a class diagram plus commentary rather than a flow. Every rule shown is
-owned by [STORAGE.md](../../STORAGE.md); the user view is [backends.md](../guides/backends.md).
+owned by [STORAGE.md](../../STORAGE.md), except the HTTP redirect policy and read-only HTTP settings
+→ [VALIDATION.md](../../VALIDATION.md#http-redirects); the user view is
+[backends.md](../guides/backends.md).
 
 ## Code map
 
@@ -52,5 +54,7 @@ with stubs.
 
 - [STORAGE.md](../../STORAGE.md#storage-abi) owns the ABI and every backend row.
 - [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions) owns the exception classes.
+- [VALIDATION.md](../../VALIDATION.md#http-redirects) owns the redirect policy and the read-only
+  HTTP settings.
 - Sibling pages: [architecture.md](architecture.md), [transactions.md](transactions.md),
   [s3.md](s3.md), [footmark.md](footmark.md).

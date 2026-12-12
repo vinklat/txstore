@@ -106,8 +106,8 @@ web = make_storage(
 )
 ```
 
-A policy also follows redirects under the base URL and the upgrade of a plain `http` URL to `https`;
-it needs TLS verification. Rules and residual risks →
+A policy also follows `https` redirects under the base URL, and the upgrade of a plain `http` URL on
+port 80 to the same URL over `https`; it needs TLS verification. Rules and residual risks →
 [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Further reading

@@ -92,7 +92,7 @@ CA bundles for S3, the two CA lookups overlapping → [CONFIG.md](../../CONFIG.m
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix, or that `requests` would send as another path (a
-stray `%`; write a literal `%` as `%25`), is rejected →
+stray `%`; write a literal `%` as `%25`), is rejected as `StorageException` →
 [VALIDATION.md](../../VALIDATION.md#http-url-join-safety), and a redirect is refused unless a
 redirect policy approves it → [VALIDATION.md](../../VALIDATION.md#http-redirects).
 

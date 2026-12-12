@@ -100,7 +100,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, or another type → `ValueError` |
-| Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry |
+| Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary, with no dot segment, `;params`, double encoding, or control character. | → `ValueError` naming the redacted entry |
 

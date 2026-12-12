@@ -19,7 +19,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | HTTP base path | Breaking: an `http(s)` base path holding `;params`, a dot segment, a backslash, or an empty segment (`//`), raw or encoded, → `ValueError` from `StorageHTTP`, `make_storage`, and `join_url`. Write the base path as the origin serves it → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | `%25` keys | A key or URL path holding `%25`, such as `100%25.txt`, is no longer refused as doubly encoded by `join_url` and `is_unsafe_path`; one still holding a `%XX` escape after one decode is → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | Stray `%` in a key | Security: `join_url` refuses a `%` that starts no escape as `Rejected stray percent URL join`, since `requests` re-quotes the whole path around it; write a literal `%` as `%25` → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
-| Stray `%` in a base path | Breaking: an `http(s)` base path holding a `%` that starts no escape → `ValueError` from `StorageHTTP` and `make_storage` → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+| Stray `%` in a base path | Breaking: an `http(s)` base path holding a `%` that starts no escape → `ValueError` from `StorageHTTP`, `make_storage`, and `join_url` → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | Stray `%` in a redirect | A redirect target holding a `%` that starts no escape is refused as `target path holds a % that starts no escape` → [VALIDATION.md](VALIDATION.md#http-redirects). |
 
 ## 0.1.4 - 2026-12-05

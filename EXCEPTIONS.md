@@ -39,7 +39,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | -- | -- |
 | `ValueError` | Unsupported URL scheme, an authority that does not parse, an `s3://` URL holding `@`, an `fs://` URL with an authority or a path that is not absolute, or a storage URL holding `?` or `#` → [VALIDATION.md](VALIDATION.md#storage-urls). |
 | `ValueError` | Empty S3 bucket, or an S3 prefix with an empty segment → [VALIDATION.md](VALIDATION.md#s3-url-path-split). |
-| `ValueError` | Unsafe HTTP join passed to `join_url`; `StorageHTTP` raises `StorageException` instead → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+| `ValueError` | Unsafe HTTP join passed to `join_url`, or an `http(s)` base path refused by `StorageHTTP` or `make_storage`; a key join `StorageHTTP` rejects → `StorageException` instead → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | `ValueError` | Invalid canned ACL → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
 | `ValueError` | Invalid redirect allow-list or allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `ValueError` | Invalid environment value → [VALIDATION.md](VALIDATION.md#environment-values). |

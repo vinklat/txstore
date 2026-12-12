@@ -120,7 +120,7 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example/a;x", ";params", id="params-last-segment"),
         pytest.param("https://cdn.example/%252e%252e/", "doubly encoded", id="double-encoded"),
         pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
-        pytest.param("https://.cdn.example/", "disagree on its origin", id="empty-label"),
+        pytest.param("https://.cdn.example/", "does not parse", id="empty-label"),
         pytest.param("https://cdn.example/a%zz/", "starts no escape", id="stray-percent"),
         pytest.param("https://cdn.example/a%5cb", "holds a backslash", id="encoded-backslash"),
         pytest.param("https://cdn.example/a%5Cb", "holds a backslash", id="encoded-backslash-uc"),

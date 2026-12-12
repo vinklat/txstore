@@ -112,7 +112,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | -- | -- | -- |
 | Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, another type, or a non-string entry → `ValueError` naming its type |
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
-| Sent form | The entry passes the Parser agreement row above as a target, so urllib and `requests` read the same origin from it; its path → Path form below. | → `ValueError` naming the redacted entry |
+| Sent form | The entry passes the Parser agreement row above as a target, so `requests` prepares it and reads the same origin from it as urllib; its path → Path form below. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary. | → `ValueError` naming the redacted entry |
 | Path form | Passes the [Base path pin and Base path trailing `/`](#http-url-join-safety) rows, so a path that normalizes to another, such as one with `%5c` or an empty segment, is refused rather than matching no target. | → `ValueError` naming the redacted entry |

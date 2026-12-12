@@ -135,9 +135,8 @@ class RedirectPolicy:
         """Validate every allow-list entry → [VALIDATION.md](VALIDATION.md#http-redirects).
 
         Raises:
-            ValueError: If `allow` is a string or not a sequence, or an entry is not an `https`
-                URL naming a DNS host, carries userinfo, a query, or a fragment, or its path
-                fails `url_path_problem`; the message names the entry redacted
+            ValueError: If `allow` is a string or not a sequence, or an entry breaks an allow-list
+                row; the message names the entry redacted and why
                 → [VALIDATION.md](VALIDATION.md#http-redirects).
         """
         if isinstance(self.allow, str | bytes) or not isinstance(self.allow, Sequence):
@@ -239,9 +238,9 @@ def _entry_problem(entry: str) -> str:
 
     The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry; an
     entry also takes no query and no IP host, and its path passes `url_path_problem`, as a base
-    path does. Last, the entry goes through `_resolve` itself, so an entry whose origin urllib and
-    `requests` read differently, which no target could match, is refused here rather than at every
-    hop.
+    path does. Last, the entry goes through `_resolve` itself, so an entry `requests` refuses or
+    reads another origin from, which no target could match, is refused here rather than at every
+    hop, with the reason `_resolve` gives.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
@@ -266,8 +265,8 @@ def _entry_problem(entry: str) -> str:
         return f"its path {path_problem}"
     try:
         _resolve(entry)
-    except _Refusal:
-        return "urllib and requests disagree on its origin, so no target can match it"
+    except _Refusal as exc:
+        return f"requests would refuse it as a target ({exc}), so no target can match it"
     return ""
 
 

@@ -35,6 +35,8 @@ MAX_REDIRECTS: Final = 5
 # Redirect statuses a policy may follow; any other 3xx is refused.
 FOLLOWED_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 _UNPARSEABLE: Final = "<unparseable URL>"
+# What a refusal shows for a target no single `Location` resolves to; its reason says why.
+_UNRESOLVED: Final = "<unresolved>"
 
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 # A DNS name or a bracketed IPv6 literal, lowercased; `%` is excluded, since `requests` decodes a
@@ -42,7 +44,8 @@ _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 _HOST = re.compile(r"[a-z0-9.-]+|\[[0-9a-f:.]+\]", re.ASCII)
 # A URL scheme at the start of a `Location` value.
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
-# Whitespace, C0 controls, DEL, and backslash: none appears in a `Location` that is followed.
+# Whitespace, C0 controls, DEL, and backslash: none appears in a `Location` that is followed. It is
+# `url`'s C0-and-DEL set plus space and backslash, a rule of its own; non-ASCII is refused first.
 _UNSAFE_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 # A last host label resolvers read as a number: `127.1`, `2130706433`, `0x7f.1`.
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII | re.IGNORECASE)
@@ -55,8 +58,8 @@ class RedirectRefused(Exception):
 
     Attributes:
         reason: Why the hop is refused; it never names the target.
-        target: The target as a message shows it: `shown_url`, or a `<...>` placeholder.
-        origin: Scheme, host, and default-filled port of the target, or the placeholder.
+        target: The target as a message shows it: `shown_url`, or `<unresolved>`.
+        origin: Scheme, host, and default-filled port of the target, or `<unresolved>`.
     """
 
     def __init__(self, reason: str, target: str, origin: str) -> None:
@@ -67,7 +70,10 @@ class RedirectRefused(Exception):
 
 
 class _Refusal(Exception):
-    """A reason to refuse a hop, raised inside this module and never past `check_redirect`."""
+    """A reason to refuse a hop, raised inside this module and never past `check_redirect`.
+
+    It may chain a library error that quotes the target; `check_redirect` keeps only its text.
+    """
 
 
 class _Prefix(NamedTuple):
@@ -222,9 +228,10 @@ def _parse_entry(entry: object) -> _Prefix:
 def _entry_problem(entry: str) -> str:
     """Return why an allow-list entry is refused, or `""` when it is valid.
 
-    The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry. The
-    rest differ on purpose: an entry takes no query and no IP host, and is never sent, so its
-    path encoding is checked as written, while `_resolve` checks the path `requests` sends.
+    The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry; an
+    entry also takes no query, no IP host, and no dot segment. Last, the entry goes through
+    `_resolve` itself, so an entry no target could match, one `requests` parses or encodes
+    differently, is refused here rather than at every hop.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
@@ -248,6 +255,10 @@ def _entry_problem(entry: str) -> str:
         return "its path is doubly encoded or holds a control character"
     if any(s in (".", "..") or ";" in s for s in unquote(parts.path).split("/")):
         return "its path holds a dot segment or ;params"
+    try:
+        _resolve(entry)
+    except _Refusal:
+        return "requests does not send it as written, so no target can match it"
     return ""
 
 
@@ -299,6 +310,7 @@ def _decide(
     if status not in FOLLOWED_STATUSES:
         raise _Refusal(f"status {status} is not a followed redirect")
     target = _resolve(_join(current_url, locations))
+    # First hop only: every target `_resolve` returns is https.
     if urlsplit(current_url).scheme.lower() == "http":
         if not _is_upgrade(current_url, target):
             raise _Refusal("plain http redirects only to the same URL over https")
@@ -333,14 +345,11 @@ def _join(current_url: str, locations: Sequence[str]) -> str:
     # `https:host/x` is a path relative to the current URL to urllib, and a host to others.
     if scheme and not location[scheme.end() :].startswith("//"):
         raise _Refusal("Location names a scheme without '//'")
-    unparseable = False
     try:
         joined = urljoin(current_url, location).partition("#")[0]
         parse_url(joined)
-    except ValueError:
-        unparseable = True
-    if unparseable:
-        raise _Refusal("target does not parse")
+    except ValueError as exc:
+        raise _Refusal("target does not parse") from exc
     return joined
 
 
@@ -348,16 +357,12 @@ def _shown(current_url: str, locations: Sequence[str]) -> tuple[str, str]:
     """Return the target a refusal shows and the origin its warning is keyed on.
 
     Both come from `_join`, the one parse the decision reads, so a refusal never shows or keys a
-    target other than the one refused; both are a `<...>` placeholder when no single `Location`
-    resolves.
+    target other than the one refused; both are `<unresolved>` when no single `Location` resolves.
     """
-    if len(locations) != 1:
-        placeholder = "<no Location>" if not locations else "<several Location headers>"
-        return placeholder, placeholder
     try:
         joined = _join(current_url, locations)
     except _Refusal:
-        return _UNPARSEABLE, _UNPARSEABLE
+        return _UNRESOLVED, _UNRESOLVED
     scheme, host, port = _origin(urlsplit(joined))
     return shown_url(joined), f"{scheme}://{host}:{port}"
 
@@ -404,12 +409,8 @@ def _prepared(url: str) -> SplitResult:
     Raises:
         _Refusal: If `requests` refuses the URL.
     """
-    # The library's text may quote the target's query, so the refusal is raised after the handler
-    # and carries no context.
     try:
-        prepared: str | None = requests.Request("GET", url).prepare().url
-    except (requests.RequestException, ValueError):
-        prepared = None
-    if prepared is None:
-        raise _Refusal("target does not parse")
-    return urlsplit(prepared)
+        prepared = requests.Request("GET", url).prepare().url
+    except (requests.RequestException, ValueError) as exc:
+        raise _Refusal("target does not parse") from exc
+    return urlsplit(prepared or "")

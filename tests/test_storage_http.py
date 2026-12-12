@@ -32,6 +32,7 @@ from txstore import (
     StorageType,
     calc_digests,
     make_storage,
+    storage_http,
 )
 
 
@@ -513,8 +514,9 @@ def test_storage_http_get_connection_error_raises_storage_exception(
         "http://repo.example.com/down",
         body=requests.exceptions.ConnectionError("refused"),
     )
-    with pytest.raises(StorageException, match="failed: ConnectionError"):
+    with pytest.raises(StorageException, match="failed: ConnectionError") as excinfo:
         storage.get("down")
+    assert isinstance(excinfo.value.__cause__, requests.ConnectionError)
     assert storage.metrics.read_errors_total == 1
 
 
@@ -562,7 +564,7 @@ def test_storage_http_3xx_without_location_raises(
 ) -> None:
     """Every 3xx is refused, not only what `requests` calls a redirect → VALIDATION.md."""
     responses.add(verb, "http://repo.example.com/Release", status=status)
-    with pytest.raises(StorageException, match=f"redirect {status} to <no Location> refused"):
+    with pytest.raises(StorageException, match=f"redirect {status} to <unresolved> refused"):
         getattr(storage, method)("Release")
 
 
@@ -814,16 +816,36 @@ def _read(storage: StorageHTTP, method: str, path: str) -> Any:
     return result.read() if method == "get_stream" else result
 
 
+_CDN_BODY = b"Origin: Debian\n"
+
+
 @responses.activate
-@_READ_METHODS
-def test_storage_http_follows_an_approved_redirect(method: str, verb: str, no_netrc: None) -> None:
+@pytest.mark.parametrize(
+    ("method", "verb", "expected"),
+    [
+        pytest.param("get", responses.GET, _CDN_BODY, id="get"),
+        pytest.param("get_stream", responses.GET, _CDN_BODY, id="get_stream"),
+        pytest.param("get_digests", responses.GET, calc_digests(_CDN_BODY), id="get_digests"),
+        pytest.param(
+            "get_metadata",
+            responses.HEAD,
+            {"http_status_code": 200, "Content-Type": "text/plain", "ETag": '"cdn"'},
+            id="get_metadata",
+        ),
+        pytest.param("exists", responses.HEAD, True, id="exists"),
+    ],
+)
+def test_storage_http_follows_an_approved_redirect(
+    method: str, verb: str, expected: object, no_netrc: None
+) -> None:
+    """Each read returns the CDN's answer, here told apart by its body and its ETag."""
     _redirect(verb, f"{_REPO}/Release", "https://cdn.example/debian/Release")
-    responses.add(verb, "https://cdn.example/debian/Release", body=b"Origin: Debian\n")
+    responses.add(
+        verb, "https://cdn.example/debian/Release", body=_CDN_BODY, headers={"ETag": '"cdn"'}
+    )
     storage = StorageHTTP(_REPO, redirects=CDN_POLICY)
 
-    result = _read(storage, method, "Release")
-
-    assert result
+    assert _read(storage, method, "Release") == expected
     assert [c.request.url for c in responses.calls] == [
         f"{_REPO}/Release",
         "https://cdn.example/debian/Release",
@@ -951,6 +973,28 @@ def test_storage_http_carries_no_cookie_across_a_redirect(no_netrc: None) -> Non
 
 
 @responses.activate
+def test_storage_http_carries_no_cookie_across_a_same_host_redirect(no_netrc: None) -> None:
+    _redirect(responses.GET, f"{_REPO}/f", f"{_REPO}/g", headers={"Set-Cookie": "session=abc"})
+    responses.add(responses.GET, f"{_REPO}/g", body=b"x")
+    StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
+    assert "Cookie" not in responses.calls[1].request.headers
+
+
+@responses.activate
+def test_storage_http_session_keeps_no_cookie_when_shared_across_hops(
+    no_netrc: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cookie rule holds in the session itself, so a pooled session keeps it too."""
+    shared = storage_http._NoRedirectSession()
+    monkeypatch.setattr(storage_http, "_NoRedirectSession", lambda: shared)
+    _redirect(responses.GET, f"{_REPO}/f", f"{_REPO}/g", headers={"Set-Cookie": "session=abc"})
+    responses.add(responses.GET, f"{_REPO}/g", body=b"x")
+    StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
+    assert "Cookie" not in responses.calls[1].request.headers
+    assert not shared.cookies
+
+
+@responses.activate
 def test_storage_http_keeps_netrc_credentials_on_the_https_upgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -995,6 +1039,17 @@ def test_storage_http_raises_a_server_error_after_a_redirect() -> None:
 
 
 @responses.activate
+def test_storage_http_failure_after_a_redirect_without_a_query_chains_the_cause() -> None:
+    _redirect(responses.GET, f"{_REPO}/f", "https://cdn.example/debian/f")
+    responses.add(
+        responses.GET, "https://cdn.example/debian/f", body=requests.ReadTimeout("timed out")
+    )
+    with pytest.raises(StorageException, match="failed: ReadTimeout") as excinfo:
+        StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
+    assert isinstance(excinfo.value.__cause__, requests.ReadTimeout)
+
+
+@responses.activate
 def test_storage_http_failure_after_a_redirect_never_chains_the_target_query() -> None:
     """The library's text quotes the target's query, here a bearer signature → CONFIG.md#secrets."""
     target = "https://cdn.example/debian/f?X-Amz-Signature=s3cr3t"
@@ -1008,6 +1063,23 @@ def test_storage_http_failure_after_a_redirect_never_chains_the_target_query() -
         StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__context__ is None
+    assert "s3cr3t" not in "".join(traceback.format_exception(excinfo.value))
+
+
+@responses.activate
+def test_storage_http_body_read_failure_after_a_redirect_never_names_the_target_query() -> None:
+    """The read error stays chained (EXCEPTIONS.md#rules); its text names no query today."""
+    target = "https://cdn.example/debian/f?X-Amz-Signature=s3cr3t"
+    _redirect(responses.GET, f"{_REPO}/f", target)
+    responses.add(
+        responses.GET,
+        target,
+        body=io.BufferedReader(_DroppedConnection(b"head")),
+        headers={"Content-Length": "100"},
+    )
+    with pytest.raises(StorageException, match=r"Error reading .*/debian/f\?\*\*\*") as excinfo:
+        StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
+    assert isinstance(excinfo.value.__cause__, requests.RequestException)
     assert "s3cr3t" not in "".join(traceback.format_exception(excinfo.value))
 
 
@@ -1095,19 +1167,21 @@ def test_storage_http_refusal_of_an_unresolved_target_warns_for_the_real_origin_
         for key in ("a", "b"):
             with pytest.raises(StorageException):
                 storage.get(key)
-    assert _warned_targets(caplog) == ["<unparseable URL>", "https://repo.example/other"]
+    assert _warned_targets(caplog) == ["<unresolved>", "https://repo.example/other"]
 
 
 @responses.activate
-def test_storage_http_refusal_warns_once_per_placeholder(caplog: pytest.LogCaptureFixture) -> None:
+def test_storage_http_refusal_warns_once_for_every_unresolved_target(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     _redirect(responses.GET, f"{_REPO}/a", "https:evil.example/x")
-    _redirect(responses.GET, f"{_REPO}/b", "https:other.example/y")
+    responses.add(responses.GET, f"{_REPO}/b", status=302)
     storage = StorageHTTP(_REPO, redirects=CDN_POLICY)
     with caplog.at_level(logging.WARNING, logger="txstore"):
         for key in ("a", "b"):
             with pytest.raises(StorageException):
                 storage.get(key)
-    assert _warned_targets(caplog) == ["<unparseable URL>"]
+    assert _warned_targets(caplog) == ["<unresolved>"]
 
 
 @responses.activate
@@ -1179,6 +1253,11 @@ def test_storage_http_refuses_a_redirect_without_reading_its_body() -> None:
     assert isinstance(redirect, requests.Response)
     assert redirect.raw.tell() == 0
     assert redirect.raw.closed
+
+
+def test_storage_http_remembers_64_warned_origins() -> None:
+    """The cap of the Warned origins row → VALIDATION.md#http-redirects."""
+    assert storage_http._WARNED_ORIGINS_MAX == 64
 
 
 @responses.activate

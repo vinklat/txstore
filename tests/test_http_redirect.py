@@ -51,12 +51,12 @@ def _refusal(location: str, **kwargs: Any) -> RedirectRefused:
 @pytest.mark.parametrize(
     "allow",
     [
-        (),
-        ("https://cdn.example",),
-        ("https://cdn.example/",),
-        ("https://CDN.Example:8443/debian/",),
-        ("https://cdn.example/deb%20ian",),
-        ("https://a.example/x", "https://b.example/y"),
+        pytest.param((), id="empty"),
+        pytest.param(("https://cdn.example",), id="host"),
+        pytest.param(("https://cdn.example/",), id="host-slash"),
+        pytest.param(("https://CDN.Example:8443/debian/",), id="case-port-path"),
+        pytest.param(("https://cdn.example/deb%20ian",), id="encoded-path"),
+        pytest.param(("https://a.example/x", "https://b.example/y"), id="two-entries"),
     ],
 )
 def test_policy_accepts_https_host_prefixes(allow: tuple[str, ...]) -> None:
@@ -70,7 +70,14 @@ def test_policy_takes_a_list_as_a_tuple() -> None:
     assert hash(policy) == hash(RedirectPolicy(allow=("https://cdn.example/",)))
 
 
-@pytest.mark.parametrize("allow", ["https://cdn.example/", b"https://cdn.example/", None])
+@pytest.mark.parametrize(
+    "allow",
+    [
+        pytest.param("https://cdn.example/", id="str"),
+        pytest.param(b"https://cdn.example/", id="bytes"),
+        pytest.param(None, id="none"),
+    ],
+)
 def test_policy_refuses_an_allow_list_that_is_not_a_sequence(allow: object) -> None:
     with pytest.raises(ValueError, match="sequence of URL prefixes, not a string"):
         RedirectPolicy(allow=allow)  # type: ignore[arg-type]
@@ -106,6 +113,8 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example/a;x/b", ";params", id="params"),
         pytest.param("https://cdn.example/%252e%252e/", "doubly encoded", id="double-encoded"),
         pytest.param("https://cdn.example/a%00/", "control character", id="encoded-nul"),
+        pytest.param("https://.cdn.example/", "requests does not send it", id="empty-label"),
+        pytest.param("https://cdn.example/a%zz/", "requests does not send it", id="stray-percent"),
         pytest.param("https://cdn.example\\@evil.example/", "backslash", id="backslash"),
         pytest.param("https://cdn.example /", "whitespace", id="space"),
         pytest.param("https://cdn.ex\tample/", "whitespace", id="tab"),
@@ -128,6 +137,49 @@ def test_policy_entry_refusal_redacts_the_entry() -> None:
 def test_policy_entry_refusal_never_echoes_a_non_ascii_entry() -> None:
     with pytest.raises(ValueError, match="<unparseable URL>"):
         RedirectPolicy(allow=("https://cdń.example/",))
+
+
+# The entry and hop checks agree on these; IP hosts differ on purpose (IP literal, IP base URL).
+_SENDABLE_ENTRIES = [
+    pytest.param("https://cdn.example/debian", id="plain"),
+    pytest.param("https://CDN.Example:8443/debian/", id="case-and-port"),
+    pytest.param("https://cdn.example:0/", id="port-0"),
+    pytest.param("https://cdn.example./", id="trailing-dot"),
+    pytest.param("https://cdn.example/deb%20ian", id="encoded-space"),
+    pytest.param("https://cdn.example/a%7e/", id="encoded-unreserved"),
+]
+_UNSENDABLE_ENTRIES = [
+    pytest.param("https://.cdn.example/", id="empty-label"),
+    pytest.param("https://cdn.example/a%zz/", id="stray-percent"),
+    pytest.param("https://cdn.example/a%2/", id="short-escape"),
+    pytest.param("https://cdn.example/%252e/", id="double-encoded"),
+    pytest.param("https://cdn%2eexample/", id="encoded-host"),
+    pytest.param("https://*.cdn.example/", id="wildcard"),
+    pytest.param("https://u@cdn.example/", id="userinfo"),
+    pytest.param("https://cdn.example:99999/", id="bad-port"),
+    pytest.param("https://cdn.example:+443/", id="signed-port"),
+    pytest.param("https://cdn.example:/", id="empty-port"),
+]
+
+
+def _under(entry: str) -> str:
+    return entry.rstrip("/") + "/f"
+
+
+@pytest.mark.parametrize("entry", _SENDABLE_ENTRIES)
+def test_policy_entry_that_is_valid_leads_to_a_followed_target(entry: str) -> None:
+    target = _under(entry)
+    assert _check(target, policy=RedirectPolicy(allow=(entry,))).endswith("/f")
+    assert check_redirect(RedirectPolicy(), entry, entry, 302, [target], 0).endswith("/f")
+
+
+@pytest.mark.parametrize("entry", _UNSENDABLE_ENTRIES)
+def test_policy_entry_that_is_refused_names_no_followed_target(entry: str) -> None:
+    """Under the base URL too, which no entry check guards."""
+    with pytest.raises(ValueError, match="Invalid redirect allow-list entry"):
+        RedirectPolicy(allow=(entry,))
+    with pytest.raises(RedirectRefused):
+        check_redirect(RedirectPolicy(), entry, entry, 302, [_under(entry)], 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -165,9 +217,9 @@ def test_check_redirect_refuses_another_3xx_status(status: int) -> None:
 @pytest.mark.parametrize(
     ("locations", "reason"),
     [
-        ([], "no Location header"),
-        (["/debian/a", "/debian/b"], "several Location headers"),
-        ([""], "Location is empty"),
+        pytest.param([], "no Location header", id="none"),
+        pytest.param(["/debian/a", "/debian/b"], "several Location headers", id="several"),
+        pytest.param([""], "Location is empty", id="empty"),
     ],
 )
 def test_check_redirect_refuses_anything_but_one_non_empty_location(
@@ -269,42 +321,49 @@ def test_check_redirect_under_a_base_without_a_path_covers_the_whole_origin() ->
 # --------------------------------------------------------------------------- #
 
 
+# Refusal reasons, matched whole so a refusal by another rule fails → VALIDATION.md#http-redirects.
+_OUTSIDE = "target is outside the base URL and every allowed prefix"
+_NOT_HTTPS = "target is not https"
+_IP = "target host is an IP address outside the base URL"
+_ENCODING = "target path is doubly encoded or holds a control character"
+_UNPARSED = "target does not parse"
+
+
 @pytest.mark.parametrize(
     ("location", "reason"),
     [
-        pytest.param("/other/x", "outside the base URL", id="same-origin-out-of-prefix"),
-        pytest.param("/debian-evil/x", "outside the base URL", id="base-segment-boundary"),
-        pytest.param("/debian/../other", "outside the base URL", id="dot-dot"),
-        pytest.param("/debian/%2e%2e/other", "outside the base URL", id="encoded-dot-dot"),
-        pytest.param("/debian/..;x/other", "outside the base URL", id="params-dot-dot"),
-        pytest.param("/debian/%252e%252e/other", "doubly encoded", id="double-encoded"),
-        pytest.param("/debian/a%00b", "control character", id="encoded-nul"),
-        pytest.param("https://cdn.example/debian-evil/x", "outside", id="entry-segment-boundary"),
-        pytest.param("https://cdn.example/debian/../x", "outside", id="entry-dot-dot"),
-        pytest.param("https://cdn.example/other", "outside", id="entry-out-of-prefix"),
-        pytest.param("https://cdn.example:8443/debian/x", "outside", id="entry-other-port"),
-        pytest.param("https://repo.example:8443/debian/x", "outside", id="base-other-port"),
-        pytest.param("http://cdn.example/debian/x", "not https", id="downgrade"),
-        pytest.param("http://repo.example/debian/x", "not https", id="downgrade-same-origin"),
-        pytest.param("ftp://cdn.example/debian/x", "not https", id="other-scheme"),
-        pytest.param("https://169.254.169.254/latest/meta-data/", "IP address", id="metadata"),
-        pytest.param("https://2130706433/debian/x", "IP address", id="decimal-ip"),
-        pytest.param("https://0x7f.1/debian/x", "IP address", id="hex-ip"),
-        pytest.param("https://127.1/debian/x", "IP address", id="short-ip"),
-        pytest.param("https://[::1]/debian/x", "IP address", id="ipv6"),
-        pytest.param("https://[::ffff:a9fe:a9fe]/", "IP address", id="ipv4-mapped"),
-        pytest.param("https://cdn.example./debian/x", "outside", id="trailing-dot"),
-        pytest.param("https://127.0.0.1./debian/x", "IP address", id="trailing-dot-ip"),
-        pytest.param("https://cdn.example:99999/debian/x", "does not parse", id="bad-port"),
-        pytest.param("https://[::1/debian/x", "does not parse", id="unclosed-bracket"),
-        pytest.param("https://.cdn.example/debian/x", "does not parse", id="requests-refuses"),
-        pytest.param("/debian/%zz", "doubly encoded", id="requests-re-encodes"),
-        pytest.param("/debian/a%2", "doubly encoded", id="requests-re-encodes-a-short-escape"),
+        pytest.param("/other/x", _OUTSIDE, id="same-origin-out-of-prefix"),
+        pytest.param("/debian-evil/x", _OUTSIDE, id="base-segment-boundary"),
+        pytest.param("/debian/../other", _OUTSIDE, id="dot-dot"),
+        pytest.param("/debian/%2e%2e/other", _OUTSIDE, id="encoded-dot-dot"),
+        pytest.param("/debian/..;x/other", _OUTSIDE, id="params-dot-dot"),
+        pytest.param("/debian/%252e%252e/other", _ENCODING, id="double-encoded"),
+        pytest.param("/debian/a%00b", _ENCODING, id="encoded-nul"),
+        pytest.param("https://cdn.example/debian-evil/x", _OUTSIDE, id="entry-segment-boundary"),
+        pytest.param("https://cdn.example/debian/../x", _OUTSIDE, id="entry-dot-dot"),
+        pytest.param("https://cdn.example/other", _OUTSIDE, id="entry-out-of-prefix"),
+        pytest.param("https://cdn.example:8443/debian/x", _OUTSIDE, id="entry-other-port"),
+        pytest.param("https://repo.example:8443/debian/x", _OUTSIDE, id="base-other-port"),
+        pytest.param("http://cdn.example/debian/x", _NOT_HTTPS, id="downgrade"),
+        pytest.param("http://repo.example/debian/x", _NOT_HTTPS, id="downgrade-same-origin"),
+        pytest.param("ftp://cdn.example/debian/x", _NOT_HTTPS, id="other-scheme"),
+        pytest.param("https://169.254.169.254/latest/meta-data/", _IP, id="metadata"),
+        pytest.param("https://2130706433/debian/x", _IP, id="decimal-ip"),
+        pytest.param("https://0x7f.1/debian/x", _IP, id="hex-ip"),
+        pytest.param("https://127.1/debian/x", _IP, id="short-ip"),
+        pytest.param("https://[::1]/debian/x", _IP, id="ipv6"),
+        pytest.param("https://[::ffff:a9fe:a9fe]/", _IP, id="ipv4-mapped"),
+        pytest.param("https://cdn.example./debian/x", _OUTSIDE, id="trailing-dot"),
+        pytest.param("https://127.0.0.1./debian/x", _IP, id="trailing-dot-ip"),
+        pytest.param("https://cdn.example:99999/debian/x", _UNPARSED, id="bad-port"),
+        pytest.param("https://[::1/debian/x", _UNPARSED, id="unclosed-bracket"),
+        pytest.param("https://.cdn.example/debian/x", _UNPARSED, id="requests-refuses"),
+        pytest.param("/debian/%zz", _ENCODING, id="requests-re-encodes"),
+        pytest.param("/debian/a%2", _ENCODING, id="requests-re-encodes-a-short-escape"),
     ],
 )
 def test_check_redirect_refuses_a_target(location: str, reason: str) -> None:
-    with pytest.raises(RedirectRefused, match=reason):
-        _check(location)
+    assert _refusal(location).reason == reason
 
 
 @pytest.mark.parametrize(("location", "reason"), HOSTILE_LOCATIONS)
@@ -452,7 +511,10 @@ def test_check_redirect_from_plain_http_on_another_port_never_upgrades() -> None
 def test_check_redirect_after_the_upgrade_counts_the_https_form_as_the_base() -> None:
     current = "https://repo.example/debian/a"
     assert _check("/debian/b", base=_HTTP_BASE, current=current) == "https://repo.example/debian/b"
-    assert _check("https://cdn.example/debian/b", base=_HTTP_BASE, current=current)
+    assert (
+        _check("https://cdn.example/debian/b", base=_HTTP_BASE, current=current)
+        == "https://cdn.example/debian/b"
+    )
     with pytest.raises(RedirectRefused, match="outside the base URL"):
         _check("/other", base=_HTTP_BASE, current=current)
 
@@ -496,16 +558,18 @@ def test_is_base_origin_names_the_origins_credentials_go_to(
 @pytest.mark.parametrize(
     ("locations", "expected"),
     [
-        ([], "<no Location>"),
-        (["/a", "/b"], "<several Location headers>"),
-        (["https://cdń.example/"], "<unparseable URL>"),
-        (["https://[::1/"], "<unparseable URL>"),
-        (["https://cdn.example/a\nb"], "<unparseable URL>"),
-        (["https://cdn.example/a refused: ok"], "<unparseable URL>"),
-        (["https://cdn.example/a\\b"], "<unparseable URL>"),
-        (["https:evil.example/x"], "<unparseable URL>"),
-        (["/other#frag"], "https://repo.example/other"),
-        (["https://u:pw@cdn.example/x?token=t"], "https://***@cdn.example/x?***"),
+        pytest.param([], "<unresolved>", id="no-location"),
+        pytest.param(["/a", "/b"], "<unresolved>", id="several-locations"),
+        pytest.param(["https://cdń.example/"], "<unresolved>", id="non-ascii"),
+        pytest.param(["https://[::1/"], "<unresolved>", id="unparseable"),
+        pytest.param(["https://cdn.example/a\nb"], "<unresolved>", id="newline"),
+        pytest.param(["https://cdn.example/a refused: ok"], "<unresolved>", id="space"),
+        pytest.param(["https://cdn.example/a\\b"], "<unresolved>", id="backslash"),
+        pytest.param(["https:evil.example/x"], "<unresolved>", id="scheme-no-slashes"),
+        pytest.param(["/other#frag"], "https://repo.example/other", id="fragment-dropped"),
+        pytest.param(
+            ["https://u:pw@cdn.example/x?token=t"], "https://***@cdn.example/x?***", id="redacted"
+        ),
     ],
 )
 def test_check_redirect_refusal_shows_the_target_it_resolved(
@@ -530,7 +594,7 @@ def test_check_redirect_refusal_caps_the_target() -> None:
         ("https://u:pw@evil.example/z?token=t", "https://evil.example:443"),
         ("https://evil.example:8443/x", "https://evil.example:8443"),
         ("http://evil.example/x", "http://evil.example:80"),
-        ("https:evil.example/x", "<unparseable URL>"),
+        ("https:evil.example/x", "<unresolved>"),
     ],
 )
 def test_check_redirect_refusal_keys_the_target_origin(location: str, origin: str) -> None:

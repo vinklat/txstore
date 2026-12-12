@@ -330,9 +330,9 @@ def test_redact_url_hides_userinfo_urllib_does_not_see(url: str, _match: str) ->
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://h/" + "a" * 246, "https://h/" + "a" * 246),
-        ("https://h/" + "a" * 247, "https://h/" + "a" * 246 + "..."),
-        ("https://u:pw@h/x?sig=s", "https://***@h/x?***"),
+        pytest.param("https://h/" + "a" * 246, "https://h/" + "a" * 246, id="at-cap"),
+        pytest.param("https://h/" + "a" * 247, "https://h/" + "a" * 246 + "...", id="past-cap"),
+        pytest.param("https://u:pw@h/x?sig=s", "https://***@h/x?***", id="redacted"),
     ],
 )
 def test_shown_url_redacts_and_caps(url: str, expected: str) -> None:

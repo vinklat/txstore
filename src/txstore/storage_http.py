@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from http.cookiejar import DefaultCookiePolicy
 from typing import IO, Any, NoReturn, cast
 from urllib.parse import unquote, urlsplit, urlunparse
 
@@ -62,12 +63,18 @@ _WARNED_ORIGINS_MAX = 64
 
 
 class _NoRedirectSession(requests.Session):
-    """A session that never resolves a redirect, not even to fill `Response.next`.
+    """A session that keeps no cookie and never resolves a redirect, not even for `Response.next`.
 
     With `allow_redirects=False`, `requests` still walks the first redirect to set `Response.next`,
     and reads the whole redirect body to release its connection, however large it is. A target of
-    `None` ends that walk before the read → [VALIDATION.md](VALIDATION.md#http-redirects).
+    `None` ends that walk before the read. Its cookie jar refuses every cookie, so no cookie crosses
+    a hop however long the session lives → [VALIDATION.md](VALIDATION.md#http-redirects).
     """
+
+    def __init__(self) -> None:
+        """Open a session whose cookie jar stores nothing."""
+        super().__init__()
+        self.cookies.set_policy(DefaultCookiePolicy(allowed_domains=()))
 
     def get_redirect_target(self, resp: requests.Response) -> None:
         """Report no redirect target: `StorageHTTP` reads `Location` itself."""
@@ -244,10 +251,9 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         auth = self._auth_for(url, shown)
         logger.debug("%s %s...", method, shown)
         try:
-            # Streamed, so a redirect body is never downloaded; one session per request, as
-            # `requests.request` opens, so no cookie crosses a hop.
+            # Streamed, so a redirect body is never downloaded.
             with _NoRedirectSession() as session:
-                response = session.request(
+                return session.request(
                     method,
                     url,
                     auth=auth,
@@ -258,22 +264,19 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
                 )
         # `RequestException` subclasses `OSError`, so it is caught first.
         except requests.RequestException as exc:
-            # The library's text may quote the URL; `url` holds no credentials, but its query or a
-            # malformed form still never reaches the message.
-            message = f"HTTP {method} {shown} failed: {type(exc).__name__}"
-            if not urlsplit(url).query:
-                raise StorageException(message) from exc
+            failure = exc
         except OSError as exc:
             # The one bare `OSError` requests raises here: a CA bundle path that does not resolve,
             # named in its text → [STORAGE.md](STORAGE.md#construction).
             raise StorageException(
                 f"HTTP {method} {shown} failed: unusable CA bundle: {exc}"
             ) from exc
-        else:
-            return response
-        # A query, which a redirect target may carry as a bearer signature, reaches neither the
-        # cause nor the context: raised after the handler → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
-        raise StorageException(message)
+        # The library's text may quote the URL; `url` holds no credentials, but its query or a
+        # malformed form still never reaches the message. A query, which a redirect target may
+        # carry as a bearer signature, reaches neither the cause nor the context either: raised
+        # after the handler → [EXCEPTIONS.md](EXCEPTIONS.md#rules).
+        message = f"HTTP {method} {shown} failed: {type(failure).__name__}"
+        raise StorageException(message) from (None if urlsplit(url).query else failure)
 
     def _auth_for(self, url: str, shown: str) -> tuple[str, str] | _AuthHook | None:
         """Return the credentials for *url*: none off the base origin and its https upgrade.

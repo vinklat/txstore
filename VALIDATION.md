@@ -91,9 +91,9 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Refusal | `HTTP <method> <url>: redirect <status> to <target> refused: <reason>`. | — |
 | Refusal target | The target as the Target resolution row resolves it, shown per the Shown URL row. | — |
 | Shown URL | A request URL in a log line or message, the refused target and every hop included, is redacted, cut after 256 characters and marked `...`, since a redirect lets the server choose it. | — |
-| Refusal placeholder | `<...>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses. | — |
+| Refusal placeholder | `<unresolved>` stands for the target when no single `Location` passes the `Location` characters and scheme rows and parses; the reason says which. | — |
 | Refusal warning | Each refusal also logs the message as a warning, once per target origin (default port filled in) and instance, so a caller that handles the exception still shows the target to allow. | — |
-| Refusal warning placeholder | A target shown as `<...>` warns once per placeholder. | — |
+| Refusal warning placeholder | Every target shown as `<unresolved>` shares one warning. | — |
 | Warned origins | An instance remembers 64 warned origins; past them a refusal to any other origin warns each time, so a server naming ever new origins cannot silence a later one. | — |
 
 ### Redirect allow-list entries
@@ -102,6 +102,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | -- | -- | -- |
 | Container | `allow` is a sequence of strings, kept as a tuple. | A string, bytes, or another type → `ValueError` |
 | Form | `https://host[:port][/path]`, ASCII, with no whitespace, control character, backslash, userinfo, query, or fragment. | → `ValueError` naming the redacted entry, or `<unparseable URL>` for a non-ASCII entry |
+| Sent form | The entry passes the Parser agreement and Path rows above as a target, so `requests` sends it as written and some target can match it. | → `ValueError` naming the redacted entry |
 | Host | A DNS name of the characters in the Host row above; no wildcard and no IP literal, as the IP literal row reads one. | → `ValueError` naming the redacted entry |
 | Path | A prefix matched on a segment boundary, with no dot segment, `;params`, double encoding, or control character. | → `ValueError` naming the redacted entry |
 
@@ -114,6 +115,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | A followed body is authenticated only by the final host's TLS certificate. | Authenticate content above txstore, as a signed repository does. |
 | Redirects add one connect and header wait per hop to one read, up to the Hop limit row above; timeouts and the missing total deadline → [STORAGE.md](STORAGE.md#storage-abi). | → [ROADMAP.md](ROADMAP.md#features) |
 | An allow-list entry on the base origin outside the base prefix receives the base credentials, since they are scoped by origin. | Allow on the base origin only paths trusted with its credentials. |
+| A token a server carries in a target's path, refused or followed, appears in log lines and messages: the Shown URL row redacts only userinfo and the query → [CONFIG.md](CONFIG.md#secrets). | Carry tokens in the query; keep logs as private as such a token. |
 
 ## S3 URL path split
 

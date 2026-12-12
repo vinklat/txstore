@@ -22,12 +22,17 @@ import requests
 
 from txstore.url import (
     decode_path,
+    has_control_char,
+    has_dot_segment,
     has_query_or_fragment,
-    has_unsafe_encoding,
+    has_stray_percent,
+    is_doubly_encoded,
     parse_url,
     redact_url,
     shown_url,
     strip_userinfo,
+    url_path_prefix,
+    url_path_problem,
     url_path_under,
 )
 
@@ -130,9 +135,9 @@ class RedirectPolicy:
         """Validate every allow-list entry → [VALIDATION.md](VALIDATION.md#http-redirects).
 
         Raises:
-            ValueError: If `allow` is a string or not a sequence, or an entry is not an `https`
-                URL naming a DNS host, or carries userinfo, a query, a fragment, a dot segment,
-                or `;params`; the message names the entry redacted.
+            ValueError: If `allow` is a string or not a sequence, or an entry breaks an allow-list
+                row; the message names the entry redacted and why
+                → [VALIDATION.md](VALIDATION.md#http-redirects).
         """
         if isinstance(self.allow, str | bytes) or not isinstance(self.allow, Sequence):
             kind = type(self.allow).__name__
@@ -196,7 +201,7 @@ def _base_https(base_url: str) -> _Prefix | None:
     """Return the https origin and path prefix of the base URL, or None when it has none."""
     parts = urlsplit(base_url.rstrip("/") + "/")
     https = _https_form(_origin(parts))
-    return None if https is None else _Prefix(*https, decode_path(parts.path))
+    return None if https is None else _Prefix(*https, url_path_prefix(parts.path))
 
 
 def is_base_origin(base_url: str, url: str) -> bool:
@@ -225,22 +230,17 @@ def _parse_entry(entry: object) -> _Prefix:
         raise ValueError(f"Invalid redirect allow-list entry {shown!r}: {reason}")
     parts = urlsplit(entry)
     port = parts.port or _DEFAULT_PORTS["https"]
-    return _Prefix(_host_of(parts.netloc), port, _entry_path(parts.path))
-
-
-def _entry_path(path: str) -> str:
-    """Return the decoded path prefix an entry path names, ending in `/`."""
-    return decode_path(path).rstrip("/") + "/"
+    return _Prefix(_host_of(parts.netloc), port, url_path_prefix(parts.path))
 
 
 def _entry_problem(entry: str) -> str:
     """Return why an allow-list entry is refused, or `""` when it is valid.
 
     The scheme, userinfo, and host rules mirror `_resolve`, with messages worded for an entry; an
-    entry also takes no query, no IP host, and no dot segment. Last, the entry goes through
-    `_resolve` itself and must lie under its own prefix, so an entry no target could match, one
-    `requests` parses or encodes differently or one whose path normalizes to another (an encoded
-    backslash, an empty segment), is refused here rather than at every hop.
+    entry also takes no query and no IP host, and its path passes `url_path_problem`, as a base
+    path does. Last, the entry goes through `_resolve` itself, so an entry `requests` refuses or
+    reads another origin from, which no target could match, is refused here rather than at every
+    hop, with the reason `_resolve` gives.
     """
     if not entry.isascii() or _UNSAFE_CHARS.search(entry):
         return "it is not ASCII, or holds whitespace, a control character, or a backslash"
@@ -260,19 +260,13 @@ def _entry_problem(entry: str) -> str:
         return "it names no plain DNS host (wildcards are not supported)"
     if _is_ip_literal(host):
         return "it names an IP address; name a DNS host"
-    if has_unsafe_encoding(parts.path):
-        return "its path is doubly encoded or holds a control character"
-    if _has_dot_segment(parts.path) or ";" in decode_path(parts.path):
-        return "its path holds a dot segment or ;params"
+    path_problem = url_path_problem(parts.path)
+    if path_problem:
+        return f"its path {path_problem}"
     try:
-        sent = _resolve(entry)
-    except _Refusal:
-        return "requests does not send it as written, so no target can match it"
-    if not url_path_under(sent.path, _entry_path(parts.path)):
-        return (
-            "its path normalizes to another path (an encoded backslash or an empty segment), "
-            "so no target can match it"
-        )
+        _resolve(entry)
+    except _Refusal as exc:
+        return f"requests would refuse it ({exc}), so no target can match it"
     return ""
 
 
@@ -407,25 +401,24 @@ def _resolve(url: str) -> _Target:
     host = _host_of(parts.netloc)
     if not _HOST.fullmatch(host):
         raise _Refusal("target host is not a plain DNS name or IP literal")
+    if has_stray_percent(parts.path):
+        raise _Refusal("target path holds a % that starts no escape")
     port = parts.port or _DEFAULT_PORTS["https"]
     netloc = host if port == _DEFAULT_PORTS["https"] else f"{host}:{port}"
     wire = _prepared(urlunsplit(("https", netloc, parts.path or "/", parts.query, "")))
     if _origin(wire) != ("https", host, port):
         raise _Refusal("urllib and requests disagree on the target origin")
-    # The wire path is the one checked: `requests` re-quotes a stray `%` that urllib keeps.
+    # The wire path is the one checked: `requests` re-quotes and unquotes some characters in it.
     path = wire.path or "/"
-    if has_unsafe_encoding(path):
-        raise _Refusal("target path is doubly encoded or holds a control character")
+    if is_doubly_encoded(path):
+        raise _Refusal("target path is doubly encoded")
+    if has_control_char(path):
+        raise _Refusal("target path holds a control character")
     # `requests` turns `%2e` into `.` and removes dot segments only when it prepares the URL again,
     # as the session does to send it; refusing them keeps the URL checked the one sent.
-    if _has_dot_segment(path):
+    if has_dot_segment(path):
         raise _Refusal("target path holds a dot segment")
     return _Target(wire.geturl(), host, port, path, wire.query)
-
-
-def _has_dot_segment(path: str) -> bool:
-    """Return True when a segment of the URL path, percent-decoded once, is `.` or `..`."""
-    return any(segment in (".", "..") for segment in decode_path(path).split("/"))
 
 
 def _prepared(url: str) -> SplitResult:

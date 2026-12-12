@@ -18,7 +18,7 @@ import logging
 from collections.abc import Callable
 from http.cookiejar import DefaultCookiePolicy
 from typing import IO, Any, NoReturn, cast
-from urllib.parse import unquote, urlsplit, urlunparse
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import requests
 
@@ -41,6 +41,7 @@ from txstore.url import (
     redact_url,
     shown_url,
     strip_userinfo,
+    url_path_problem,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,7 +160,8 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         Raises:
             ValueError: If the authority of `base_url` does not parse, or it carries a query or
                 fragment; the message never names it → [VALIDATION.md](VALIDATION.md#storage-urls).
-                Also if `redirects` is given with `verify` false.
+                Also if `redirects` is given with `verify` false, or the base path fails
+                `url_path_problem` → [VALIDATION.md](VALIDATION.md#http-url-join-safety).
             StorageException: If `base_url` names no host → [STORAGE.md](STORAGE.md#construction).
         """
         super().__init__()
@@ -173,7 +175,11 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         # The host, not the authority: `:80` and `u@:80` hold a port but name no host.
         if not parsed.hostname:
             raise StorageException(f"Invalid HTTP URL: {self._shown}")
-        self._base_url = urlunparse(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
+        # `join_url` refuses such a base on every read; refusing it here names the cause once.
+        path_problem = url_path_problem(parsed.path)
+        if path_problem:
+            raise ValueError(f"HTTP base URL path {path_problem}: {self._shown}")
+        self._base_url = urlunsplit(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
         self._auth = (
             None
             if parsed.username is None

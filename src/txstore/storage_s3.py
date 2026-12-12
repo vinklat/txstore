@@ -21,7 +21,7 @@ import os
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from typing import IO, Any, TypeIs, cast, get_args
-from urllib.parse import urlunparse
+from urllib.parse import urlunsplit
 
 from botocore.exceptions import ClientError
 
@@ -194,7 +194,7 @@ class StorageS3(FootmarkMixin, Storage):
             raise ValueError("S3 endpoint carries a query or fragment: it takes neither")
         if not parts.hostname:
             raise StorageException(f"Invalid S3 endpoint: {redact_url(endpoint)}")
-        self.endpoint = urlunparse(parts._replace(netloc=strip_userinfo(parts.netloc)))
+        self.endpoint = urlunsplit(parts._replace(netloc=strip_userinfo(parts.netloc)))
         self.bucket = bucket
         self.prefix = normalize_s3_prefix(prefix)
         self.bucket_acl = bucket_acl

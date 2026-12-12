@@ -94,6 +94,21 @@ path that would leave the base origin or prefix is rejected →
 [VALIDATION.md](../../VALIDATION.md#http-url-join-safety), and a redirect is refused unless a
 redirect policy approves it → [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
+**Why are redirect checks so strict?** The join guards pin only the first request; the server
+chooses every `Location` after it. Followed blindly, a redirect could:
+
+- reach a host the caller never named, such as an internal service or a cloud metadata address
+  (SSRF);
+- send the base URL's credentials, URL userinfo or netrc, to that host;
+- downgrade to plain `http`, exposing the body and credentials;
+- slip past a check through a URL that urllib and `requests` read differently.
+
+So every hop is checked before it is requested: `https` only, under the base URL or an allow-list
+prefix, no IP address outside the base URL, credentials only on the base origin, and a bounded
+number of hops. A policy needs TLS verification, since a body from another host is trusted only on
+its certificate. What the checks leave open, such as an allowed host whose DNS points into your
+network → [VALIDATION.md](../../VALIDATION.md#redirect-residual-risks).
+
 **How do I read from a server that redirects to a CDN?** Pass a `RedirectPolicy` naming the CDN
 prefix. The refusal message and its warning name the target to allow:
 
@@ -107,7 +122,8 @@ web = make_storage(
 ```
 
 A policy also follows `https` redirects under the base URL, and the upgrade of a plain `http` URL on
-port 80 to the same URL over `https`; it needs TLS verification. Rules and residual risks →
+port 80 to the same URL over `https`; it needs TLS verification. Keep each entry as narrow as the
+logged prefix: the server chooses any path and query under it. Rules →
 [VALIDATION.md](../../VALIDATION.md#http-redirects).
 
 ## Further reading

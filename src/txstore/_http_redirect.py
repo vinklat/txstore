@@ -342,6 +342,8 @@ def _decide(
 def _join(current_url: str, locations: Sequence[str]) -> str:
     """Return the single `Location` resolved against the URL it answered, fragment dropped.
 
+    The URL answered is `current_url` as `requests` sent it, which turns `%2e` into `.`.
+
     Raises:
         _Refusal: If there is no single `Location`, or it breaks a form rule or does not parse.
     """
@@ -359,7 +361,7 @@ def _join(current_url: str, locations: Sequence[str]) -> str:
     if scheme and not location[scheme.end() :].startswith("//"):
         raise _Refusal("Location names a scheme without '//'")
     try:
-        joined = urljoin(current_url, location).partition("#")[0]
+        joined = urljoin(_prepared(current_url).geturl(), location).partition("#")[0]
         parse_url(joined)
     except ValueError as exc:
         raise _Refusal("target does not parse") from exc

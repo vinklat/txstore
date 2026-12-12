@@ -527,6 +527,26 @@ def test_check_redirect_from_plain_http_refuses_an_encoded_dot_segment_upgrade()
         )
 
 
+@pytest.mark.parametrize(
+    ("current", "location", "expected"),
+    [
+        ("https://repo.example/debian/a/%2e%2e/b", "c", "https://repo.example/debian/c"),
+        ("https://repo.example/debian/a/%2e/b", "../c", "https://repo.example/debian/c"),
+    ],
+)
+def test_check_redirect_resolves_a_relative_location_against_the_url_requests_sent(
+    current: str, location: str, expected: str
+) -> None:
+    """`requests` sends `%2e` as `.`, so the server answered the path with dot segments."""
+    assert _check(location, current=current) == expected
+
+
+def test_check_redirect_refuses_a_relative_location_leaving_the_sent_url_base() -> None:
+    """`../c` from the sent `/debian/a/../b` is `/c`, not `/debian/a/c`."""
+    reason = _refusal("../c", current="https://repo.example/debian/a/%2e%2e/b").reason
+    assert reason == "target is outside the base URL and every allowed prefix"
+
+
 def test_check_redirect_from_plain_http_compares_the_bytes_of_the_path() -> None:
     """`%FF` and `%FE` both decode to U+FFFD with replacement; they name different paths."""
     current = "http://repo.example/debian/%FF"

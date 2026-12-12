@@ -71,7 +71,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | `Location` count | Exactly one value, counted on the raw headers, since `requests` joins repeats with `, `. | None or several → `StorageException` |
 | `Location` characters | Non-empty ASCII with no whitespace, control character, or backslash. | Violation → `StorageException` |
 | `Location` scheme | A value naming a scheme writes `//` after it, since urllib reads `https:host/x` as a relative path. | Violation → `StorageException` |
-| Target resolution | `Location` resolved against the URL it answered; the fragment is dropped and the query kept. | A target urllib cannot parse → `StorageException` |
+| Target resolution | `Location` resolved against the URL it answered, as `requests` sent it; the fragment is dropped and the query kept. | A target urllib cannot parse → `StorageException` |
 | Target scheme | `https`, so never a downgrade to `http`. | Another scheme → `StorageException` |
 | Target userinfo | No userinfo. | Userinfo → `StorageException` |
 | Host | ASCII letters, digits, `-`, and `.`, or a bracketed IPv6 literal. | `%`, non-ASCII, or another host character → `StorageException` |

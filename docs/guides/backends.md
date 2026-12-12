@@ -75,7 +75,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
 | `StorageException` (AWS or CA settings) | AWS settings botocore rejects, at S3 construction; with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup, also at S3 construction, or a CA bundle path that does not resolve, at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid redirect allow-list or allow-list entry, a redirect policy with TLS verification off (`http_redirects` with `verify_ssl` resolving false, or `StorageHTTP(redirects=...)` with `verify=False`), an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
-| `ValueError` (HTTP base path) | `StorageHTTP` or `make_storage` with a base path holding `;params`, a dot segment, a backslash, or an empty segment (`/a//b`, `/a%2F`), raw or percent-encoded. Double encoding, an encoded control character, or a stray `%` is refused too. Remove them from the base URL; write a literal `%` as `%25` → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety). |
+| `ValueError` (HTTP base path) | `StorageHTTP` or `make_storage` with a base path holding `;params`, a dot segment, a backslash, or an empty segment (`/a//b`, `/a%2F`), raw or percent-encoded. Double encoding, an encoded control character, or a stray `%` is refused too. Remove them from the base URL; write a literal `%` as `%25`, except before two hex digits, as in `50%ab`, which is refused as double encoding → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety). |
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `StorageNotSupportedException` | `list`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
@@ -92,7 +92,8 @@ CA bundles for S3, the two CA lookups overlapping → [CONFIG.md](../../CONFIG.m
 
 **Why does an HTTP read refuse some paths?** Keys are joined onto the base URL with SSRF guards: a
 path that would leave the base origin or prefix, or that `requests` would send as another path (a
-stray `%`; write a literal `%` as `%25`), is rejected as `StorageException` →
+stray `%`; write a literal `%` as `%25`, unless two hex digits follow it, as in `50%ab`, which no
+key can name), is rejected as `StorageException` →
 [VALIDATION.md](../../VALIDATION.md#http-url-join-safety), and a redirect is refused unless a
 redirect policy approves it → [VALIDATION.md](../../VALIDATION.md#http-redirects).
 

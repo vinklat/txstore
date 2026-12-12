@@ -19,8 +19,10 @@ from txstore.url import (
     has_unsafe_encoding,
     join_path,
     parse_s3_url_path,
+    parse_url,
     shown_url,
     strip_userinfo,
+    url_path_prefix,
     url_path_under,
 )
 
@@ -71,6 +73,7 @@ def test_join_url_rejects_cross_origin(base: str, path: str) -> None:
         "%2E%2E/secret",  # uppercase encoding
         "%2e%2e%2fsecret",  # dots and separator both encoded
         "..%5c..%5coutside",  # backslash separator an origin resolves upward
+        "x;%2F..%2F..%2Foutside",  # `;params` of the last segment, which `urlparse` split off
     ],
 )
 def test_join_url_rejects_same_origin_prefix_escape(path: str) -> None:
@@ -142,7 +145,8 @@ def test_join_url_rejects_a_doubly_encoded_key() -> None:
     [
         "%252e%252e/outside",
         "pool/a%2520b.deb",
-        "a%25b",
+        "a%2541",
+        "x;%252F",  # in the last segment's `;params`
     ],
 )
 def test_the_double_encoding_rule_has_one_owner(path: str) -> None:
@@ -167,6 +171,7 @@ def test_the_double_encoding_rule_has_one_owner(path: str) -> None:
         "main/..%09/outside",
         "main/..\x00/outside",
         "main/Packages%7f",
+        "x;%0a",  # in the last segment's `;params`
     ],
 )
 def test_the_control_character_rule_has_one_owner(path: str) -> None:
@@ -194,6 +199,9 @@ def test_join_url_rejects_a_path_parameter_parent_segment(path: str) -> None:
         "pool/main/f/foo_1.0.deb",
         "pool/main/f/foo_1.0%2Bdeb10u1.deb",  # an encoded epoch plus stays legitimate
         "dists/bookworm/main/binary-amd64/Packages.xz",
+        "100%25.txt",  # a `%` left by one decode starts no escape
+        "a%25b",
+        "pool/a;b.deb",
     ],
 )
 def test_join_url_keeps_a_legitimate_key(path: str) -> None:
@@ -208,6 +216,11 @@ def test_join_url_keeps_a_legitimate_key(path: str) -> None:
         ("http://h/debian", "dists/stable/Release", "http://h/debian/dists/stable/Release"),
         ("http://h/debian/", "./hello.deb", "http://h/debian/hello.deb"),
         ("http://h", "pool/hello.deb", "http://h/pool/hello.deb"),
+        # the base path is resolved like the key, so it holds its own keys
+        ("https://h/a//b/", "x", "https://h/a/b/x"),
+        ("https://h/a/./b/", "x", "https://h/a/b/x"),
+        ("https://h/debian;v=1/", "x", "https://h/debian;v=1/x"),
+        ("https://h/debian;v=1", "x", "https://h/debian;v=1/x"),
     ],
 )
 def test_join_url_keeps_a_relative_key_under_the_prefix(
@@ -215,6 +228,26 @@ def test_join_url_keeps_a_relative_key_under_the_prefix(
 ) -> None:
     """The prefix pin leaves every ordinary repository key alone, rooted base or not."""
     assert join_url(base, path) == expected
+
+
+@pytest.mark.parametrize(
+    ("base", "path"),
+    [
+        ("https://h/a//b/", "../../c/x"),
+        ("https://h/a/./b/", "../c/x"),
+        ("https://h/debian;v=1/", "../other/x"),
+        ("https://h/debian;v=1/", "../debian-evil/x"),
+    ],
+)
+def test_join_url_pins_a_normalized_base_path(base: str, path: str) -> None:
+    """Resolving the base path does not widen it: a key still cannot climb out."""
+    with pytest.raises(ValueError, match="out-of-prefix"):
+        join_url(base, path)
+
+
+def test_parse_url_keeps_the_last_segment_parameters() -> None:
+    """`urlparse` would move `;v=1` out of the path, where no path check sees it."""
+    assert parse_url("https://h/debian;v=1").path == "/debian;v=1"
 
 
 # --------------------------------------------------------------------------- #
@@ -575,6 +608,8 @@ def test_is_unsafe_path_rejects_query_and_fragment_delimiters(path: str) -> None
         "pool/h/hello_1:2.0-1_amd64.deb",
         "main/dep11/icons-64x64@2.xz",
         "main/..a/b;c",
+        "100%25.txt",
+        "a%25b",
     ],
 )
 def test_is_unsafe_path_accepts_relative_key(path: str) -> None:
@@ -646,6 +681,8 @@ def test_parse_s3_url_path_empty_bucket_raises(url_path: str) -> None:
         ("/debian/../x", "/debian/", False),
         ("/debian/%2e%2e/x", "/debian/", False),
         ("/debian/..;x/x", "/debian/", False),
+        ("/debian/x;y", "/debian/", True),
+        ("/debian/x;/../../y", "/debian/", False),
         ("/debian\\..\\x", "/debian/", False),
         ("/deb%69an/x", "/debian/", True),
         # one decode pass leaves these under the prefix, yet an origin may decode again
@@ -665,7 +702,32 @@ def test_url_path_under(path: str, prefix: str, expected: bool) -> None:
 
 @pytest.mark.parametrize(
     ("path", "expected"),
-    [("/a%2541", True), ("/a%0a", True), ("/a\x00", True), ("/a%20b", False), ("/a", False)],
+    [
+        ("/", "/"),
+        ("/debian", "/debian/"),
+        ("/debian/", "/debian/"),
+        ("/a//b/", "/a/b/"),
+        ("/a/./b", "/a/b/"),
+        ("/debian;v=1/", "/debian/"),
+        ("/deb%69an\\x", "/debian/x/"),
+        ("/%FF/", "/\udcff/"),
+    ],
+)
+def test_url_path_prefix_resolves_a_base_path_like_a_target(path: str, expected: str) -> None:
+    assert url_path_prefix(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/a%2541", True),
+        ("/a%0a", True),
+        ("/a\x00", True),
+        ("/a%20b", False),
+        ("/a", False),
+        ("/100%25.txt", False),
+        ("/a%25zz", False),
+    ],
 )
 def test_has_unsafe_encoding(path: str, expected: bool) -> None:
     assert has_unsafe_encoding(path) is expected

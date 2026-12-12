@@ -108,6 +108,20 @@ def test_make_storage_fs_without_create_path_does_not_create_dir(tmp_path: Path)
     assert not target.exists()
 
 
+def test_make_storage_keeps_the_last_segment_parameters(tmp_path: Path) -> None:
+    """`;params` are part of the path a storage URL names → VALIDATION.md#storage-urls."""
+    http = make_storage("https://h.example/debian;v=1")
+    assert isinstance(http, StorageHTTP)
+    assert http.base_url == "https://h.example/debian;v=1"
+    fs = make_storage(f"fs://{tmp_path}/a;b")
+    assert isinstance(fs, StorageFS)
+    assert fs.base_dir == f"{tmp_path}/a;b"
+    with patch("txstore.factory.StorageS3.__init__", return_value=None) as init:
+        make_storage("s3://endpoint/bucket;b=1/dir;v=1", **_CREDS)
+    assert init.call_args.args[:2] == ("https://endpoint", "bucket;b=1")
+    assert init.call_args.kwargs["prefix"] == "dir;v=1"
+
+
 def test_make_storage_fs_with_create_path_creates_dir(tmp_path: Path) -> None:
     target = tmp_path / "missing"
     make_storage(f"fs://{target}", create_path=True)

@@ -14,6 +14,10 @@ release steps → [SETUP.md](SETUP.md#release).
 | HTTP failure cause | A request failure for a URL with a query no longer chains the `requests` error, as cause or context, whose text quotes the query → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | HTTP shown URL | A requested URL or redirect target in an HTTP log line or message is cut after 256 characters and marked `...`; a match on a longer URL matches its first 256 characters → [CONFIG.md](CONFIG.md#secrets). |
 | HTTP join decoding | `join_url` compares percent-decoded paths byte for byte, so a non-UTF-8 escape no longer matches a different one through U+FFFD; a key that left a non-UTF-8 base prefix this way is now refused → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+| HTTP join path parameters | Security: `join_url` now checks the last segment's `;params` too, so a key such as `x;%2F..%2F..%2Fetc%2Fpasswd` that left the base prefix, or one holding a control character or double encoding there, is refused → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+| Storage URL path parameters | A storage URL or direct backend URL keeps the last segment's `;params`: `make_storage("https://h/debian;v=1").base_url` is `https://h/debian;v=1`, and an `fs` path or `s3` bucket and prefix keep them too; they were dropped → [VALIDATION.md](VALIDATION.md#storage-urls). |
+| HTTP base path | A base URL whose path holds `//`, `./`, or `;params` now accepts its own keys and same-origin redirects under it; every key was refused → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
+| `%25` keys | A key or URL path holding `%25`, such as `100%25.txt`, is no longer refused as doubly encoded; one still holding a `%XX` escape after one decode is. A redirect target holding a `%` that starts no escape is still refused, now as `target path holds a % that starts no escape` → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 
 ## 0.1.4 - 2026-12-05
 

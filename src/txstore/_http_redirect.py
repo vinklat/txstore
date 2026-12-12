@@ -28,6 +28,7 @@ from txstore.url import (
     redact_url,
     shown_url,
     strip_userinfo,
+    url_path_prefix,
     url_path_under,
 )
 
@@ -49,6 +50,9 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
 # Whitespace, C0 controls, DEL, and backslash: none appears in a `Location` that is followed. It is
 # `url`'s C0-and-DEL set plus space and backslash, a rule of its own; non-ASCII is refused first.
 _UNSAFE_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
+# A `%` that starts no `%XX` escape: `requests` re-quotes it to `%25`, so the path sent is not the
+# one written.
+_STRAY_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 # A last host label resolvers read as a number: `127.1`, `2130706433`, `0x7f.1`.
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII | re.IGNORECASE)
 
@@ -196,7 +200,7 @@ def _base_https(base_url: str) -> _Prefix | None:
     """Return the https origin and path prefix of the base URL, or None when it has none."""
     parts = urlsplit(base_url.rstrip("/") + "/")
     https = _https_form(_origin(parts))
-    return None if https is None else _Prefix(*https, decode_path(parts.path))
+    return None if https is None else _Prefix(*https, url_path_prefix(parts.path))
 
 
 def is_base_origin(base_url: str, url: str) -> bool:
@@ -407,6 +411,8 @@ def _resolve(url: str) -> _Target:
     host = _host_of(parts.netloc)
     if not _HOST.fullmatch(host):
         raise _Refusal("target host is not a plain DNS name or IP literal")
+    if _STRAY_PERCENT.search(parts.path):
+        raise _Refusal("target path holds a % that starts no escape")
     port = parts.port or _DEFAULT_PORTS["https"]
     netloc = host if port == _DEFAULT_PORTS["https"] else f"{host}:{port}"
     wire = _prepared(urlunsplit(("https", netloc, parts.path or "/", parts.query, "")))

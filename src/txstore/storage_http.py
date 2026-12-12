@@ -18,7 +18,7 @@ import logging
 from collections.abc import Callable
 from http.cookiejar import DefaultCookiePolicy
 from typing import IO, Any, NoReturn, cast
-from urllib.parse import unquote, urlsplit, urlunparse
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import requests
 
@@ -173,7 +173,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         # The host, not the authority: `:80` and `u@:80` hold a port but name no host.
         if not parsed.hostname:
             raise StorageException(f"Invalid HTTP URL: {self._shown}")
-        self._base_url = urlunparse(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
+        self._base_url = urlunsplit(parsed._replace(netloc=strip_userinfo(parsed.netloc)))
         self._auth = (
             None
             if parsed.username is None

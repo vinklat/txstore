@@ -4,7 +4,7 @@ import logging
 import os
 import posixpath
 import re
-from urllib.parse import ParseResult, unquote, urljoin, urlparse
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 
 from txstore.base import StorageType
 
@@ -13,6 +13,8 @@ logger.addHandler(logging.NullHandler())
 
 # C0 controls and DEL: no legitimate key holds one
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# a percent escape: `%` followed by two hex digits
+_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 # a `;params` suffix an origin may drop from a segment before resolving `..`
 _SEGMENT_PARAMS = re.compile(r";[^/\\]*")
 # query and fragment delimiters: `urljoin` ends the path at the first one
@@ -22,10 +24,11 @@ _SHOWN_MAX = 256
 
 
 def _is_doubly_encoded(value: str) -> bool:
-    """Return True when value still holds a percent escape after one decode pass.
+    """Return True when value still holds a `%XX` escape after one decode pass.
 
     One decode pass settles a single encoding; a value still holding an escape after
-    it is doubly encoded, and no legitimate key or URL path is.
+    it is doubly encoded, and no legitimate key or URL path is. A lone `%` left by
+    `%25`, as in `100%25.txt`, is no escape.
 
     Args:
         value (str): candidate key or URL path.
@@ -33,8 +36,7 @@ def _is_doubly_encoded(value: str) -> bool:
     Returns:
         bool: True when the value is doubly encoded.
     """
-    decoded = unquote(value)
-    return decoded != value and "%" in decoded
+    return _ESCAPE.search(unquote(value)) is not None
 
 
 def _has_control_char(value: str) -> bool:
@@ -75,7 +77,7 @@ _CONTROL_CHARACTER = "URL holds a control character: percent-encode tabs and lin
 _NO_AUTHORITY = "URL holds '@' but no '//' authority: write scheme://user:password@host"
 
 
-def _authority_parses(parsed: ParseResult) -> bool:
+def _authority_parses(parsed: SplitResult) -> bool:
     """Return True when the authority has no port, or a non-empty numeric one in range.
 
     A password holding an unencoded `/`, `?`, or `#` ends the authority before its `@`, so the
@@ -90,8 +92,11 @@ def _authority_parses(parsed: ParseResult) -> bool:
     return True
 
 
-def parse_url(url: str) -> ParseResult:
-    """Return `urlparse(url)` after checking that its authority parses.
+def parse_url(url: str) -> SplitResult:
+    """Return `urlsplit(url)` after checking that its authority parses.
+
+    The path keeps every segment's `;params`, the last one's included
+    → [VALIDATION.md](VALIDATION.md#storage-urls).
 
     Raises:
         ValueError: If the URL holds a control character, holds `@` with no `//` authority,
@@ -110,7 +115,7 @@ def parse_url(url: str) -> ParseResult:
     # urllib's own error quotes the netloc, credentials included, so the refusal is raised
     # after the handler and carries no context.
     try:
-        parsed: ParseResult | None = urlparse(url)
+        parsed: SplitResult | None = urlsplit(url)
     except ValueError:
         parsed = None
     if parsed is None or not _authority_parses(parsed):
@@ -122,7 +127,7 @@ def strip_userinfo(netloc: str) -> str:
     """Return the `host[:port]` of netloc, without any `user:password@` userinfo.
 
     Args:
-        netloc (str): network location, as `urlparse` splits it.
+        netloc (str): network location, as `urlsplit` splits it.
 
     Returns:
         str: netloc after its last `@`, or netloc unchanged when it has none.
@@ -195,9 +200,11 @@ def join_url(base_url: str, path: str) -> str:
     therefore runs on the decoded path, and a key still holding an escape after one
     pass is doubly encoded and rejected outright. A path holding a control character
     is rejected too, and the pin drops `;params` before resolving `..`, the two
-    paddings an origin may strip first. `is_unsafe_path` rejects those
-    keys where a caller applies it, and this pin catches whatever reaches the
-    network without it -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
+    paddings an origin may strip first. Every check sees each segment's `;params`, the
+    last one's included, and the base path is resolved the same way as the key's.
+    `is_unsafe_path` rejects those keys where a caller applies it, and this pin catches
+    whatever reaches the network without it
+    -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
 
     Args:
         base_url (str): base URL.
@@ -225,7 +232,7 @@ def join_url(base_url: str, path: str) -> str:
     unparseable = False
     try:
         resolved = urljoin(normalized_base, path)
-        joined_parsed = urlparse(resolved)
+        joined_parsed = urlsplit(resolved)
     except ValueError:
         unparseable = True
     if unparseable:
@@ -240,7 +247,7 @@ def join_url(base_url: str, path: str) -> str:
         raise ValueError(f"Rejected doubly encoded URL join: {shown}")
     if _has_control_char(joined_parsed.path):
         raise ValueError(f"Rejected control character URL join: {shown}")
-    if not url_path_under(joined_parsed.path, decode_path(urlparse(normalized_base).path)):
+    if not url_path_under(joined_parsed.path, url_path_prefix(urlsplit(normalized_base).path)):
         raise ValueError(f"Rejected out-of-prefix URL join: {shown}")
     return resolved
 
@@ -261,18 +268,46 @@ def decode_path(path: str) -> str:
     return unquote(path, errors="surrogateescape")
 
 
+def _resolve_decoded(decoded_path: str) -> str:
+    """Return a decoded URL path as an origin may resolve it.
+
+    A backslash counts as `/`, each segment's `;params` is dropped, and dot segments and empty
+    segments collapse -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
+    """
+    # an origin resolves `..` after decoding, so the pin resolves it too: comparing the
+    # decoded path alone still reads `/debian/../outside` as starting with `/debian/`
+    return posixpath.normpath(_SEGMENT_PARAMS.sub("", decoded_path.replace("\\", "/")))
+
+
+def url_path_prefix(path: str) -> str:
+    """Return the decoded prefix a URL path pins, resolved like a target path and ending in `/`.
+
+    The base path goes through the same steps as the path `url_path_under` checks, so a base
+    holding `//`, `./`, or `;params` still holds its own keys
+    -> [VALIDATION.md](VALIDATION.md#http-url-join-safety).
+
+    Args:
+        path (str): URL path as sent, percent-encoded.
+
+    Returns:
+        str: prefix to pass to `url_path_under`.
+    """
+    return _resolve_decoded(decode_path(path)).rstrip("/") + "/"
+
+
 def url_path_under(path: str, decoded_prefix: str) -> bool:
     """Return True when the URL path `path` stays under `decoded_prefix`.
 
     The path is percent-decoded once by `decode_path`, a backslash counts as `/`, each segment's
     `;params` is dropped, and dot segments are resolved before the comparison, as an origin may do
-    each before it resolves `..` -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A path
-    `has_unsafe_encoding` flags is never under the prefix, since one decode pass does not settle it.
+    each before it resolves `..`; `url_path_prefix` resolves a base path the same way
+    -> [VALIDATION.md](VALIDATION.md#http-url-join-safety). A path `has_unsafe_encoding` flags is
+    never under the prefix, since one decode pass does not settle it.
 
     Args:
         path (str): URL path as sent, percent-encoded.
-        decoded_prefix (str): path prefix decoded by `decode_path`; matched on a segment
-            boundary whether or not it ends in `/`.
+        decoded_prefix (str): path prefix decoded by `decode_path`, such as `url_path_prefix`
+            returns; matched on a segment boundary whether or not it ends in `/`.
 
     Returns:
         bool: True when the resolved path equals the prefix, with or without its trailing `/`,
@@ -281,9 +316,7 @@ def url_path_under(path: str, decoded_prefix: str) -> bool:
     if has_unsafe_encoding(path):
         return False
     decoded_path = decode_path(path)
-    # an origin resolves `..` after decoding, so the pin resolves it too: comparing the
-    # decoded path alone still reads `/debian/../outside` as starting with `/debian/`
-    resolved_path = posixpath.normpath(_SEGMENT_PARAMS.sub("", decoded_path.replace("\\", "/")))
+    resolved_path = _resolve_decoded(decoded_path)
     if not resolved_path.endswith("/") and decoded_path.endswith("/"):
         resolved_path += "/"
     prefix = decoded_prefix.rstrip("/")
@@ -372,7 +405,7 @@ def is_unsafe_path(path: str) -> bool:
         # origin, and an empty segment makes it protocol-relative
         if ":" in segments[0] or "" in segments[1:]:
             return True
-        if any(delimiter in candidate for delimiter in _URL_DELIMITERS):
+        if has_query_or_fragment(candidate):
             return True
 
     return False

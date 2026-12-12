@@ -32,6 +32,7 @@ empty for a backend with no transport.
 | Query and fragment | Routing keeps only netloc and path, so the URL holds no `?` or `#`, even an empty one. | `?` or `#` in the URL → `ValueError`, without echoing the URL |
 | Direct backend URLs | A `StorageHTTP` base URL or `StorageS3` endpoint holds no `?` or `#` either: a query would never be sent, and botocore echoes the endpoint in its errors. | `?` or `#` → `ValueError` from the constructor, without echoing the URL |
 | Direct backend authority | A `StorageHTTP` base URL or `StorageS3` endpoint follows the authority, control character, and authority marker rows above. | Violation → `ValueError` from the constructor, without echoing the URL |
+| Path parameters | The path keeps each segment's `;params`, the last one's included: in an `http(s)` base URL, an `fs` path, and an `s3` bucket and prefix. | — |
 | `fs://` | `StorageType.fs`; no transport, so the scheme is empty. | — |
 | `s3://` | `StorageType.s3`; transport scheme normalized to `https`. | — |
 | `http://`, `https://` | `StorageType.http`; scheme preserved. | — |
@@ -48,13 +49,14 @@ source, such as a key supplied by a caller or read back from storage.
 | Resolved URL | urllib parses the joined URL. | → `ValueError("Rejected unparseable URL join ...")`, naming only the redacted base |
 | Scheme | Resolved scheme equals the base scheme, case-insensitive. | → `ValueError("Rejected cross-scheme URL join: ...")` |
 | Origin | Resolved netloc equals the base netloc, case-insensitive. | → `ValueError("Rejected cross-origin URL join: ...")` |
-| Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
+| Prefix | Resolved path, percent-decoded once and with its dot segments resolved, starts with the base path, so no reference can drop the prefix on the base origin; a backslash counts as a separator. |  |
+| Base path | The base path is decoded and resolved the same way as the resolved path, so a base holding `//`, `./`, or `;params` holds its own keys. | — |
 | Decoding | Every decoded path comparison keeps each byte: a sequence that is not UTF-8 matches only the same bytes, never U+FFFD or another invalid sequence. | — |
 | Rooted or encoded reference | `urljoin` reads a rooted or scheme-carrying reference as replacing the prefix, and leaves `%2e%2e` encoded for an origin to decode and resolve itself; the prefix rule catches both. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
-| Double encoding | Resolved path holds no escape after one percent-decode pass. | → `ValueError("Rejected doubly encoded URL join: ...")` |
+| Double encoding | Resolved path holds no `%XX` escape after one percent-decode pass; a lone `%` it leaves, as `100%25.txt` does, is no escape. | → `ValueError("Rejected doubly encoded URL join: ...")` |
 | Control characters | Resolved path holds no C0 control or DEL, raw or percent-decoded once. | → `ValueError("Rejected control character URL join: ...")` |
 | Query and fragment | The key holds no raw `?` or `#`, so it names the whole path it fetches; `%3F` and `%23` name the characters literally. Checked on the key before it is resolved. | → `ValueError("Rejected query or fragment URL join ...")`, naming only the redacted base |
-| Path parameters | The prefix rule drops each segment's `;params` before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
+| Path parameters | Every rule reads each segment's `;params`, the last one's included, as part of the path; the prefix rule drops them before resolving dot segments, as a servlet-style origin does. | → `ValueError("Rejected out-of-prefix URL join: ...")` |
 | Redirects | The pins above hold for the first request only; each further hop → [HTTP redirects](#http-redirects). | — |
 | `StorageHTTP` join | A join rejected by any rule above is re-raised by the backend, never as the raw `ValueError`. | Rejected join in `StorageHTTP` → `StorageException` |
 
@@ -80,6 +82,7 @@ checks each hop before it requests it, and `requests` never follows a redirect i
 | Host trailing dot | Kept, so `host.` matches only an entry or base URL written with the same dot. | — |
 | Parser agreement | urllib and `requests` read the same scheme, host, and port from the target; the URL `requests` prepares is the one checked and sent. | Disagreement → `StorageException` |
 | Path | Double encoding and Control characters rows; every prefix match by its Prefix and Decoding rows → [HTTP URL join safety](#http-url-join-safety). | → `StorageException` |
+| Stray `%` | The target path holds no `%` that starts no `%XX` escape, since `requests` would re-quote it to `%25` and send another path than the one written. | → `StorageException` |
 | Dot segment | The target path, percent-decoded once, holds no `.` or `..` segment: the session prepares the URL again to send it, and that pass would resolve one the check saw. | → `StorageException` |
 | Plain `http` | From an `http` URL, only the same URL over `https` is followed: same host, port 80 to 443, same path and query, both URLs as `requests` sends them; the path compared once decoded → [Decoding](#http-url-join-safety), the query as written. | Anything else → `StorageException` |
 | `https` | Followed under the base URL, or the `https` form of an `http` base on port 80, or under an allow-list entry: same host and port, path under the prefix on a segment boundary. | Outside every prefix → `StorageException` |
@@ -151,7 +154,7 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 | Unsafe key backends | No backend applies it: `StorageHTTP` relies on `join_url` → [HTTP URL join safety](#http-url-join-safety), `StorageFS` on its paths row. | — |
 | Unsafe key traversal | No `..` segment split on `/` or `\`, before and after one percent-decode pass; a `..;params` segment counts as `..`. | `is_unsafe_path` returns `True` |
 | Unsafe key characters | No C0 control or DEL, before or after one percent-decode pass, so no `..%00` padding an origin strips reaches `join_url`. | `is_unsafe_path` returns `True` |
-| Unsafe key encoding | A key still holding an escape after one percent-decode pass is doubly encoded and rejected. | `is_unsafe_path` returns `True` |
+| Unsafe key encoding | A key still holding a `%XX` escape after one percent-decode pass is doubly encoded and rejected; a lone `%` it leaves, as `100%25.txt` does, is no escape. | `is_unsafe_path` returns `True` |
 | Unsafe key URL form | The first segment holds no `:` and no later segment is empty, so no `scheme:` or protocol-relative form reaches `join_url`; no `?` or `#`, before or after one percent-decode pass, so the key is the whole URL path it fetches. | `is_unsafe_path` returns `True` |
 | `StorageFS` paths | Relative and resolving inside the storage root. | → `StorageException` |
 | `StorageFS` path encoding | No NUL byte and no character the filesystem encoding cannot take, checked before any other path rule on every verb. | → `StorageException` |

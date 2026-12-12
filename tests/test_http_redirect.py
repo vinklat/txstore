@@ -347,6 +347,21 @@ def test_check_redirect_under_an_empty_policy_follows_redirects_under_the_base()
         _check("https://cdn.example/debian/x", policy=policy)
 
 
+@pytest.mark.parametrize(
+    "base",
+    ["https://repo.example/a//b/", "https://repo.example/a/./b", "https://repo.example/a/b;v=1"],
+)
+def test_check_redirect_resolves_the_base_path_like_the_target(base: str) -> None:
+    """A base path holding `//`, `./`, or `;params` still covers its own targets, and no more."""
+    policy = RedirectPolicy()
+    current = "https://repo.example/a/b/f"
+    assert _check("/a/b/x", policy=policy, base=base, current=current) == (
+        "https://repo.example/a/b/x"
+    )
+    with pytest.raises(RedirectRefused, match="outside the base URL"):
+        _check("/a/c/x", policy=policy, base=base, current=current)
+
+
 def test_check_redirect_under_a_base_without_a_path_covers_the_whole_origin() -> None:
     assert (
         _check("/b/c", base="https://repo.example", current="https://repo.example/a")
@@ -364,6 +379,7 @@ _OUTSIDE = "target is outside the base URL and every allowed prefix"
 _NOT_HTTPS = "target is not https"
 _IP = "target host is an IP address outside the base URL"
 _ENCODING = "target path is doubly encoded or holds a control character"
+_STRAY = "target path holds a % that starts no escape"
 _UNPARSED = "target does not parse"
 _DOT = "target path holds a dot segment"
 
@@ -404,8 +420,8 @@ _DOT = "target path holds a dot segment"
         pytest.param("https://cdn.example:99999/debian/x", _UNPARSED, id="bad-port"),
         pytest.param("https://[::1/debian/x", _UNPARSED, id="unclosed-bracket"),
         pytest.param("https://.cdn.example/debian/x", _UNPARSED, id="requests-refuses"),
-        pytest.param("/debian/%zz", _ENCODING, id="requests-re-encodes"),
-        pytest.param("/debian/a%2", _ENCODING, id="requests-re-encodes-a-short-escape"),
+        pytest.param("/debian/%zz", _STRAY, id="requests-re-encodes"),
+        pytest.param("/debian/a%2", _STRAY, id="requests-re-encodes-a-short-escape"),
     ],
 )
 def test_check_redirect_refuses_a_target(location: str, reason: str) -> None:

@@ -282,6 +282,16 @@ def test_parse_url_keeps_the_last_segment_parameters() -> None:
     assert parse_url("https://h/debian;v=1").path == "/debian;v=1"
 
 
+@pytest.mark.parametrize(
+    ("url", "path"), [("https://h/a;v=1", "/a;v=1"), ("http://h/x;p/a;v=1", "/x;p/a;v=1")]
+)
+def test_parse_storage_url_keeps_the_last_segment_parameters_in_an_http_path(
+    url: str, path: str
+) -> None:
+    """`;params` are part of the path a storage URL names → VALIDATION.md#storage-urls."""
+    assert parse_storage_url(url)[3] == path
+
+
 # --------------------------------------------------------------------------- #
 # join_path
 # --------------------------------------------------------------------------- #

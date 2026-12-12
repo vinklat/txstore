@@ -125,8 +125,8 @@ lives on salsa, not in this repository; planned release → [ROADMAP.md](ROADMAP
 | Names | Source `python-txstore`, binary `python3-txstore`, `Architecture: all`. |
 | Maintainer | `Debian Python Team <team+python@tracker.debian.org>`; the upstream author in `Uploaders`; a team Debian Developer sponsors the uploads. |
 | Repository | `salsa.debian.org/python-team/packages/python-txstore`, under the [team policy](https://salsa.debian.org/python-team/tools/python-modules/-/blob/master/policy.rst); this repository never carries `debian/`. |
-| Branches | `debian/main`, `upstream`, and `pristine-tar`, the team's DEP-14 names; Debian tags are `debian/<version>`. |
-| Upstream tarball | The GitHub tarball of tag `vX.Y.Z`, found by `debian/watch`; the `upstream` branch holds imported tarballs only, never upstream git history. |
+| Branches | `debian/latest`, `upstream/latest`, and `pristine-tar` per [DEP-14](https://dep-team.pages.debian.net/deps/dep14/), a team-policy deviation explained in `debian/README.source`; Debian tags are `debian/<version>`. |
+| Upstream tarball | The GitHub tarball of tag `vX.Y.Z`, found by `debian/watch`; the `upstream/latest` branch holds imported tarballs only, never upstream git history. |
 | Versions | A PEP 440 pre-release suffix maps to `~` (`0.2.0rc1` → `0.2.0~rc1`), so it sorts before its final; the Debian revision starts at `-1`. |
 | Build | `dh-python` with `pybuild-plugin-pyproject` and Debian's hatchling; the tests run on every Python 3 that unstable ships. |
 | Package tests | The suite without `test_check_docs.py`, `test_check_debian_floors.py`, `test_render_diagrams.py`, and `test_package.py`, which read `scripts/`, `src/`, and the root documents; the `ci.yml` jobs run them. |

@@ -104,6 +104,7 @@ backend; `StorageNull` is constructed directly. Resolution order and which calle
 | Empty URL | → `StorageException`; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | HTTP redirect policy | `StorageHTTP(..., redirects=)` or `make_storage(..., http_redirects=)`; meaning and default → [CONFIG.md](CONFIG.md#storage-construction), rules → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP URL without host | No hostname (a port or userinfo alone names none) → `StorageException` from the `StorageHTTP` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
+| HTTP base path | Refused by the `StorageHTTP` constructor, and so `make_storage` → `ValueError`; rules → [VALIDATION.md](VALIDATION.md#http-url-join-safety). |
 | S3 endpoint without host | No hostname (`s3:///bucket`, `s3://:9000/bucket`) → `StorageException` from the `StorageS3` constructor; class choice → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
 | `create_path` | Unset → nothing is created; meaning → [CONFIG.md](CONFIG.md#storage-construction). |
 | FS directories | `auto_mkdir=True` creates written objects' parents; `create_base` creates the root itself. |

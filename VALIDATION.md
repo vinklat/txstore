@@ -155,6 +155,7 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 | Unsafe key traversal | No `..` segment split on `/` or `\`, before and after one percent-decode pass; a `..;params` segment counts as `..`. | `is_unsafe_path` returns `True` |
 | Unsafe key characters | No C0 control or DEL, before or after one percent-decode pass, so no `..%00` padding an origin strips reaches `join_url`. | `is_unsafe_path` returns `True` |
 | Unsafe key encoding | A key still holding a `%XX` escape after one percent-decode pass is doubly encoded and rejected; a lone `%` it leaves, as `100%25.txt` does, is no escape. | `is_unsafe_path` returns `True` |
+| Unsafe key stray `%` | `is_unsafe_path` passes a `%` that starts no escape, such as `a%b`; `join_url` refuses that key → [Stray `%`](#http-url-join-safety). | — |
 | Unsafe key URL form | The first segment holds no `:` and no later segment is empty, so no `scheme:` or protocol-relative form reaches `join_url`; no `?` or `#`, before or after one percent-decode pass, so the key is the whole URL path it fetches. | `is_unsafe_path` returns `True` |
 | `StorageFS` paths | Relative and resolving inside the storage root. | → `StorageException` |
 | `StorageFS` path encoding | No NUL byte and no character the filesystem encoding cannot take, checked before any other path rule on every verb. | → `StorageException` |

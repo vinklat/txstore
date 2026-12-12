@@ -37,6 +37,7 @@ HOSTILE_LOCATIONS = [  # against CDN_POLICY
     pytest.param("https://cdn.ex\tample/debian/x", _FORM, id="tab-in-host"),
     pytest.param("https://cdn.example\n.evil.example/x", _FORM, id="newline-in-host"),
     pytest.param(" https://evil.example/debian/x", _FORM, id="leading-space"),
+    pytest.param("https://cdn.example/debian/a\x7fb", _FORM, id="del-in-path"),
     pytest.param("https://cdn.example /debian/x", _FORM, id="space-in-host"),
     pytest.param("https://evil.example?https://cdn.example/debian/x", _OUTSIDE, id="host-in-query"),
     pytest.param("https://[::1%25lo]/debian/x", _HOST, id="ipv6-zone"),

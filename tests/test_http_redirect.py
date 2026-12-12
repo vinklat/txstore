@@ -76,10 +76,13 @@ def test_policy_takes_a_list_as_a_tuple() -> None:
         pytest.param("https://cdn.example/", id="str"),
         pytest.param(b"https://cdn.example/", id="bytes"),
         pytest.param(None, id="none"),
+        pytest.param({"https://cdn.example/"}, id="set"),
+        pytest.param((entry for entry in ["https://cdn.example/"]), id="generator"),
     ],
 )
 def test_policy_refuses_an_allow_list_that_is_not_a_sequence(allow: object) -> None:
-    with pytest.raises(ValueError, match="sequence of URL prefixes, not a string"):
+    kind = type(allow).__name__
+    with pytest.raises(ValueError, match=f"sequence of URL prefixes, not {kind}$"):
         RedirectPolicy(allow=allow)  # type: ignore[arg-type]
 
 
@@ -103,6 +106,8 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://10.0.0.1/", "IP address", id="ipv4"),
         pytest.param("https://2130706433/", "IP address", id="decimal"),
         pytest.param("https://0x7f.1/", "IP address", id="hex"),
+        pytest.param("https://0x7f000001/", "IP address", id="hex-last-label"),
+        pytest.param("https://cdn.example.0x1/", "IP address", id="hex-label-after-dns"),
         pytest.param("https://0177.1/", "IP address", id="octal"),
         pytest.param("https://127.1/", "IP address", id="short"),
         pytest.param("https://[::1]/", "IP address", id="ipv6"),
@@ -122,6 +127,8 @@ def test_policy_refuses_an_entry_that_is_not_a_string() -> None:
         pytest.param("https://cdn.example\\@evil.example/", "backslash", id="backslash"),
         pytest.param("https://cdn.example /", "whitespace", id="space"),
         pytest.param("https://cdn.ex\tample/", "whitespace", id="tab"),
+        pytest.param("https://cdn.example/a\x00b", "control character", id="nul"),
+        pytest.param("https://cdn.example/a\x7fb", "control character", id="del"),
         pytest.param("https://cdń.example/", "not ASCII", id="non-ascii"),
         pytest.param("", "not an https URL", id="empty"),
     ],
@@ -206,6 +213,32 @@ def test_check_redirect_refuses_a_hop_past_max_redirects() -> None:
     assert (
         _refusal("/debian/b", hops=MAX_REDIRECTS).reason == f"more than {MAX_REDIRECTS} redirects"
     )
+
+
+@pytest.mark.parametrize(
+    ("policy", "status", "locations", "hops", "reason"),
+    [
+        pytest.param(None, 302, [], 0, "redirects are not followed", id="no-policy-no-location"),
+        pytest.param(
+            CDN_POLICY,
+            302,
+            ["https://cdn.example\\@evil.example/"],
+            MAX_REDIRECTS,
+            f"more than {MAX_REDIRECTS} redirects",
+            id="hop-limit-hostile-location",
+        ),
+        pytest.param(
+            CDN_POLICY, 300, [], 0, "status 300 is not a followed redirect", id="status-no-location"
+        ),
+    ],
+)
+def test_check_redirect_refusal_names_the_first_rule_broken(
+    policy: RedirectPolicy | None, status: int, locations: list[str], hops: int, reason: str
+) -> None:
+    """The policy, hop limit, and status rules come before any `Location` rule."""
+    with pytest.raises(RedirectRefused) as excinfo:
+        check_redirect(policy, _BASE, _CURRENT, status, locations, hops)
+    assert excinfo.value.reason == reason
 
 
 @pytest.mark.parametrize("status", sorted(FOLLOWED_STATUSES))
@@ -359,6 +392,10 @@ _DOT = "target path holds a dot segment"
         pytest.param("https://169.254.169.254/latest/meta-data/", _IP, id="metadata"),
         pytest.param("https://2130706433/debian/x", _IP, id="decimal-ip"),
         pytest.param("https://0x7f.1/debian/x", _IP, id="hex-ip"),
+        pytest.param("https://0x7f000001/debian/x", _IP, id="hex-last-label"),
+        pytest.param("https://127.0.0.0x1/debian/x", _IP, id="hex-label-after-digits"),
+        pytest.param("https://evil.example.0x1/debian/x", _IP, id="hex-label-after-dns"),
+        pytest.param("https://0177.0.0.1/debian/x", _IP, id="dotted-octal-ip"),
         pytest.param("https://127.1/debian/x", _IP, id="short-ip"),
         pytest.param("https://[::1]/debian/x", _IP, id="ipv6"),
         pytest.param("https://[::ffff:a9fe:a9fe]/", _IP, id="ipv4-mapped"),

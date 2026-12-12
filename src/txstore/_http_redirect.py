@@ -135,7 +135,8 @@ class RedirectPolicy:
                 or `;params`; the message names the entry redacted.
         """
         if isinstance(self.allow, str | bytes) or not isinstance(self.allow, Sequence):
-            raise ValueError("redirect allow-list must be a sequence of URL prefixes, not a string")
+            kind = type(self.allow).__name__
+            raise ValueError(f"redirect allow-list must be a sequence of URL prefixes, not {kind}")
         # Frozen: the dataclass idiom for fields set after `__init__`.
         object.__setattr__(self, "allow", tuple(self.allow))
         object.__setattr__(self, "_prefixes", tuple(_parse_entry(entry) for entry in self.allow))

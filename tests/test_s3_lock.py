@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import pickle
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, Self
 from unittest.mock import patch
@@ -222,6 +224,20 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
         ttl = datetime.fromisoformat(str(body["expires_at"])) - datetime.now(UTC)
         assert timedelta(hours=11, minutes=59) < ttl <= timedelta(hours=12)
     assert not storage.exists(LOCK_FILENAME)
+
+
+@pytest.mark.parametrize(
+    "clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))]
+)
+def test_lock_timeout_exception_survives_copy_and_pickle(
+    clone: Callable[[StorageLockTimeoutException], StorageLockTimeoutException],
+) -> None:
+    """A process pool pickles a worker's exception; the key must survive the round trip."""
+    exc = StorageLockTimeoutException("Timed out", key="p/.transactions.lock")
+    cloned = clone(exc)
+    assert type(cloned) is StorageLockTimeoutException
+    assert cloned.args == ("Timed out",)
+    assert cloned.key == "p/.transactions.lock"
 
 
 def test_s3_lock_live_body_is_never_broken(

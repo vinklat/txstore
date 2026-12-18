@@ -119,7 +119,7 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
             last = read_failures.last
             if last is not None:
                 message += f"; last lock read failed: {last}"
-            raise StorageLockTimeoutException(message, key) from last
+            raise StorageLockTimeoutException(message, key=key) from last
         time.sleep(LOCK_RETRY_SLEEP_S)
 
     logger.debug("Acquired S3 history lock %s owner=%s", key, owner)

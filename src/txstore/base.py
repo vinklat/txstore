@@ -65,7 +65,8 @@ class StorageLockTimeoutException(StorageException):
         key: Full key of the lock object that stayed held.
     """
 
-    def __init__(self, message: str, key: str) -> None:
+    def __init__(self, message: str, *, key: str = "") -> None:
+        # Keyword with a default: pickle and copy rebuild an exception from its message alone.
         super().__init__(message)
         self.key = key
 

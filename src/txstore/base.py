@@ -62,8 +62,8 @@ class StorageLockTimeoutException(StorageException):
     → [STORAGE.md](STORAGE.md#locking).
 
     Attributes:
-        key: Backend key of the lock object that stayed held; on S3 the object key under the
-            storage prefix, as the message names it.
+        key: Backend key of the lock object the acquire waited for, held by a peer or unreadable;
+            on S3 the object key under the storage prefix, as the message names it.
     """
 
     def __init__(self, message: str, *, key: str = "") -> None:

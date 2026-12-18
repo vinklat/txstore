@@ -27,7 +27,7 @@ from txstore._s3_errors import (
     is_s3_precondition_failed,
     s3_errors,
 )
-from txstore.base import StorageException
+from txstore.base import StorageException, StorageLockTimeoutException
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -98,9 +98,10 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
         None while the lock is held.
 
     Raises:
-        StorageException: If the lock is not acquired within `LOCK_ACQUIRE_TIMEOUT_S`, chained
-            from the last failed lock read when there was one; or if a write fails for a reason
-            other than a lost race.
+        StorageLockTimeoutException: If the lock is not acquired within
+            `LOCK_ACQUIRE_TIMEOUT_S`, chained from the last failed lock read when there was one.
+        StorageException: If a write fails for a reason other than a lost race, or a lock read
+            is refused with a 403.
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
@@ -118,7 +119,7 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
             last = read_failures.last
             if last is not None:
                 message += f"; last lock read failed: {last}"
-            raise StorageException(message) from last
+            raise StorageLockTimeoutException(message, key=key) from last
         time.sleep(LOCK_RETRY_SLEEP_S)
 
     logger.debug("Acquired S3 history lock %s owner=%s", key, owner)

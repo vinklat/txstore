@@ -56,6 +56,22 @@ class StorageNotFoundException(StorageException):
         super().__init__(message)
 
 
+class StorageLockTimeoutException(StorageException):
+    """Raised when a history lock is not acquired within its acquire timeout.
+
+    → [STORAGE.md](STORAGE.md#locking).
+
+    Attributes:
+        key: Backend key of the lock object the acquire waited for, held by a peer or unreadable;
+            on S3 the object key under the storage prefix, as the message names it.
+    """
+
+    def __init__(self, message: str, *, key: str = "") -> None:
+        # Keyword with a default: pickle and copy rebuild an exception from its message alone.
+        super().__init__(message)
+        self.key = key
+
+
 class StorageNotSupportedException(StorageException, NotImplementedError):
     """Raised when a backend lacks the operation; also a `NotImplementedError`.
 

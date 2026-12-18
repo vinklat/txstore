@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import pickle
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, Self
 from unittest.mock import patch
@@ -21,6 +23,7 @@ from helpers.storage import LOCK_FILENAME, put_then_fail
 
 from txstore import (
     StorageException,
+    StorageLockTimeoutException,
     StorageS3,
     TransactionHistory,
     history_lock,
@@ -223,22 +226,46 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
     assert not storage.exists(LOCK_FILENAME)
 
 
-def test_s3_lock_live_body_is_never_broken(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))]
+)
+def test_lock_timeout_exception_survives_copy_and_pickle(
+    clone: Callable[[StorageLockTimeoutException], StorageLockTimeoutException],
 ) -> None:
-    """A lock still inside its TTL is waited for, then the acquire times out."""
+    """A process pool pickles a worker's exception; the key must survive the round trip."""
+    exc = StorageLockTimeoutException("Timed out", key="p/.transactions.lock")
+    cloned = clone(exc)
+    assert type(cloned) is StorageLockTimeoutException
+    assert cloned.args == ("Timed out",)
+    assert cloned.key == "p/.transactions.lock"
+
+
+def test_s3_lock_live_body_is_never_broken(
+    moto_server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock still inside its TTL is waited for, then the acquire times out.
+
+    A prefixed root, so the timeout's key tells the S3 object key from the root-relative name.
+    """
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
     live = json.dumps(
         {"owner": "live", "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}
     ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, live)
 
-    with pytest.raises(StorageException, match="Timed out acquiring history lock"):
-        with history_lock(storage):
-            pass  # pragma: no cover - the acquire must never succeed
+    with s3_bucket(moto_server, prefix="p") as storage:
+        storage._obj_put_reserved(LOCK_FILENAME, live)
 
-    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "live"
+        with pytest.raises(
+            StorageLockTimeoutException, match="Timed out acquiring history lock"
+        ) as raised:
+            with history_lock(storage):
+                pass  # pragma: no cover - the acquire must never succeed
+
+        assert raised.value.key == "p/" + LOCK_FILENAME
+        # No lock read failed, so there is nothing to chain from.
+        assert raised.value.__cause__ is None
+        assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "live"
 
 
 @pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])
@@ -307,7 +334,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
 
-    with pytest.raises(StorageException, match="Timed out acquiring history lock"):
+    with pytest.raises(StorageLockTimeoutException, match="Timed out acquiring history lock"):
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
 
@@ -570,7 +597,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
     with (
         patch.object(client, "get_object", side_effect=client_error("SlowDown", 503)) as get,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
-        pytest.raises(StorageException, match="Timed out acquiring") as raised,
+        pytest.raises(StorageLockTimeoutException, match="Timed out acquiring") as raised,
     ):
         with history_lock(storage):
             pass
@@ -640,6 +667,7 @@ def test_s3_lock_refused_read_aborts_the_acquire(
             pass
 
     assert get.call_count == 1
+    assert not isinstance(raised.value, StorageLockTimeoutException)
     assert "Timed out" not in str(raised.value)
 
 

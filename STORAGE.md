@@ -357,7 +357,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
 | `fs` | Exclusive `flock` on `.transactions.lock` under the root; a lock file that cannot be created or locked → `StorageException`. | Blocks until acquired. |
-| `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 12 h; acquire timeout 300 s → `StorageException`; retry every 0.25 s. |
+| `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 12 h; acquire timeout 300 s → `StorageLockTimeoutException`; retry every 0.25 s. |
 | Non-transactional backends | No-op: they keep no history. | — |
 | Transactional backend without `_obj_lock` or `_obj_lock_identity` | Cannot be constructed (abstract primitive), so never an unlocked section. | — |
 
@@ -378,6 +378,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire; the acquire timeout names the last one and chains from it. |
+| Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |

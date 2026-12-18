@@ -61,7 +61,8 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Malformed history file or record, lock timeout or failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` | Malformed history file or record, lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, or a non-integer `TXSTORE_HISTORY_*` value → [VALIDATION.md](../../VALIDATION.md#history-retention). |
 
 ## FAQ
@@ -72,8 +73,9 @@ transactions can no longer be reverted, and an orphan sweep reclaims their footm
 
 **A process crashed holding the S3 lock.** It expires once its TTL passes →
 [STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once you are sure no writer is running,
-delete `.transactions.lock` outside txstore, for example with the S3 console or CLI;
-`storage.delete` refuses reserved names.
+delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock` under the
+storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
+reserved names.
 
 ## Further reading
 

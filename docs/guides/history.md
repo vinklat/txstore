@@ -61,7 +61,8 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Malformed history file or record, lock timeout or failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` | Malformed history file or record, lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, or a non-integer `TXSTORE_HISTORY_*` value → [VALIDATION.md](../../VALIDATION.md#history-retention). |
 
 ## FAQ

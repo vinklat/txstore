@@ -7,7 +7,7 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| Lock timeout | A timed-out S3 history lock acquire raises `StorageLockTimeoutException`, a `StorageException` subclass exported from `txstore` that carries the lock `key`; catch it instead of matching `Timed out acquiring history lock` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
+| Lock timeout | A timed-out S3 history lock acquire raises `StorageLockTimeoutException`, a `StorageException` subclass exported from `txstore` that carries the lock `key` → [STORAGE.md](STORAGE.md#locking); catch it instead of matching `Timed out acquiring history lock` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 
 ## 0.1.5 - 2026-12-12
 

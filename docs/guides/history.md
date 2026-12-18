@@ -73,8 +73,9 @@ transactions can no longer be reverted, and an orphan sweep reclaims their footm
 
 **A process crashed holding the S3 lock.** It expires once its TTL passes →
 [STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once you are sure no writer is running,
-delete `.transactions.lock` outside txstore, for example with the S3 console or CLI;
-`storage.delete` refuses reserved names.
+delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock` under the
+storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
+reserved names.
 
 ## Further reading
 

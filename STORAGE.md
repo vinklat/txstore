@@ -357,7 +357,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
 | `fs` | Exclusive `flock` on `.transactions.lock` under the root; a lock file that cannot be created or locked → `StorageException`. | Blocks until acquired. |
-| `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 12 h; acquire timeout 300 s → `StorageException`; retry every 0.25 s. |
+| `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 12 h; acquire timeout 300 s → `StorageLockTimeoutException`; retry every 0.25 s. |
 | Non-transactional backends | No-op: they keep no history. | — |
 | Transactional backend without `_obj_lock` or `_obj_lock_identity` | Cannot be constructed (abstract primitive), so never an unlocked section. | — |
 

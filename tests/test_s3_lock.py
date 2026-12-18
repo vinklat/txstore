@@ -21,6 +21,7 @@ from helpers.storage import LOCK_FILENAME, put_then_fail
 
 from txstore import (
     StorageException,
+    StorageLockTimeoutException,
     StorageS3,
     TransactionHistory,
     history_lock,
@@ -234,9 +235,12 @@ def test_s3_lock_live_body_is_never_broken(
     ).encode("utf-8")
     storage._obj_put_reserved(LOCK_FILENAME, live)
 
-    with pytest.raises(StorageException, match="Timed out acquiring history lock"):
+    with pytest.raises(
+        StorageLockTimeoutException, match="Timed out acquiring history lock"
+    ) as raised:
         with history_lock(storage):
             pass  # pragma: no cover - the acquire must never succeed
+    assert raised.value.key == storage._obj_full(LOCK_FILENAME)
 
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "live"
 
@@ -307,9 +311,12 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
 
-    with pytest.raises(StorageException, match="Timed out acquiring history lock"):
+    with pytest.raises(
+        StorageLockTimeoutException, match="Timed out acquiring history lock"
+    ) as raised:
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
+    assert raised.value.key == storage._obj_full(LOCK_FILENAME)
 
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 
@@ -570,7 +577,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
     with (
         patch.object(client, "get_object", side_effect=client_error("SlowDown", 503)) as get,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
-        pytest.raises(StorageException, match="Timed out acquiring") as raised,
+        pytest.raises(StorageLockTimeoutException, match="Timed out acquiring") as raised,
     ):
         with history_lock(storage):
             pass
@@ -640,6 +647,7 @@ def test_s3_lock_refused_read_aborts_the_acquire(
             pass
 
     assert get.call_count == 1
+    assert not isinstance(raised.value, StorageLockTimeoutException)
     assert "Timed out" not in str(raised.value)
 
 

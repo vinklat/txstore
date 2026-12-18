@@ -30,6 +30,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | -- | -- | -- |
 | `StorageException` | `txstore/base.py` | A backend operation, transaction, history, or lock step fails → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `StorageNotFoundException` | `txstore/base.py` | The named object is missing → [STORAGE.md](STORAGE.md#storage-abi); subclass of `StorageException`. |
+| `StorageLockTimeoutException` | `txstore/base.py` | The S3 history lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](STORAGE.md#locking); subclass of `StorageException`. |
 | `StorageTooLargeException` | `txstore/base.py` | An object read with `max_size` is larger → [STORAGE.md](STORAGE.md#storage-abi); subclass of `StorageException`. |
 | `StorageNotSupportedException` | `txstore/base.py` | A read-only, write-only, or non-transactional backend is asked for an operation it lacks → [STORAGE.md](STORAGE.md#backends); subclass of `StorageException` and `NotImplementedError`. |
 

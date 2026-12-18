@@ -241,24 +241,31 @@ def test_lock_timeout_exception_survives_copy_and_pickle(
 
 
 def test_s3_lock_live_body_is_never_broken(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    moto_server: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A lock still inside its TTL is waited for, then the acquire times out."""
+    """A lock still inside its TTL is waited for, then the acquire times out.
+
+    A prefixed root, so the timeout's key tells the S3 object key from the root-relative name.
+    """
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
     live = json.dumps(
         {"owner": "live", "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}
     ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, live)
 
-    with pytest.raises(
-        StorageLockTimeoutException, match="Timed out acquiring history lock"
-    ) as raised:
-        with history_lock(storage):
-            pass  # pragma: no cover - the acquire must never succeed
-    assert raised.value.key == storage._obj_full(LOCK_FILENAME)
+    with s3_bucket(moto_server, prefix="p") as storage:
+        storage._obj_put_reserved(LOCK_FILENAME, live)
 
-    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "live"
+        with pytest.raises(
+            StorageLockTimeoutException, match="Timed out acquiring history lock"
+        ) as raised:
+            with history_lock(storage):
+                pass  # pragma: no cover - the acquire must never succeed
+
+        assert raised.value.key == "p/" + LOCK_FILENAME
+        # No lock read failed, so there is nothing to chain from.
+        assert raised.value.__cause__ is None
+        assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "live"
 
 
 @pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])
@@ -327,12 +334,9 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
 
-    with pytest.raises(
-        StorageLockTimeoutException, match="Timed out acquiring history lock"
-    ) as raised:
+    with pytest.raises(StorageLockTimeoutException, match="Timed out acquiring history lock"):
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
-    assert raised.value.key == storage._obj_full(LOCK_FILENAME)
 
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 

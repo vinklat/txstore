@@ -160,6 +160,19 @@ class StorageFS(FootmarkMixin, Storage):
             raise StorageException(f"Error checking {full}: {exc}") from exc
         return True
 
+    def _obj_is_object(self, full: str) -> bool:
+        """Return True iff `full` is a regular file; a directory or a special file is no object.
+
+        One `os.stat`, so a permission or I/O failure → `StorageException` as in `_obj_exists`.
+        """
+        try:
+            mode = os.stat(full).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as exc:
+            raise StorageException(f"Error checking {full}: {exc}") from exc
+        return stat.S_ISREG(mode)
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff both paths name one file: a case or Unicode alias, or a hard link."""
         try:
@@ -367,7 +380,7 @@ class StorageFS(FootmarkMixin, Storage):
             StorageException: If the attributes cannot be read.
         """
         self._validate_path(path)
-        fpath = self._source_target(path)
+        fpath = self._existing_source(path)
         metadata: dict[str, Any] = {}
 
         with xattr_errors("read", path, fpath, not_found=True):
@@ -383,12 +396,12 @@ class StorageFS(FootmarkMixin, Storage):
     def exists(self, path: str) -> bool:
         """Return True iff an object exists at `path`, accounting for uncommitted changes.
 
-        A directory, the root ``""`` included, is no object, so it answers False; a staged write
-        is checked, not the original it shadows → [STORAGE.md](STORAGE.md#backend-specifics).
+        Anything but a regular file, the root ``""`` included, is no object, so it answers False
+        → [STORAGE.md](STORAGE.md#backend-specifics).
         """
         logger.debug("Checking existence: %s", path)
         self._validate_path(path)
-        return self._overlay_exists(path) and not os.path.isdir(self._source_target(path))
+        return self._overlay_exists(path)
 
     def get_stream(self, path: str) -> IO[bytes]:
         """Open `path` for streaming read.
@@ -416,6 +429,9 @@ class StorageFS(FootmarkMixin, Storage):
             raise StorageException(f"Permission denied: {path}") from exc
         except OSError as exc:
             self.metrics.read_errors_inc()
+            if os.path.isdir(fpath):
+                # A directory is no object, as `exists` answers → STORAGE.md#backend-specifics.
+                raise StorageNotFoundException(f"File not found: {path}") from exc
             raise StorageException(f"Error opening {path}: {exc}") from exc
         self.metrics.read_objects_inc()
         return cast(

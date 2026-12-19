@@ -144,9 +144,51 @@ def test_storage_fs_exists_false_for_a_directory_and_the_root(
     assert storage.exists("d/f")
 
 
+def test_storage_fs_exists_false_for_a_link_to_a_directory(storage: StorageFS) -> None:
+    storage.mkdir("d")
+    os.symlink(Path(storage.base_dir, "d"), Path(storage.base_dir, "link"))
+    assert not storage.exists("link")
+
+
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(lambda s: s.get("d"), id="get"),
+        pytest.param(lambda s: s.get_metadata("d"), id="get_metadata"),
+        pytest.param(lambda s: s.delete("d"), id="delete"),
+        pytest.param(lambda s: s.copy("d", "e"), id="copy"),
+    ],
+)
+def test_storage_fs_a_directory_is_not_found_as_exists_answers(
+    storage: StorageFS, in_transaction: bool, read: Callable[[StorageFS], object]
+) -> None:
+    """Reads and deletes agree with `exists`: a directory is no object → STORAGE.md."""
+    storage.put("d/x", b"x")
+    if in_transaction:
+        storage.transaction_begin()
+    assert not storage.exists("d")
+    with pytest.raises(StorageNotFoundException):
+        read(storage)
+
+
+def test_storage_fs_a_staged_write_onto_a_directory_is_refused_when_staged(
+    storage: StorageFS,
+) -> None:
+    storage.mkdir("d")
+    storage.transaction_begin()
+    with pytest.raises(StorageException, match="Not a regular file"):
+        storage.put("d", b"x")
+    assert storage.list() == []
+
+
 def test_storage_fs_exists_checks_a_staged_write_not_the_directory_it_shadows(
     storage: StorageFS,
 ) -> None:
+    """`mkdir` acts at once, so a directory lands on the original path of a staged write.
+
+    `exists` and `get` still see the staged write, as the overlay does → STORAGE.md#footmarks.
+    """
     storage.transaction_begin()
     storage.put("a", b"x")
     storage.mkdir("a")
@@ -169,6 +211,22 @@ def test_storage_fs_unreadable_parent_is_a_backend_error_not_a_missing_object(
     finally:
         locked.chmod(0o755)
     assert not isinstance(info.value, StorageNotFoundException)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("probe", ["_obj_exists", "_obj_is_object"])
+def test_storage_fs_existence_probes_raise_on_an_unreadable_parent(
+    storage: StorageFS, probe: str
+) -> None:
+    """Both probes read only "not found" as absence → STORAGE.md#backend-primitives."""
+    storage.put("locked/x", b"x")
+    locked = Path(storage.base_dir, "locked")
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(StorageException, match="Error checking"):
+            getattr(storage, probe)(storage._obj_full("locked/x"))
+    finally:
+        locked.chmod(0o755)
 
 
 def test_storage_fs_put_metrics(storage: StorageFS) -> None:

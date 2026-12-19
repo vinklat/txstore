@@ -298,6 +298,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff the backend object at `full` exists."""
         raise NotImplementedError
 
+    def _obj_is_object(self, full: str) -> bool:
+        """Return True iff `full` holds an object, not a container; defaults to `_obj_exists`.
+
+        Probes an original read or deleted as an object; footmark and backup probes keep
+        `_obj_exists` → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
+        return self._obj_exists(full)
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
 
@@ -524,7 +532,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         full = self._source_target(rel)
         # A redirect to the staged PUT footmark already found it, so only the original is probed.
-        if full == self._obj_full(rel) and not self._obj_exists(full):
+        if full == self._obj_full(rel) and not self._obj_is_object(full):
             raise StorageNotFoundException(f"Source object not found: {rel}")
         return full
 
@@ -536,7 +544,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
                 return False
             if self._obj_exists(self._add_footmark(full, ObjectOperation.PUT)):
                 return True
-        return self._obj_exists(full)
+        return self._obj_is_object(full)
 
     def _overlay_list(self) -> list[str]:
         """Relative paths of regular objects, as the active transaction sees them."""
@@ -607,14 +615,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(rel)
         full = self._obj_full(rel)
         if not self.in_transaction():
-            if not self._obj_exists(full):
+            if not self._obj_is_object(full):
                 raise StorageNotFoundException(f"Cannot delete non-existent object: {rel}")
             self._wrap(f"Failed to delete {rel}", self._obj_delete, full)
             return
 
         put_full = self._add_footmark(full, ObjectOperation.PUT)
         put_exists = self._obj_exists(put_full)
-        original_exists = self._obj_exists(full)
+        original_exists = self._obj_is_object(full)
         if not put_exists and not original_exists:
             raise StorageNotFoundException(f"Cannot delete non-existent object: {rel}")
 

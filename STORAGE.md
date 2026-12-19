@@ -77,7 +77,8 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | Backend | Rule |
 | -- | -- |
 | `fs` key layout | Key `k` lives at `join_path(root, k)`, the real path of `root/k`; paths and an octal `acl` → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `fs` `exists` | A directory, the root `""` included, → `False`; inside a transaction a staged write is checked, not the original it shadows. |
+| `fs` `exists` | Anything but a regular file, the root `""` included, → `False`; inside a transaction a staged write is checked, not the original it shadows. |
+| `fs` directory reads | `get`, `get_metadata`, `delete`, or `copy` of a directory → `StorageNotFoundException`, as `exists` answers. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` `exists` | Checks the exact key; the root `""` → `False`. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
@@ -208,7 +209,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Range | `seconds` within `0001-01-01T00:00:00Z`..`9999-12-31T23:59:59Z`, `0 <= nanos < 10^9`; outside → `ValueError`. |
 | `to_json()` | UTC RFC 3339 ending in `Z`, with 0, 3, 6, or 9 fraction digits: the fewest that represent `nanos` exactly. |
 | `from_json(text)` | ASCII only: date and time as zero-padded `YYYY-MM-DDTHH:MM:SS`, an optional `.` and 1 to 9 fraction digits, then `Z` or `±HH:MM` with hours `00`–`23` and minutes `00`–`59`; a lowercase `t`, trailing data, or anything else → `ValueError`. |
-| Frozen form | The text form is stored in history and the tokens are rebuilt from it on revert, so both functions match the protobuf `Timestamp` JSON mapping exactly and never change. |
+| Frozen form | History stores `to_json` text and revert rebuilds tokens from it, so `to_json` output, and the instant `from_json` gives every text history `load` accepts, never change. `to_json` matches the protobuf `Timestamp` JSON mapping; `from_json` is stricter → `from_json(text)` row. |
 | `now()` | Current UTC time at microsecond precision. |
 
 ### Backend primitives
@@ -226,6 +227,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike. |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
+| `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read or deleted as an object; footmark and backup probes keep `_obj_exists`. Defaults to `_obj_exists`; FS answers `True` for a regular file only. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
 | `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
@@ -268,7 +270,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | -- | -- |
 | Non-`FootmarkMixin` storage | Complete no-op; the body runs without a transaction. Capability test → [Transactions](#transactions). |
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
-| Interrupted discard | A `KeyboardInterrupt` or `SystemExit` raised by the discard abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
+| Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |

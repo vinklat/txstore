@@ -315,7 +315,7 @@ class TransactionHistory:
 
         Raises:
             StorageTooLargeException: If a non-transactional storage serves a file larger than
-                64 MiB → [VALIDATION.md](VALIDATION.md#read-size-cap).
+                the history cap → [VALIDATION.md](VALIDATION.md#read-size-cap).
             StorageException: If the file exists but is malformed. Every transactional write
                 reads the history before beginning, so this aborts it before any change is
                 staged → [STORAGE.md](STORAGE.md#failure-semantics).

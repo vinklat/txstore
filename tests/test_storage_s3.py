@@ -358,6 +358,15 @@ def test_storage_s3_exists_false_for_the_root(storage: StorageS3) -> None:
     assert not storage.exists("")
 
 
+def test_storage_s3_exists_false_for_a_prefixed_root_beside_a_folder_marker(
+    moto_server: str,
+) -> None:
+    """The root names no object, even where a `<prefix>/` key would answer a HEAD."""
+    with s3_bucket(moto_server, prefix="a") as storage:
+        storage._s3_client.object_put(storage.bucket, "a/", b"")
+        assert not storage.exists("")
+
+
 def test_storage_s3_get_missing_raises(storage: StorageS3) -> None:
     with pytest.raises(StorageNotFoundException, match="not found"):
         storage.get("missing.txt")

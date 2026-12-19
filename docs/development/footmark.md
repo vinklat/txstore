@@ -25,9 +25,10 @@ Rules are owned by [STORAGE.md](../../STORAGE.md#footmarks) and
 - Tokens are not stored. The history keeps `{id, timestamp}` and revert rebuilds the tokens, so the
   bytes for a given `(id, timestamp, op)` must never change: a different encoding would make every
   existing footmark unreachable.
-- The timestamp text is part of that input. `Timestamp.to_json` and `from_json` reproduce the
-  protobuf `Timestamp` JSON mapping, including its quirks (a trailing `.` without digits parses,
-  `±HH:MM` offsets are accepted, output always ends in `Z`).
+- The timestamp text is part of that input. `Timestamp.to_json` writes what the protobuf `Timestamp`
+  JSON mapping writes (output always ends in `Z`). `from_json` accepts `±HH:MM` offsets like
+  protobuf, but refuses unpadded fields and a `.` without digits, as history `load` always did →
+  [STORAGE.md](../../STORAGE.md#timestamps).
 - The decoder follows proto3 so that tokens written by any protobuf implementation parse; it is
   stricter only where protobuf would accept groups, which no footmark contains.
 - `parse_footmark_token` decides what the orphan sweep deletes, so every ambiguity rejects: bad
@@ -42,10 +43,11 @@ Rules are owned by [STORAGE.md](../../STORAGE.md#footmarks) and
 ## Testing notes
 
 `tests/test_footmark.py` covers token round trips, every `parse_footmark_token` rejection, and the
-`footmark_path` / `split_footmark_path` round trip. `tests/test_footmark_wire.py` and
-`tests/test_timestamp.py` hold golden vectors captured once from a protobuf runtime; they need no
-protobuf to run. Before changing either module, re-run a differential fuzz against a protobuf
-runtime outside the test suite.
+`footmark_path` / `split_footmark_path` round trip. `tests/test_footmark_wire.py` and the `TO_JSON`
+and `FROM_JSON_OK` vectors in `tests/test_timestamp.py` were captured once from a protobuf runtime;
+`FROM_JSON_BAD` also lists text protobuf accepts and txstore refuses. They need no protobuf to run.
+Before changing either module, re-run a differential fuzz against a protobuf runtime outside the
+test suite, expecting differences only where `from_json` is stricter.
 
 ## Related contracts
 

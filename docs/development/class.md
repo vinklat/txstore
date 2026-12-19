@@ -36,8 +36,9 @@ owned by [STORAGE.md](../../STORAGE.md), except the HTTP redirect policy and rea
   [STORAGE.md](../../STORAGE.md#backend-primitives); FS overrides it to resolve symlinks and refuse
   the root → [VALIDATION.md](../../VALIDATION.md#filename-safety).
 - `format()` differs per backend on purpose: deleting a local tree is too easy to misuse, while
-  recreating a bucket is the S3-native reset, refused when a prefix is set since the bucket holds
-  keys outside the root → [STORAGE.md](../../STORAGE.md#backends).
+  recreating a bucket is the S3-native reset; with a prefix, `format()` and `delete_bucket()` are
+  refused, since the bucket holds keys outside the root →
+  [STORAGE.md](../../STORAGE.md#backend-specifics).
 - `StorageS3.put_stream` keeps the ABI signature; the post-write public probe is a constructor flag,
   not a write argument → [STORAGE.md](../../STORAGE.md#s3-acl-rules).
 - `StorageHTTP` exposes `base_url`, `verify`, and `redirects` as read-only properties, unlike the

@@ -1,7 +1,8 @@
 """`txstore.Timestamp`: frozen RFC 3339 form and parsing grammar.
 
 History records store `Timestamp.to_json()` and revert rebuilds footmarks from it, so the vectors
-below are fixed: they match the protobuf ``Timestamp`` JSON mapping footmark data was written with.
+below are fixed. `TO_JSON` and `FROM_JSON_OK` match the protobuf ``Timestamp`` JSON mapping;
+`FROM_JSON_BAD` also holds text protobuf accepts and the strict grammar refuses.
 """
 
 from __future__ import annotations
@@ -83,8 +84,21 @@ def test_from_json_rejects_a_non_string() -> None:
 
 @pytest.mark.parametrize("text", FROM_JSON_BAD)
 def test_from_json_rejects(text: str) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011 - strptime, int() and range errors differ
+    with pytest.raises(ValueError, match="timestamp"):
         Timestamp.from_json(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        pytest.param("2024-01-01T00:00:00", "then Z or ±HH:MM", id="no-offset"),
+        pytest.param("2024-02-30T00:00:00Z", "names no real date or time", id="no-real-date"),
+    ],
+)
+def test_from_json_names_the_text_it_refuses(text: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message) as excinfo:
+        Timestamp.from_json(text)
+    assert repr(text) in str(excinfo.value)
 
 
 @pytest.mark.parametrize(("seconds", "nanos", "text"), TO_JSON)

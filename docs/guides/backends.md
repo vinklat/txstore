@@ -70,6 +70,8 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   as on S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes
   and removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
 - `format()` is refused: remove the directory yourself.
+- `exists()` answers `False` for anything but a regular file, the root included, and reading a
+  directory raises `StorageNotFoundException` → [STORAGE.md](../../STORAGE.md#backend-specifics).
 
 ## Errors you will see
 

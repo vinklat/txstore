@@ -745,5 +745,6 @@ class StorageS3(FootmarkMixin, Storage):
             StorageException: If a prefix is set: the reset would also delete every key outside
                 it → [STORAGE.md](STORAGE.md#backend-specifics).
         """
+        # delete_bucket() refuses a prefixed storage → STORAGE.md#backend-specifics.
         self.delete_bucket()
         self.create_bucket()

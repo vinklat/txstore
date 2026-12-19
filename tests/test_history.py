@@ -98,6 +98,7 @@ def test_load_reads_a_non_transactional_storage_through_get() -> None:
     storage = StorageHTTP(_MIRROR)
     with patch.object(storage, "get", wraps=storage.get) as get:
         assert [m.id for m in TransactionHistory(storage).load()] == [3]
+    # A literal, not the constant: it pins the 64 MiB cap VALIDATION.md#read-size-cap states.
     get.assert_called_once_with(HISTORY_FILENAME, max_size=64 * 1024 * 1024)
 
 
@@ -301,8 +302,19 @@ def test_append_preserves_existing(storage: StorageFS, history: TransactionHisto
         "",
         "not-a-timestamp",
         "2026-13-01T00:00:00Z",
+        "2026-1-8T1:2:3Z",
+        "2026-06-08T10:15:30.Z",
     ],
-    ids=["control-char", "trailing-newline", "space-separator", "empty", "garbage", "month-13"],
+    ids=[
+        "control-char",
+        "trailing-newline",
+        "space-separator",
+        "empty",
+        "garbage",
+        "month-13",
+        "unpadded",
+        "bare-dot",
+    ],
 )
 def test_load_rejects_an_invalid_stored_timestamp(storage: StorageFS, bad_ts: str) -> None:
     seed_history(storage, [{"id": 1, "timestamp": bad_ts}])
@@ -347,15 +359,6 @@ def test_record_to_model_regenerates_footmarks() -> None:
     model = TransactionHistory.record_to_model(record)
 
     assert model == TransactionModel(7, ts)
-
-
-def test_load_rejects_a_timestamp_that_is_no_real_instant(
-    storage: StorageFS, history: TransactionHistory
-) -> None:
-    """The RFC 3339 regex admits month 13; the parse every record passes on load does not."""
-    seed_history(storage, [{"id": 1, "timestamp": "2000-13-45T99:99:99Z"}])
-    with pytest.raises(StorageException, match="malformed transaction timestamp"):
-        history.load()
 
 
 def test_record_to_model_roundtrips_with_append(history: TransactionHistory) -> None:
@@ -935,13 +938,6 @@ def test_select_expired_refuses_a_naive_now() -> None:
         HistoryRetention(keep=1, max_age_days=90).select_expired([], now=naive)
 
 
-def test_prune_refuses_a_naive_now(storage: StorageFS) -> None:
-    history = TransactionHistory(storage)
-    naive = datetime(2026, 1, 1)  # noqa: DTZ001
-    with pytest.raises(ValueError, match="timezone-aware"):
-        history.prune(HistoryRetention(keep=1, max_age_days=90), now=naive)
-
-
 def test_prune_refuses_a_naive_now_before_any_io(storage: StorageFS) -> None:
     """Checked before the lock and the history read → `VALIDATION.md#history-retention`."""
     history = TransactionHistory(storage)
@@ -1156,7 +1152,7 @@ def test_prune_of_a_malformed_history_fails_before_touching_anything(storage: St
     """A record that is no real instant fails the load: the real run fails as the dry run does."""
     old_model = commit_transaction(storage, "old.deb", b"old")
     history = TransactionHistory(storage)
-    # The regex `load` applies admits month 13; `record_to_model` does not.
+    # Month 13 names no real instant, so `load` rejects the record.
     seed_history(
         storage, [transaction_record(old_model), {"id": 9, "timestamp": "2026-13-45T99:99:99Z"}]
     )

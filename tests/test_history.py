@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -105,7 +105,7 @@ def test_load_reads_a_non_transactional_storage_through_get() -> None:
 @responses.activate
 def test_load_refuses_an_oversize_http_history(monkeypatch: pytest.MonkeyPatch) -> None:
     """An HTTP origin txstore does not write is read with a cap → `VALIDATION.md#read-size-cap`."""
-    monkeypatch.setattr(history_module, "_NON_TRANSACTIONAL_HISTORY_MAX_BYTES", 8)
+    monkeypatch.setattr(history_module, "_UNTRUSTED_HISTORY_MAX_BYTES", 8)
     responses.add(responses.GET, f"{_MIRROR}/.transactions.json", body=b"[" + b" " * 16 + b"]")
     with pytest.raises(StorageTooLargeException, match=r"\.transactions\.json is larger than 8"):
         TransactionHistory(StorageHTTP(_MIRROR)).load()
@@ -931,23 +931,33 @@ def test_select_expired_honours_an_explicit_now(
     assert retention.select_expired(records, now=past) == []
 
 
-def test_select_expired_refuses_a_naive_now() -> None:
+_BAD_NOW = [
+    pytest.param(datetime(2026, 1, 1), "timezone-aware", id="naive"),  # noqa: DTZ001
+    pytest.param("2026-01-01", "must be a datetime", id="str"),
+    pytest.param(0, "must be a datetime", id="int"),
+    pytest.param(date(2026, 1, 1), "must be a datetime", id="date"),
+]
+
+
+@pytest.mark.parametrize(("now", "message"), _BAD_NOW)
+def test_select_expired_refuses_a_bad_now(now: object, message: str) -> None:
     """Refused before any comparison, so even an empty history fails → VALIDATION.md."""
-    naive = datetime(2026, 1, 1)  # noqa: DTZ001
-    with pytest.raises(ValueError, match="timezone-aware"):
-        HistoryRetention(keep=1, max_age_days=90).select_expired([], now=naive)
+    with pytest.raises(ValueError, match=message):
+        HistoryRetention(keep=1, max_age_days=90).select_expired([], now=now)  # type: ignore[arg-type]
 
 
-def test_prune_refuses_a_naive_now_before_any_io(storage: StorageFS) -> None:
+@pytest.mark.parametrize(("now", "message"), _BAD_NOW)
+def test_prune_refuses_a_bad_now_before_any_io(
+    storage: StorageFS, now: object, message: str
+) -> None:
     """Checked before the lock and the history read → `VALIDATION.md#history-retention`."""
     history = TransactionHistory(storage)
-    naive = datetime(2026, 1, 1)  # noqa: DTZ001
     with (
         patch.object(storage, "_obj_lock", side_effect=AssertionError("lock taken")),
         patch.object(history, "load", side_effect=AssertionError("history read")),
-        pytest.raises(ValueError, match="timezone-aware"),
+        pytest.raises(ValueError, match=message),
     ):
-        history.prune(HistoryRetention(keep=1, max_age_days=90), now=naive)
+        history.prune(HistoryRetention(keep=1, max_age_days=90), now=now)  # type: ignore[arg-type]
 
 
 def test_prune_rewrites_history_and_forgets_footmarks(storage: StorageFS) -> None:

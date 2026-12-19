@@ -1,8 +1,8 @@
 """Post-write public-ACL probe for `StorageS3`.
 
-`is_public` reads an object's live grants, retried with back-off; exhaustion, a 403, or a 404
-raises `StorageException` rather than reporting a missing grant
-→ [STORAGE.md](STORAGE.md#s3-acl-rules).
+`is_public` reads an object's live grants, retried with back-off; a 404 raises
+`StorageNotFoundException`, and exhaustion or a 403 raises `StorageException`, rather than
+reporting a missing grant → [STORAGE.md](STORAGE.md#s3-acl-rules).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import time
 
 from txstore._s3_client import S3_BACKEND_ERRORS, S3Client, grants_all_users_read
 from txstore._s3_errors import is_s3_access_denied, is_s3_not_found
-from txstore.base import StorageException
+from txstore.base import StorageException, StorageNotFoundException
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -31,7 +31,8 @@ def is_public(s3_client: S3Client, bucket: str, full_key: str) -> bool:
     at once.
 
     Raises:
-        StorageException: On a 403 or 404, or on backend errors after all retries.
+        StorageNotFoundException: On a 404.
+        StorageException: On a 403, or on backend errors after all retries.
     """
     last_exc: Exception | None = None
     for attempt in range(1, _ACL_PROBE_ATTEMPTS + 1):
@@ -39,7 +40,9 @@ def is_public(s3_client: S3Client, bucket: str, full_key: str) -> bool:
             grants = s3_client.object_get_acl(bucket, full_key)
             break
         except S3_BACKEND_ERRORS as exc:
-            if is_s3_access_denied(exc) or is_s3_not_found(exc):
+            if is_s3_not_found(exc):
+                raise StorageNotFoundException(f"S3 object not found: {full_key}") from exc
+            if is_s3_access_denied(exc):
                 raise StorageException(f"Error reading ACL {full_key}: {exc}") from exc
             last_exc = exc
             if attempt < _ACL_PROBE_ATTEMPTS:

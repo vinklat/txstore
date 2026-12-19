@@ -67,7 +67,6 @@ def test_not_found_rejects_an_empty_response() -> None:
 
 
 def test_not_found_rejects_what_is_not_a_client_error() -> None:
-    assert is_s3_not_found(None) is False
     assert is_s3_not_found(OSError("connection reset")) is False
 
 

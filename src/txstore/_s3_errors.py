@@ -24,7 +24,7 @@ def _code_and_status(exc: ClientError) -> tuple[str, int | None]:
     return code, exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
 
 
-def is_s3_not_found(exc: BaseException | None) -> bool:
+def is_s3_not_found(exc: BaseException) -> bool:
     """Return True iff *exc* is an S3 not-found / missing-key error.
 
     Accepts the usual botocore ``Error.Code`` values and a bare HTTP 404

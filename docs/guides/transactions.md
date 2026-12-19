@@ -23,7 +23,8 @@ with maybe_transaction(storage, HistoryRetention.from_env()):
 
 - On success the transaction commits and, if it changed anything, is recorded in the history.
 - On an exception the staged writes are discarded and the exception propagates unchanged, unless the
-  discard itself is interrupted (Ctrl-C), which then propagates instead.
+  discard itself is interrupted (Ctrl-C), which then propagates instead →
+  [STORAGE.md](../../STORAGE.md#failure-semantics).
 - On a backend without transactions (HTTP, null) the body simply runs.
 - Writers on the same storage root are serialized by a lock for the whole block →
   [history.md](history.md).

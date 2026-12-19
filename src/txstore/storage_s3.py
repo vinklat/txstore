@@ -431,6 +431,7 @@ class StorageS3(FootmarkMixin, Storage):
         other read does → [STORAGE.md](STORAGE.md#s3-acl-rules).
 
         Raises:
+            StorageNotFoundException: If `path` is missing or the root `""`.
             StorageException: If the grant is missing, the probe fails, or `path` is marked for
                 deletion in the active transaction.
         """
@@ -483,10 +484,10 @@ class StorageS3(FootmarkMixin, Storage):
     def exists(self, path: str) -> bool:
         """Return True iff `path` exists in the bucket; the root ``""`` names no object → False.
 
-        → [STORAGE.md](STORAGE.md#backend-specifics).
+        → [STORAGE.md](STORAGE.md#storage-abi).
         """
         logger.debug("S3 EXISTS %s...", path)
-        return path != "" and self._overlay_exists(path)
+        return self._overlay_exists(path)
 
     def get_stream(self, path: str) -> IO[bytes]:
         """Open a streaming read of `path`; a read failure → `StorageException`.
@@ -727,11 +728,7 @@ class StorageS3(FootmarkMixin, Storage):
             StorageException: If a prefix is set: the bucket also holds every key outside it
                 → [STORAGE.md](STORAGE.md#backend-specifics).
         """
-        if self.prefix is not None:
-            raise StorageException(
-                f"Refusing to delete bucket {self.bucket} from a prefixed storage: it would "
-                f"also delete every key outside {self.prefix}/"
-            )
+        self._refuse_prefixed("delete bucket")
         if not self.exists_bucket():
             return
         logger.debug("Delete S3 bucket %s.", self.bucket)
@@ -745,6 +742,18 @@ class StorageS3(FootmarkMixin, Storage):
             StorageException: If a prefix is set: the reset would also delete every key outside
                 it → [STORAGE.md](STORAGE.md#backend-specifics).
         """
-        # delete_bucket() refuses a prefixed storage → STORAGE.md#backend-specifics.
+        self._refuse_prefixed("format")
         self.delete_bucket()
         self.create_bucket()
+
+    def _refuse_prefixed(self, op: str) -> None:
+        """Refuse a whole-bucket `op` on a prefixed storage → STORAGE.md#backend-specifics.
+
+        Raises:
+            StorageException: If a prefix is set: the bucket also holds every key outside it.
+        """
+        if self.prefix is not None:
+            raise StorageException(
+                f"Refusing to {op} {self.bucket} from a prefixed storage: it would also delete "
+                f"every key outside {self.prefix}/"
+            )

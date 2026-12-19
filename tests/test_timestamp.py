@@ -38,32 +38,37 @@ FROM_JSON_OK = [
     ("9999-12-31T23:59:59.999999999Z", 253402300799, 999999999),
 ]
 
+# The rule each text breaks, so a row refused for another reason fails its test.
+_GRAMMAR = "is not YYYY"
+_NO_DATE = "names no real date"
+_RANGE = "outside"
+
 FROM_JSON_BAD = [
-    "2026-06-08T10:15:30",
-    "2026-06-08t10:15:30Z",
-    "2026-13-01T00:00:00Z",
-    "2026-06-08T10:15:30ZZ",
-    "2026-06-08T10:15:30.1234567890Z",
-    "2026-06-08T10:15:30.0000000001Z",
-    "2026-06-08T10:15:30.00000000000Z",
-    "2026-06-08T10:15:30+0200",
-    "2026-06-08 10:15:30Z",
-    "",
-    "garbage",
-    "2026-06-08T10:15:30.abcZ",
-    "9999-12-31T23:59:59-01:00",
-    "2026-06-08T10:15:30.1_5Z",
-    "2026-06-08T10:15:30.e5Z",
-    "2026-06-08T10:15:30+1:2",
-    "2026-06-08T10:15:30+ 1:00",
-    "2026-06-08T10:15:30+-1:00",
-    "2026-06-08T10:15:30+24:00",
-    "2026-06-08T10:15:30+99:99",
-    "\u0662026-06-08T10:15:30Z",
-    "2026-06-08T10:15:30.\u0661Z",
-    "2026-1-8T1:2:3Z",
-    "2026-06-08T10:15:30.Z",
-    "+2026-06-08T10:15:30Z",
+    ("2026-06-08T10:15:30", _GRAMMAR),
+    ("2026-06-08t10:15:30Z", _GRAMMAR),
+    ("2026-13-01T00:00:00Z", _NO_DATE),
+    ("2026-06-08T10:15:30ZZ", _GRAMMAR),
+    ("2026-06-08T10:15:30.1234567890Z", _GRAMMAR),
+    ("2026-06-08T10:15:30.0000000001Z", _GRAMMAR),
+    ("2026-06-08T10:15:30.00000000000Z", _GRAMMAR),
+    ("2026-06-08T10:15:30+0200", _GRAMMAR),
+    ("2026-06-08 10:15:30Z", _GRAMMAR),
+    ("", _GRAMMAR),
+    ("garbage", _GRAMMAR),
+    ("2026-06-08T10:15:30.abcZ", _GRAMMAR),
+    ("9999-12-31T23:59:59-01:00", _RANGE),
+    ("2026-06-08T10:15:30.1_5Z", _GRAMMAR),
+    ("2026-06-08T10:15:30.e5Z", _GRAMMAR),
+    ("2026-06-08T10:15:30+1:2", _GRAMMAR),
+    ("2026-06-08T10:15:30+ 1:00", _GRAMMAR),
+    ("2026-06-08T10:15:30+-1:00", _GRAMMAR),
+    ("2026-06-08T10:15:30+24:00", _GRAMMAR),
+    ("2026-06-08T10:15:30+99:99", _GRAMMAR),
+    ("\u0662026-06-08T10:15:30Z", _GRAMMAR),
+    ("2026-06-08T10:15:30.\u0661Z", _GRAMMAR),
+    ("2026-1-8T1:2:3Z", _GRAMMAR),
+    ("2026-06-08T10:15:30.Z", _GRAMMAR),
+    ("+2026-06-08T10:15:30Z", _GRAMMAR),
 ]
 
 
@@ -82,9 +87,9 @@ def test_from_json_rejects_a_non_string() -> None:
         Timestamp.from_json(123)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("text", FROM_JSON_BAD)
-def test_from_json_rejects(text: str) -> None:
-    with pytest.raises(ValueError, match="timestamp"):
+@pytest.mark.parametrize(("text", "reason"), FROM_JSON_BAD)
+def test_from_json_rejects(text: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
         Timestamp.from_json(text)
 
 

@@ -44,9 +44,10 @@ _HISTORY_RECOVERY_HINT = (
     "(transactions already committed become unrevertable)"
 )
 
-# Largest history `load` reads from a non-transactional storage (`StorageHTTP`), an origin
-# txstore does not write → [VALIDATION.md](VALIDATION.md#read-size-cap).
-_NON_TRANSACTIONAL_HISTORY_MAX_BYTES = 64 * 1024 * 1024
+# Largest history `load` reads from an origin txstore does not write: a non-transactional
+# storage, in practice `StorageHTTP`. It bounds bytes, not the parsed size
+# → [VALIDATION.md](VALIDATION.md#read-size-cap).
+_UNTRUSTED_HISTORY_MAX_BYTES = 64 * 1024 * 1024
 
 # Retention defaults → [CONFIG.md](CONFIG.md#history-retention).
 HISTORY_KEEP_DEFAULT = 20
@@ -63,15 +64,21 @@ def _malformed(field: str, value: object) -> StorageException:
 
 
 def _check_now(now: datetime | None) -> None:
-    """Refuse a naive expiry reference time → [VALIDATION.md](VALIDATION.md#history-retention).
+    """Refuse an expiry reference time that is naive or no `datetime`.
+
+    → [VALIDATION.md](VALIDATION.md#history-retention).
 
     Record timestamps are timezone-aware, and comparing a naive datetime with them raises
     `TypeError` only once a record is old enough to be compared.
 
     Raises:
-        ValueError: If *now* is a datetime without a UTC offset.
+        ValueError: If *now* is not a datetime, or one without a UTC offset.
     """
-    if now is not None and now.utcoffset() is None:
+    if now is None:
+        return
+    if not isinstance(now, datetime):
+        raise ValueError(f"history expiry time must be a datetime, got {type(now).__name__}")
+    if now.utcoffset() is None:
         raise ValueError(f"history expiry time must be timezone-aware, got {now!r}")
 
 
@@ -326,9 +333,7 @@ class TransactionHistory:
                 return []
         else:
             try:
-                raw = self._storage.get(
-                    HISTORY_FILENAME, max_size=_NON_TRANSACTIONAL_HISTORY_MAX_BYTES
-                )
+                raw = self._storage.get(HISTORY_FILENAME, max_size=_UNTRUSTED_HISTORY_MAX_BYTES)
             except StorageNotFoundException:
                 return []
         try:
@@ -628,11 +633,10 @@ def maybe_transaction(
                 storage.transaction_discard()
             except Exception:
                 logger.exception("Failed to discard transaction during rollback")
+            finally:
+                # A failed or interrupted discard must not leave the instance stuck in the
+                # transaction; after a clean discard nothing is active and this changes nothing.
                 storage._transaction_abandon()
-            except BaseException:
-                # An interrupt mid-discard must not leave the instance stuck in the transaction.
-                storage._transaction_abandon()
-                raise
             raise
         # The commit hook, not `transaction_commit`: it also returns the listing the prune
         # reuses → [STORAGE.md](STORAGE.md#backend-primitives). A failed commit is abandoned,

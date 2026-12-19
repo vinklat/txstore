@@ -28,6 +28,7 @@ from helpers.storage import FailingStream, Pipe, deadline
 from urllib3.exceptions import ProtocolError
 
 from txstore import (
+    ObjectOperation,
     StorageException,
     StorageFS,
     StorageNotFoundException,
@@ -152,7 +153,7 @@ def test_storage_fs_exists_false_for_a_link_to_a_directory(storage: StorageFS) -
 
 @pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
 @pytest.mark.parametrize(
-    "read",
+    "call",
     [
         pytest.param(lambda s: s.get("d"), id="get"),
         pytest.param(lambda s: s.get_metadata("d"), id="get_metadata"),
@@ -161,7 +162,7 @@ def test_storage_fs_exists_false_for_a_link_to_a_directory(storage: StorageFS) -
     ],
 )
 def test_storage_fs_a_directory_is_not_found_as_exists_answers(
-    storage: StorageFS, in_transaction: bool, read: Callable[[StorageFS], object]
+    storage: StorageFS, in_transaction: bool, call: Callable[[StorageFS], object]
 ) -> None:
     """Reads and deletes agree with `exists`: a directory is no object → STORAGE.md."""
     storage.put("d/x", b"x")
@@ -169,10 +170,33 @@ def test_storage_fs_a_directory_is_not_found_as_exists_answers(
         storage.transaction_begin()
     assert not storage.exists("d")
     with pytest.raises(StorageNotFoundException):
-        read(storage)
+        call(storage)
 
 
-def test_storage_fs_a_staged_write_onto_a_directory_is_refused_when_staged(
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda s: s.add_metadata("d", {"k": "v"}), id="add_metadata"),
+        pytest.param(lambda s: s.delete_metadata("d"), id="delete_metadata"),
+        pytest.param(lambda s: s.delete_metadata_fields("d", ["k"]), id="delete_metadata_fields"),
+    ],
+)
+def test_storage_fs_metadata_of_a_directory_is_refused_as_exists_answers(
+    storage: StorageFS, in_transaction: bool, call: Callable[[StorageFS], object]
+) -> None:
+    """A directory is no object, so its xattrs stay as they were → STORAGE.md#storage-abi."""
+    storage.put("d/x", b"x")
+    directory = str(Path(storage.base_dir, "d"))
+    xattr.set(directory, "k", "before", namespace=xattr.NS_USER)
+    if in_transaction:
+        storage.transaction_begin()
+    with pytest.raises(StorageException, match="does not exist"):
+        call(storage)
+    assert xattr.get_all(directory, namespace=xattr.NS_USER) == [(b"k", b"before")]
+
+
+def test_storage_fs_a_staged_write_onto_a_directory_is_refused(
     storage: StorageFS,
 ) -> None:
     storage.mkdir("d")
@@ -253,14 +277,46 @@ def test_storage_fs_put_stream_then_get_stream(storage: StorageFS) -> None:
         assert fp.read() == b"streamed"
 
 
-@pytest.mark.parametrize("read", ["get", "get_stream"])
-def test_storage_fs_read_refuses_a_fifo_object(storage: StorageFS, read: str) -> None:
-    """A FIFO planted as an object fails the read instead of blocking the reader."""
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda s: s.get("obj"), id="get"),
+        pytest.param(lambda s: s.get_stream("obj"), id="get_stream"),
+        pytest.param(lambda s: s.get_metadata("obj"), id="get_metadata"),
+        pytest.param(lambda s: s.delete("obj"), id="delete"),
+        pytest.param(lambda s: s.copy("obj", "dst"), id="copy"),
+    ],
+)
+def test_storage_fs_a_fifo_is_not_found_as_exists_answers(
+    storage: StorageFS, in_transaction: bool, call: Callable[[StorageFS], object]
+) -> None:
+    """A FIFO planted as an object is no object, and never blocks the caller → STORAGE.md."""
     Path(storage.base_dir).mkdir(parents=True, exist_ok=True)
     os.mkfifo(Path(storage.base_dir, "obj"))
+    if in_transaction:
+        storage.transaction_begin()
 
-    with deadline(5), pytest.raises(StorageException, match="Not a regular file"):
+    with deadline(5):
+        assert not storage.exists("obj")
+        with pytest.raises(StorageNotFoundException):
+            call(storage)
+
+
+@pytest.mark.parametrize("read", ["get", "get_stream"])
+def test_storage_fs_a_staged_write_swapped_for_a_fifo_stays_a_backend_error(
+    storage: StorageFS, read: str
+) -> None:
+    """Only an original that is no file is missing; a broken PUT footmark is a failure."""
+    storage.transaction_begin()
+    storage.put("obj", b"staged")
+    footmark = Path(storage._add_footmark(storage._obj_full("obj"), ObjectOperation.PUT))
+    footmark.unlink()
+    os.mkfifo(footmark)
+
+    with deadline(5), pytest.raises(StorageException, match="Not a regular file") as info:
         getattr(storage, read)("obj")
+    assert not isinstance(info.value, StorageNotFoundException)
 
 
 def test_storage_fs_history_load_refuses_a_fifo_history_file(storage: StorageFS) -> None:

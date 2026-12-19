@@ -45,7 +45,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | `ValueError` | Invalid canned ACL → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
 | `ValueError` | Invalid redirect allow-list or allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `ValueError` | Invalid environment value → [VALIDATION.md](VALIDATION.md#environment-values). |
-| `ValueError` | Out-of-range retention, or a naive `now` passed to `select_expired` or `prune` → [VALIDATION.md](VALIDATION.md#history-retention). |
+| `ValueError` | Out-of-range retention, or a naive or non-`datetime` `now` passed to `select_expired` or `prune` → [VALIDATION.md](VALIDATION.md#history-retention). |
 | `ValueError` | Invalid `max_size` passed to a capped read → [VALIDATION.md](VALIDATION.md#read-size-cap). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a non-`fs` `get_stream` body → [STORAGE.md](STORAGE.md#storage-abi); also a `ValueError`. |
 | `ValueError` | Out-of-range timestamp passed to `Timestamp`; one in a history record raises `StorageException` instead → [STORAGE.md](STORAGE.md#timestamps). |

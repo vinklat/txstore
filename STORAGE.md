@@ -23,7 +23,8 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_stream` seeking | Only an `fs` stream seeks and has `tell` and `fileno`. |
 | `seek`, `tell`, or `fileno` on a non-`fs` stream | → `io.UnsupportedOperation`, as on an unseekable `io` stream. |
 | `get_stream` iteration | Yields lines, as any binary `io` stream does; read a binary body in chunks with `read(n)`. |
-| `exists(path)` | Object existence probe; backend errors other than "not found" → `StorageException`; directory and root answers → [Backend specifics](#backend-specifics). |
+| `exists(path)` | Object existence probe; backend errors other than "not found" → `StorageException`; directory answers → [Backend specifics](#backend-specifics). |
+| Root `""` on a transactional backend | Names no object: `exists` → `False`; `get`, `get_stream`, `get_metadata`, a `copy` or `move` source, and `verify_public` → `StorageNotFoundException`; a mutator → `StorageException`. |
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
@@ -77,13 +78,14 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | Backend | Rule |
 | -- | -- |
 | `fs` key layout | Key `k` lives at `join_path(root, k)`, the real path of `root/k`; paths and an octal `acl` → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `fs` `exists` | Anything but a regular file, the root `""` included, → `False`; inside a transaction a staged write is checked, not the original it shadows. |
-| `fs` directory reads | `get`, `get_metadata`, `delete`, or `copy` of a directory → `StorageNotFoundException`, as `exists` answers. |
+| `fs` `exists` | Anything but a regular file, the root `""` included, → `False`. |
+| `fs` non-file objects | `get`, `get_stream`, `get_metadata`, `delete`, or a `copy` source that is a directory, FIFO, or device → `StorageNotFoundException`, as `exists` answers. |
+| `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
-| `s3` `exists` | Checks the exact key; the root `""` → `False`. |
+| `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` consistency | The endpoint gives strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
+| `s3` consistency | Use an endpoint with strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` `exists` | Any 2xx answer to `HEAD` → `True`, so the base URL (`""`) or a directory index can answer `True`; HTTP has no directories. |
@@ -209,7 +211,8 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Range | `seconds` within `0001-01-01T00:00:00Z`..`9999-12-31T23:59:59Z`, `0 <= nanos < 10^9`; outside → `ValueError`. |
 | `to_json()` | UTC RFC 3339 ending in `Z`, with 0, 3, 6, or 9 fraction digits: the fewest that represent `nanos` exactly. |
 | `from_json(text)` | ASCII only: date and time as zero-padded `YYYY-MM-DDTHH:MM:SS`, an optional `.` and 1 to 9 fraction digits, then `Z` or `±HH:MM` with hours `00`–`23` and minutes `00`–`59`; a lowercase `t`, trailing data, or anything else → `ValueError`. |
-| Frozen form | History stores `to_json` text and revert rebuilds tokens from it, so `to_json` output, and the instant `from_json` gives every text history `load` accepts, never change. `to_json` matches the protobuf `Timestamp` JSON mapping; `from_json` is stricter → `from_json(text)` row. |
+| Frozen form | History stores `to_json` text and revert rebuilds tokens from it, so `to_json` output, and the instant `from_json` gives every text history `load` accepts, never change. |
+| Protobuf mapping | `to_json` matches the protobuf `Timestamp` JSON mapping; `from_json` is stricter, per the `from_json(text)` row. |
 | `now()` | Current UTC time at microsecond precision. |
 
 ### Backend primitives
@@ -227,7 +230,8 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike. |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
-| `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read or deleted as an object; footmark and backup probes keep `_obj_exists`. Defaults to `_obj_exists`; FS answers `True` for a regular file only. |
+| `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
+| `_obj_exists` callers | Footmark probes and the write backup, so a write onto a container fails the backup copy at staging, not at commit. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
 | `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
@@ -345,7 +349,7 @@ arguments or variables → [CONFIG.md](CONFIG.md#history-retention); values →
 | Auto-prune failure | Logged and swallowed: the commit is already durable. |
 | Auto-prune no-op | Nothing is listed or rewritten when no record is expirable. |
 | Orphan sweep | `prune(..., orphans=True)` also deletes footmark objects of no recorded transaction → `find_orphaned_footmarks` in [Lifecycle](#lifecycle). |
-| Orphan origins | A writer that died between begin and commit, a discarded transaction whose cleanup failed, a commit that failed inside `maybe_transaction`, a raw `transaction_begin` / `transaction_commit`, which records nothing, or a history file moved away to recover from corruption. |
+| Orphan origins | A writer that died between begin and commit, a discarded transaction whose cleanup failed or was interrupted, a commit that failed inside `maybe_transaction`, a raw `transaction_begin` / `transaction_commit`, which records nothing, or a history file moved away to recover from corruption. |
 | Orphan scope | Only an explicit `prune(..., orphans=True)` sweeps. `maybe_transaction` never does: auto-prune already runs under `history_lock`, so this is a scope choice that keeps deletes of unrecorded objects explicit, not a locking limitation. |
 | Nested roots | Roots do not nest: a sweep lists the whole subtree and `history_lock` excludes only its own root's writers, so a sweep of an outer root deletes an inner root's footmarks, committed and in flight. |
 | Dry run | A prune decides everything before it deletes anything, and orphans are classified against every record, expiring ones included, so a dry run reports the same records, footmark paths, and orphan paths as a real run and changes nothing. |
@@ -421,7 +425,8 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
-| Probe final answers | Any 403, or a missing-key 404, is final and not retried → `StorageException`. |
+| Probe refused | Any 403 is final and not retried → `StorageException`. |
+| Probe on a missing key | A missing-key 404 is final and not retried → `StorageNotFoundException`, as for `get_metadata`. |
 | Unprobed writes | `add_metadata`, `copy`, `move`, and commit copies are not probed; `verify_public(path)` runs the probe ad hoc. |
 | `verify_public` in a transaction | Probes the staged PUT footmark when `path` has one, else the original, as every read does → [Footmarks](#footmarks); a path marked for deletion → `StorageException`. |
 | `fs` | No canned ACLs; how `acl` is applied → [VALIDATION.md](VALIDATION.md#filename-safety). |

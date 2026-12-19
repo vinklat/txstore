@@ -80,8 +80,9 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`. |
-| `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root; this also refuses `format()`. |
+| `s3` consistency | The endpoint gives read-after-write consistency for a new object: staged reads, commit, and the public probe decide from a read right after a write, so a 404 there is final. |
+| `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
+| `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
 | `http` `in_transaction()` | Returns `False`. |
 

@@ -203,7 +203,7 @@ Implemented by `_check_max_size` in `txstore/base.py`, before any I/O; what the 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | `max_size` | `None`, or an integer of 0 or more, in bytes; `bool` is not an integer here. | → `ValueError` |
-| History on a non-transactional storage | `TransactionHistory.load()` reads `.transactions.json` from an origin txstore does not write (`StorageHTTP`) with a 64 MiB cap, `_HISTORY_MAX_BYTES`. | Larger → `StorageTooLargeException` with the malformed-history recovery hint |
+| History on a non-transactional storage | `TransactionHistory.load()` reads `.transactions.json` from an origin txstore does not write (`StorageHTTP`) with a 64 MiB cap, `_NON_TRANSACTIONAL_HISTORY_MAX_BYTES`. | Larger → `StorageTooLargeException` |
 
 ## S3 canned ACLs
 

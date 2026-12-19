@@ -26,12 +26,7 @@ from typing import NamedTuple
 from txstore._env import env_int
 from txstore._reserved import HISTORY_FILENAME
 from txstore._timestamp import Timestamp
-from txstore.base import (
-    Storage,
-    StorageException,
-    StorageNotFoundException,
-    StorageTooLargeException,
-)
+from txstore.base import Storage, StorageException, StorageNotFoundException
 from txstore.footmark import TRANSACTION_ID_MAX, is_transaction_id
 from txstore.transaction import FootmarkMixin, TransactionModel, is_transactional
 
@@ -52,7 +47,7 @@ _HISTORY_RECOVERY_HINT = (
 
 # Largest history `load` reads from a non-transactional storage (`StorageHTTP`), an origin
 # txstore does not write → [VALIDATION.md](VALIDATION.md#read-size-cap).
-_HISTORY_MAX_BYTES = 64 * 1024 * 1024
+_NON_TRANSACTIONAL_HISTORY_MAX_BYTES = 64 * 1024 * 1024
 
 # Retention defaults → [CONFIG.md](CONFIG.md#history-retention).
 HISTORY_KEEP_DEFAULT = 20
@@ -340,11 +335,11 @@ class TransactionHistory:
                 return []
         else:
             try:
-                raw = self._storage.get(HISTORY_FILENAME, max_size=_HISTORY_MAX_BYTES)
+                raw = self._storage.get(
+                    HISTORY_FILENAME, max_size=_NON_TRANSACTIONAL_HISTORY_MAX_BYTES
+                )
             except StorageNotFoundException:
                 return []
-            except StorageTooLargeException as exc:
-                raise StorageTooLargeException(f"{exc}; {_HISTORY_RECOVERY_HINT}") from exc
         try:
             data = json.loads(raw)
         # Not only JSONDecodeError: too-deep nesting and an int past the digit limit raise too.

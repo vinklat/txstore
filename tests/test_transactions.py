@@ -1841,10 +1841,11 @@ def test_maybe_transaction_abandons_a_transaction_whose_discard_fails(
     assert storage.find_orphaned_footmarks([])
 
 
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit], ids=["ctrl-c", "exit"])
 def test_maybe_transaction_abandons_a_transaction_whose_discard_is_interrupted(
-    storage: TxnStorage,
+    storage: TxnStorage, interrupt: type[BaseException]
 ) -> None:
-    """A Ctrl-C mid-discard propagates and leaves the instance free to begin again."""
+    """An interrupt mid-discard propagates, keeps the footmarks, and frees the instance."""
 
     def put_then_fail() -> None:
         with maybe_transaction(storage):
@@ -1852,12 +1853,13 @@ def test_maybe_transaction_abandons_a_transaction_whose_discard_is_interrupted(
             raise RuntimeError("body")
 
     with (
-        patch.object(storage, "transaction_discard", side_effect=KeyboardInterrupt),
-        pytest.raises(KeyboardInterrupt),
+        patch.object(storage, "_obj_reclaim_delete_many", side_effect=interrupt),
+        pytest.raises(interrupt),
     ):
         put_then_fail()
 
     assert not storage.in_transaction()
+    assert storage.find_orphaned_footmarks([])
     with maybe_transaction(storage):
         storage.put("b.txt", b"b")
     assert storage.get("b.txt") == b"b"

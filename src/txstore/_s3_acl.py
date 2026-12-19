@@ -10,8 +10,6 @@ from __future__ import annotations
 import logging
 import time
 
-from botocore.exceptions import ClientError
-
 from txstore._s3_client import S3_BACKEND_ERRORS, S3Client, grants_all_users_read
 from txstore._s3_errors import is_s3_access_denied, is_s3_not_found
 from txstore.base import StorageException
@@ -41,7 +39,7 @@ def is_public(s3_client: S3Client, bucket: str, full_key: str) -> bool:
             grants = s3_client.object_get_acl(bucket, full_key)
             break
         except S3_BACKEND_ERRORS as exc:
-            if isinstance(exc, ClientError) and (is_s3_access_denied(exc) or is_s3_not_found(exc)):
+            if is_s3_access_denied(exc) or is_s3_not_found(exc):
                 raise StorageException(f"Error reading ACL {full_key}: {exc}") from exc
             last_exc = exc
             if attempt < _ACL_PROBE_ATTEMPTS:

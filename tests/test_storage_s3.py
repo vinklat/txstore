@@ -550,7 +550,7 @@ def test_storage_s3_format_recreates_bucket(storage: StorageS3) -> None:
         pytest.param(StorageS3.delete_bucket, id="delete"),
     ],
 )
-def test_storage_s3_bucket_reset_refuses_a_prefix(
+def test_storage_s3_format_and_delete_bucket_refuse_a_prefix(
     moto_server: str, call: Callable[[StorageS3], None]
 ) -> None:
     """The bucket holds keys outside the prefix, which a delete would take with it."""
@@ -635,6 +635,14 @@ def test_verify_public_in_a_transaction_probes_the_staged_write(storage: Storage
     storage.verify_public("a.txt")
     storage.transaction_discard()
     with pytest.raises(StorageException, match="has not public ACL"):
+        storage.verify_public("a.txt")
+
+
+def test_verify_public_raises_for_a_path_marked_for_deletion(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x", acl="public-read")
+    storage.transaction_begin()
+    storage.delete("a.txt")
+    with pytest.raises(StorageException, match="marked for deletion"):
         storage.verify_public("a.txt")
 
 

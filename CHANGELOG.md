@@ -15,6 +15,8 @@ release steps → [SETUP.md](SETUP.md#release).
 | Naive prune time | Breaking: `prune(now=...)` and `select_expired(now=...)` refuse a naive `datetime` with `ValueError`, instead of a `TypeError` once a record was old enough; pass an aware one such as `datetime.now(UTC)` → [VALIDATION.md](VALIDATION.md#history-retention). |
 | HTTP history cap | `TransactionHistory.load()` on an HTTP storage (`StorageHTTP`) refuses a history over 64 MiB → `StorageTooLargeException` → [VALIDATION.md](VALIDATION.md#read-size-cap). |
 | `delete_bucket` prefix guard | Breaking: `StorageS3.delete_bucket()` on a prefixed storage raises `StorageException`, as `format()` did; delete a shared bucket through an unprefixed storage → [STORAGE.md](STORAGE.md#backend-specifics). |
+| Strict timestamp text | Breaking: `Timestamp.from_json` refuses text that is not zero-padded, such as `2024-1-2T3:4:5Z`, and a `.` without digits → `ValueError`, as history `load` already did → [STORAGE.md](STORAGE.md#timestamps). |
+| fs `exists` on a directory | Breaking: `StorageFS.exists()` answers `False` for a directory and the root `""`, as `StorageS3` does; check a directory with `os.path.isdir` on `base_dir` → [STORAGE.md](STORAGE.md#storage-abi). |
 | Prune warning | The footmark warning names `prune(..., orphans=True)` instead of a nonexistent `prune --orphans` command. |
 
 ## 0.1.5 - 2026-12-12

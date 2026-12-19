@@ -132,6 +132,18 @@ def test_storage_fs_exists_false_under_a_file(storage: StorageFS) -> None:
     assert not storage.exists("f/child")
 
 
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+def test_storage_fs_exists_false_for_a_directory_and_the_root(
+    storage: StorageFS, in_transaction: bool
+) -> None:
+    storage.put("d/f", b"x")
+    if in_transaction:
+        storage.transaction_begin()
+    assert not storage.exists("d")
+    assert not storage.exists("")
+    assert storage.exists("d/f")
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 @pytest.mark.parametrize("verb", ["exists", "delete"])
 def test_storage_fs_unreadable_parent_is_a_backend_error_not_a_missing_object(

@@ -23,7 +23,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_stream` seeking | Only an `fs` stream seeks and has `tell` and `fileno`. |
 | `seek`, `tell`, or `fileno` on a non-`fs` stream | → `io.UnsupportedOperation`, as on an unseekable `io` stream. |
 | `get_stream` iteration | Yields lines, as any binary `io` stream does; read a binary body in chunks with `read(n)`. |
-| `exists(path)` | Existence probe; backend errors other than "not found" → `StorageException`. |
+| `exists(path)` | Object existence probe: a directory or the root `""` → `False`; backend errors other than "not found" → `StorageException`. |
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
@@ -204,7 +204,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | -- | -- |
 | Range | `seconds` within `0001-01-01T00:00:00Z`..`9999-12-31T23:59:59Z`, `0 <= nanos < 10^9`; outside → `ValueError`. |
 | `to_json()` | UTC RFC 3339 ending in `Z`, with 0, 3, 6, or 9 fraction digits: the fewest that represent `nanos` exactly. |
-| `from_json(text)` | ASCII only: date and time as `%Y-%m-%dT%H:%M:%S`, an optional `.` and up to 9 fraction digits, then `Z` or `±HH:MM` with hours `00`–`23` and minutes `00`–`59`; a lowercase `t`, trailing data, or anything else → `ValueError`. |
+| `from_json(text)` | ASCII only: date and time as zero-padded `YYYY-MM-DDTHH:MM:SS`, an optional `.` and 1 to 9 fraction digits, then `Z` or `±HH:MM` with hours `00`–`23` and minutes `00`–`59`; a lowercase `t`, trailing data, or anything else → `ValueError`. |
 | Frozen form | The text form is stored in history and the tokens are rebuilt from it on revert, so both functions match the protobuf `Timestamp` JSON mapping exactly and never change. |
 | `now()` | Current UTC time at microsecond precision. |
 

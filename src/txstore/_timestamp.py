@@ -19,6 +19,7 @@ MAX_SECONDS = 253_402_300_799
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _NAIVE_EPOCH = datetime(1970, 1, 1)  # noqa: DTZ001 - strptime yields naive UTC wall time
 _SECONDS_FORMAT = "%Y-%m-%dT%H:%M:%S"
+_WALL_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", re.ASCII)
 _OFFSET_RE = re.compile(r"([+-])([01]\d|2[0-3]):([0-5]\d)", re.ASCII)
 
 
@@ -71,7 +72,8 @@ class Timestamp:
     def from_json(cls, text: str) -> Timestamp:
         """Parse RFC 3339 `text` with a ``Z`` or ``±HH:MM`` offset and up to 9 fraction digits.
 
-        Every character is ASCII; the offset hours are 00-23 and minutes 00-59.
+        Every character is ASCII and every field zero-padded; a ``.`` takes 1 to 9 digits; the
+        offset hours are 00-23 and minutes 00-59.
 
         Raises:
             ValueError: If `text` is not such a timestamp or is out of range.
@@ -88,14 +90,16 @@ class Timestamp:
         if offset_at == -1:
             raise ValueError(f"timestamp {text!r} has no UTC offset")
 
-        wall, _, fraction = text[:offset_at].partition(".")
+        wall, dot, fraction = text[:offset_at].partition(".")
         if "t" in wall:
             raise ValueError(f"timestamp {text!r} uses a lowercase 't'")
+        if not _WALL_RE.fullmatch(wall):
+            raise ValueError(f"timestamp {text!r} is not zero-padded YYYY-MM-DDTHH:MM:SS")
         delta = datetime.strptime(wall, _SECONDS_FORMAT) - _NAIVE_EPOCH  # noqa: DTZ007
         seconds = delta.days * 86_400 + delta.seconds
         if len(fraction) > 9:
             raise ValueError(f"timestamp {text!r} has more than 9 fraction digits")
-        if fraction and not fraction.isdigit():
+        if dot and not fraction.isdigit():
             raise ValueError(f"timestamp {text!r} has a non-digit fraction")
         nanos = int(fraction.ljust(9, "0")) if fraction else 0
 

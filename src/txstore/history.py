@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 from collections.abc import Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -54,11 +53,6 @@ HISTORY_KEEP_DEFAULT = 20
 HISTORY_MAX_AGE_DAYS_DEFAULT = 90
 # 100 years; far below the ~739,000 days at which the expiry cutoff leaves `datetime`'s range.
 _MAX_AGE_DAYS_LIMIT = 36_500
-
-# Strict RFC 3339 (`Timestamp.to_json` form, any offset); ASCII only, so no control characters.
-_RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$", re.ASCII
-)
 
 
 def _malformed(field: str, value: object) -> StorageException:
@@ -193,13 +187,10 @@ class PruneResult(NamedTuple):
 def _parse_txn_timestamp(raw: object) -> Timestamp:
     """Parse a stored record timestamp.
 
-    The regex is strict where `Timestamp.from_json` is lenient (padding, a bare ``.``), and the
-    parse rejects what the regex admits but no instant has, such as month 13.
-
     Raises:
         StorageException: If *raw* is not an RFC 3339 string naming a real instant.
     """
-    if not isinstance(raw, str) or not _RFC3339_RE.fullmatch(raw):
+    if not isinstance(raw, str):
         raise _malformed("timestamp", raw)
     try:
         return Timestamp.from_json(raw)

@@ -458,10 +458,17 @@ class StorageS3(FootmarkMixin, Storage):
     def _verify_public_if_required(
         self, path: str, full_key: str, acl: ObjectCannedACL | None
     ) -> None:
-        """Raise if a public ACL was requested but AllUsers READ is missing."""
+        """Raise if a public ACL was requested but AllUsers READ is missing.
+
+        A write names the object it creates, so a key gone by the probe is a backend failure,
+        not a missing object → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        """
         if not self._verify_public_acl or acl not in _PUBLIC_OBJECT_ACLS:
             return
-        self._require_public(path, full_key, self.metrics.write_errors_inc)
+        try:
+            self._require_public(path, full_key, self.metrics.write_errors_inc)
+        except StorageNotFoundException as exc:
+            raise StorageException(f"Object verify {path}: object vanished after write") from exc
 
     # =========================================================================
     # Object Operations - Read
@@ -678,9 +685,9 @@ class StorageS3(FootmarkMixin, Storage):
         Moving a key onto itself is a no-op → [STORAGE.md](STORAGE.md#storage-abi).
 
         Raises:
-            StorageException: If either path is a reserved storage-root object
-                → [VALIDATION.md](VALIDATION.md#filename-safety), checked before the copy leg
-                runs, or a leg fails.
+            StorageException: If either path is a reserved storage-root object or the root
+                `""` → [VALIDATION.md](VALIDATION.md#filename-safety), checked before the copy
+                leg runs, or a leg fails.
             StorageNotFoundException: If `path_src` does not exist.
         """
         logger.debug("S3 move %s to %s...", path_src, path_dst)

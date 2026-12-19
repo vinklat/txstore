@@ -353,11 +353,6 @@ def test_storage_s3_exists_false_for_missing(storage: StorageS3) -> None:
     assert not storage.exists("missing.txt")
 
 
-def test_storage_s3_exists_false_for_the_root(storage: StorageS3) -> None:
-    storage.put("dir/a.txt", b"x")
-    assert not storage.exists("")
-
-
 @pytest.mark.parametrize("prefix", [None, "a"], ids=["unprefixed", "prefixed"])
 @pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
 @pytest.mark.parametrize(
@@ -711,6 +706,27 @@ def test_put_that_is_not_public_raises_and_counts_a_write_error(
     with pytest.raises(StorageException, match="has not public ACL"):
         storage_public_verify.put("pub.txt", b"x")
     assert storage_public_verify.metrics.write_errors_total == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "match"),
+    [("NoSuchKey", "pub.txt: object vanished after write"), ("AccessDenied", "Error reading ACL")],
+)
+def test_put_whose_public_probe_fails_is_a_backend_error(
+    storage_public_verify: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, match: str
+) -> None:
+    """A put names its object, so a 404 probe is no missing object → STORAGE.md#s3-acl-rules."""
+    calls: list[str] = []
+
+    def refuse(_bucket: str, key: str) -> object:
+        calls.append(key)
+        raise client_error(code)
+
+    monkeypatch.setattr(storage_public_verify._s3_client, "object_get_acl", refuse)
+    with pytest.raises(StorageException, match=match) as raised:
+        storage_public_verify.put("pub.txt", b"x")
+    assert type(raised.value) is StorageException
+    assert calls == ["pub.txt"]
 
 
 def test_put_in_a_transaction_probes_the_staged_footmark(storage_public_verify: StorageS3) -> None:

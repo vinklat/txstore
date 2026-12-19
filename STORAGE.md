@@ -24,7 +24,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `seek`, `tell`, or `fileno` on a non-`fs` stream | → `io.UnsupportedOperation`, as on an unseekable `io` stream. |
 | `get_stream` iteration | Yields lines, as any binary `io` stream does; read a binary body in chunks with `read(n)`. |
 | `exists(path)` | Object existence probe; backend errors other than "not found" → `StorageException`; directory answers → [Backend specifics](#backend-specifics). |
-| Root `""` on a transactional backend | Names no object: `exists` → `False`; `get`, `get_stream`, `get_metadata`, a `copy` or `move` source, and `verify_public` → `StorageNotFoundException`; a mutator → `StorageException`. |
+| Root `""` on a transactional backend | Names no object: `exists` → `False`; `get`, `get_stream`, `get_metadata`, a `copy` source, and `verify_public` → `StorageNotFoundException`; a mutator, a `move` source included, → `StorageException`. |
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
@@ -78,7 +78,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | Backend | Rule |
 | -- | -- |
 | `fs` key layout | Key `k` lives at `join_path(root, k)`, the real path of `root/k`; paths and an octal `acl` → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `fs` `exists` | Anything but a regular file, the root `""` included, → `False`. |
+| `fs` `exists` | Anything but a regular file → `False`. |
 | `fs` non-file objects | `get`, `get_stream`, `get_metadata`, `delete`, or a `copy` source that is a directory, FIFO, or device → `StorageNotFoundException`, as `exists` answers. |
 | `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
@@ -427,6 +427,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
 | Probe refused | Any 403 is final and not retried → `StorageException`. |
 | Probe on a missing key | A missing-key 404 is final and not retried → `StorageNotFoundException`, as for `get_metadata`. |
+| Probe after a write on a missing key | The key a `put` or `put_stream` just wrote is gone → `StorageException`. |
 | Unprobed writes | `add_metadata`, `copy`, `move`, and commit copies are not probed; `verify_public(path)` runs the probe ad hoc. |
 | `verify_public` in a transaction | Probes the staged PUT footmark when `path` has one, else the original, as every read does → [Footmarks](#footmarks); a path marked for deletion → `StorageException`. |
 | `fs` | No canned ACLs; how `acl` is applied → [VALIDATION.md](VALIDATION.md#filename-safety). |

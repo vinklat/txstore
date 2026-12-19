@@ -268,7 +268,9 @@ class StorageFS(FootmarkMixin, Storage):
 
         Inside a transaction the mixin already refuses an original that is no object; outside
         one it checks nothing, and the xattr calls would accept a directory
-        → [STORAGE.md](STORAGE.md#backend-specifics).
+        → [STORAGE.md](STORAGE.md#backend-specifics). The check stays here, not in the mixin:
+        S3 has no containers and its metadata rewrite already reads the key, so a mixin probe
+        would add a request.
 
         Raises:
             StorageException: If `rel` names a reserved object or no object.

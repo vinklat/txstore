@@ -165,7 +165,7 @@ class HistoryRetention:
             The expired records, or an empty list when retention is disabled.
 
         Raises:
-            ValueError: If ``now`` is naive.
+            ValueError: If ``now`` is not a timezone-aware datetime.
         """
         _check_now(now)
         if not self.enabled or len(records) <= self.keep:
@@ -491,7 +491,7 @@ class TransactionHistory:
             What was removed, or would be removed under ``dry_run``.
 
         Raises:
-            ValueError: If ``now`` is naive.
+            ValueError: If ``now`` is not a timezone-aware datetime.
             StorageException: If the backend is not transactional, the history
                 is malformed, or a listing or rewrite fails.
         """

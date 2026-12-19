@@ -1,8 +1,7 @@
 """Post-write public-ACL probe for `StorageS3`.
 
-`is_public` reads an object's live grants, retried with back-off; a 404 raises
-`StorageNotFoundException`, and exhaustion or a 403 raises `StorageException`, rather than
-reporting a missing grant → [STORAGE.md](STORAGE.md#s3-acl-rules).
+`is_public` reads an object's live grants, retried with back-off
+→ [STORAGE.md](STORAGE.md#s3-acl-rules).
 """
 
 from __future__ import annotations

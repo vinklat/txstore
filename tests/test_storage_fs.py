@@ -183,9 +183,10 @@ def test_storage_fs_a_directory_is_not_found_as_exists_answers(
     ],
 )
 def test_storage_fs_metadata_of_a_directory_is_refused_as_exists_answers(
-    storage: StorageFS, in_transaction: bool, call: Callable[[StorageFS], object]
+    storage: StorageFS, tmp_path: Path, in_transaction: bool, call: Callable[[StorageFS], object]
 ) -> None:
     """A directory is no object, so its xattrs stay as they were → STORAGE.md#storage-abi."""
+    skip_without_user_xattrs(tmp_path)
     storage.put("d/x", b"x")
     directory = str(Path(storage.base_dir, "d"))
     xattr.set(directory, "k", "before", namespace=xattr.NS_USER)
@@ -204,6 +205,7 @@ def test_storage_fs_a_staged_write_onto_a_directory_is_refused(
     with pytest.raises(StorageException, match="Not a regular file"):
         storage.put("d", b"x")
     assert storage.list() == []
+    assert os.listdir(storage.base_dir) == ["d"], "refused at staging: no footmark left"
 
 
 def test_storage_fs_exists_checks_a_staged_write_not_the_directory_it_shadows(

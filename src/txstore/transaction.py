@@ -503,8 +503,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _source_target(self, rel: str) -> str:
         """Full path `rel` resolves to as a source: its staged PUT footmark, else the original.
 
-        Used as is by `get_metadata` and `copy`, which count no read error, as outside a
-        transaction → [STORAGE.md](STORAGE.md#footmarks).
+        `_read_target` and `_existing_source` wrap it; S3 `get_metadata` and `verify_public` use
+        it as is and count no read error, as outside a transaction
+        → [STORAGE.md](STORAGE.md#footmarks).
 
         Returns:
             `_obj_full(rel)` itself, or its PUT footmark path, which never equals it, so a caller

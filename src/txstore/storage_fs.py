@@ -383,12 +383,12 @@ class StorageFS(FootmarkMixin, Storage):
     def exists(self, path: str) -> bool:
         """Return True iff an object exists at `path`, accounting for uncommitted changes.
 
-        A directory, the root ``""`` included, is no object, so it answers False as on S3
-        → [STORAGE.md](STORAGE.md#storage-abi).
+        A directory, the root ``""`` included, is no object, so it answers False; a staged write
+        is checked, not the original it shadows → [STORAGE.md](STORAGE.md#backend-specifics).
         """
         logger.debug("Checking existence: %s", path)
         self._validate_path(path)
-        return self._overlay_exists(path) and not os.path.isdir(self._obj_full(path))
+        return self._overlay_exists(path) and not os.path.isdir(self._source_target(path))
 
     def get_stream(self, path: str) -> IO[bytes]:
         """Open `path` for streaming read.

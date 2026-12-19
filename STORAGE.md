@@ -23,7 +23,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_stream` seeking | Only an `fs` stream seeks and has `tell` and `fileno`. |
 | `seek`, `tell`, or `fileno` on a non-`fs` stream | → `io.UnsupportedOperation`, as on an unseekable `io` stream. |
 | `get_stream` iteration | Yields lines, as any binary `io` stream does; read a binary body in chunks with `read(n)`. |
-| `exists(path)` | Object existence probe: a directory or the root `""` → `False`; backend errors other than "not found" → `StorageException`. |
+| `exists(path)` | Object existence probe; backend errors other than "not found" → `StorageException`; directory and root answers → [Backend specifics](#backend-specifics). |
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
@@ -77,12 +77,15 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | Backend | Rule |
 | -- | -- |
 | `fs` key layout | Key `k` lives at `join_path(root, k)`, the real path of `root/k`; paths and an octal `acl` → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `fs` `exists` | A directory, the root `""` included, → `False`; inside a transaction a staged write is checked, not the original it shadows. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
+| `s3` `exists` | Checks the exact key; the root `""` → `False`. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
 | `s3` consistency | The endpoint gives strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
+| `http` `exists` | Any 2xx answer to `HEAD` → `True`, so the base URL (`""`) or a directory index can answer `True`; HTTP has no directories. |
 | `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
 | `http` `in_transaction()` | Returns `False`. |
 

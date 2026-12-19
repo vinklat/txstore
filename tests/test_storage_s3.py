@@ -353,6 +353,11 @@ def test_storage_s3_exists_false_for_missing(storage: StorageS3) -> None:
     assert not storage.exists("missing.txt")
 
 
+def test_storage_s3_exists_false_for_the_root(storage: StorageS3) -> None:
+    storage.put("dir/a.txt", b"x")
+    assert not storage.exists("")
+
+
 def test_storage_s3_get_missing_raises(storage: StorageS3) -> None:
     with pytest.raises(StorageNotFoundException, match="not found"):
         storage.get("missing.txt")

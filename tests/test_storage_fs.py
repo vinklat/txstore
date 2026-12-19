@@ -144,6 +144,16 @@ def test_storage_fs_exists_false_for_a_directory_and_the_root(
     assert storage.exists("d/f")
 
 
+def test_storage_fs_exists_checks_a_staged_write_not_the_directory_it_shadows(
+    storage: StorageFS,
+) -> None:
+    storage.transaction_begin()
+    storage.put("a", b"x")
+    storage.mkdir("a")
+    assert storage.exists("a")
+    assert storage.get("a") == b"x"
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 @pytest.mark.parametrize("verb", ["exists", "delete"])
 def test_storage_fs_unreadable_parent_is_a_backend_error_not_a_missing_object(

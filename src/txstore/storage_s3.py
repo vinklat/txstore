@@ -481,9 +481,12 @@ class StorageS3(FootmarkMixin, Storage):
             return self._s3_client.object_get_metadata(self.bucket, full_key)
 
     def exists(self, path: str) -> bool:
-        """Return True iff `path` exists in the bucket."""
+        """Return True iff `path` exists in the bucket; the root ``""`` names no object → False.
+
+        → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
         logger.debug("S3 EXISTS %s...", path)
-        return self._overlay_exists(path)
+        return path != "" and self._overlay_exists(path)
 
     def get_stream(self, path: str) -> IO[bytes]:
         """Open a streaming read of `path`; a read failure → `StorageException`.

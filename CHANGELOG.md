@@ -10,7 +10,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Lock timeout | A timed-out S3 history lock acquire raises `StorageLockTimeoutException`, a `StorageException` subclass exported from `txstore` that carries the lock `key` → [STORAGE.md](STORAGE.md#locking); catch it instead of matching `Timed out acquiring history lock` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | pyxattr | Accepts pyxattr 0.9, which Debian testing ships; no code change → [SETUP.md](SETUP.md#dependency-policy). |
 | `verify_public` in a transaction | `StorageS3.verify_public` probes the staged write, not the committed original → [STORAGE.md](STORAGE.md#s3-acl-rules). |
-| Public probe | A 403 or 404 from the ACL read fails the probe at once instead of after two retries → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| Public probe | A 403 or a missing-key 404 from the ACL read fails the probe at once instead of after two retries → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | Interrupted rollback | A `KeyboardInterrupt` during the discard in `maybe_transaction` no longer leaves the storage stuck in the transaction → [STORAGE.md](STORAGE.md#failure-semantics). |
 | Naive prune time | Breaking: `prune(now=...)` and `select_expired(now=...)` refuse a naive `datetime` with `ValueError`, instead of a `TypeError` once a record was old enough; pass an aware one such as `datetime.now(UTC)` → [VALIDATION.md](VALIDATION.md#history-retention). |
 | HTTP history cap | `TransactionHistory.load()` on an HTTP storage (`StorageHTTP`) refuses a history over 64 MiB → `StorageTooLargeException` → [VALIDATION.md](VALIDATION.md#read-size-cap). |

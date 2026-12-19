@@ -55,10 +55,13 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `public-read-write`, from `acl=` or the default) re-reads the object's ACL and fails if it is not
   public; `add_metadata`, `copy`, and `move` are not checked →
   [STORAGE.md](../../STORAGE.md#s3-acl-rules).
-- `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket, and is refused when
-  the URL has a prefix, since the bucket holds keys outside it.
+- `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket; `format()` and
+  `delete_bucket()` are refused when the URL has a prefix →
+  [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking).
+- The endpoint must be read-after-write consistent for new objects →
+  [STORAGE.md](../../STORAGE.md#backend-specifics).
 
 ## Filesystem specifics
 

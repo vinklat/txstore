@@ -197,7 +197,8 @@ parsing → [Environment values](#environment-values).
 
 ## Read size cap
 
-Implemented by `_check_max_size` in `txstore/base.py`, before any I/O; what the cap does →
+`max_size` is checked by `_check_max_size` in `txstore/base.py` before any I/O; the history cap is
+applied by `TransactionHistory.load` in `txstore/history.py`; what the cap does →
 [STORAGE.md](STORAGE.md#storage-abi).
 
 | Rule | Constraint | Failure |

@@ -80,7 +80,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` consistency | The endpoint gives read-after-write consistency for a new object: staged reads, commit, and the public probe decide from a read right after a write, so a 404 there is final. |
+| `s3` consistency | The endpoint gives read-after-write consistency for a new object; staged reads, commit, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
@@ -415,7 +415,8 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
-| Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. A 403 or 404 is final and is not retried → `StorageException`. |
+| Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
+| Probe final answers | Any 403, or a missing-key 404, is final and not retried → `StorageException`. |
 | Unprobed writes | `add_metadata`, `copy`, `move`, and commit copies are not probed; `verify_public(path)` runs the probe ad hoc. |
 | `verify_public` in a transaction | Probes the staged PUT footmark when `path` has one, else the original, as every read does → [Footmarks](#footmarks); a path marked for deletion → `StorageException`. |
 | `fs` | No canned ACLs; how `acl` is applied → [VALIDATION.md](VALIDATION.md#filename-safety). |

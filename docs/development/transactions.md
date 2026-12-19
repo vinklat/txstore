@@ -24,7 +24,7 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - The history is loaded before `transaction_begin`, so a malformed file aborts the write with
   nothing staged → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - An exception in the body discards the staged footmarks and re-raises unchanged; a failing discard
-  is logged, never masks it.
+  is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard).
 - A metadata verb on a DELETE-marked object raises and stages nothing; `_stage_for_metadata_change`
   checks the marker first → [STORAGE.md](../../STORAGE.md#footmarks).
 - Commit leaves the footmarks in place: they are what revert uses to restore originals. Retention
@@ -63,8 +63,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   `_obj_checked_footmark` returns, and on FS that primitive refuses a listed footmark that escapes
   the root or is not a regular file, so a planted symlink fails the discard instead of reaching its
   target → [VALIDATION.md](../../VALIDATION.md#filename-safety).
-- A failing discard is logged and the body's exception propagates unchanged; nothing is recorded,
-  and the transaction is abandoned with its footmarks kept for an orphan sweep.
+- A failing or interrupted discard abandons the transaction with its footmarks kept for an orphan
+  sweep; an interrupt propagates in place of the body's exception →
+  [STORAGE.md](../../STORAGE.md#failure-semantics).
 
 ## Revert
 

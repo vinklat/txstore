@@ -231,7 +231,11 @@ class Storage(ABC):
 
     @abstractmethod
     def exists(self, path: str) -> bool:
-        """Return True iff the object at `path` exists."""
+        """Return True iff the object at `path` exists.
+
+        What a directory or the root ``""`` answers differs per backend
+        → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
 
     @abstractmethod
     def get_stream(self, path: str) -> IO[bytes]:

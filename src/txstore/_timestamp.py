@@ -2,7 +2,8 @@
 
 `Timestamp` is the begin time a transaction shares across its footmarks and history record. Its
 text form is the history record's ``timestamp``, and revert rebuilds footmark tokens from that
-text, so formatting and parsing are frozen → [STORAGE.md](STORAGE.md#timestamps).
+text, so the formatting and the instants parsed from history text are frozen
+→ [STORAGE.md](STORAGE.md#timestamps).
 """
 
 from __future__ import annotations
@@ -19,7 +20,11 @@ MAX_SECONDS = 253_402_300_799
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _NAIVE_EPOCH = datetime(1970, 1, 1)  # noqa: DTZ001 - strptime yields naive UTC wall time
 _SECONDS_FORMAT = "%Y-%m-%dT%H:%M:%S"
-_OFFSET_RE = re.compile(r"([+-])([01]\d|2[0-3]):([0-5]\d)", re.ASCII)
+# The `from_json` grammar → STORAGE.md#timestamps: wall time, optional fraction, Z or ±HH:MM.
+_TEXT_RE = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])([01]\d|2[0-3]):([0-5]\d))",
+    re.ASCII,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,45 +74,26 @@ class Timestamp:
 
     @classmethod
     def from_json(cls, text: str) -> Timestamp:
-        """Parse RFC 3339 `text` with a ``Z`` or ``±HH:MM`` offset and up to 9 fraction digits.
-
-        Every character is ASCII; the offset hours are 00-23 and minutes 00-59.
+        """Parse RFC 3339 `text`; the accepted grammar → [STORAGE.md](STORAGE.md#timestamps).
 
         Raises:
-            ValueError: If `text` is not such a timestamp or is out of range.
+            ValueError: If `text` breaks that grammar or is out of range.
         """
         if not isinstance(text, str):
             raise ValueError(f"timestamp is not a string: {text!r}")
-        if not text.isascii():
-            raise ValueError(f"timestamp {text!r} has a non-ASCII character")
-        offset_at = text.find("Z")
-        if offset_at == -1:
-            offset_at = text.find("+")
-        if offset_at == -1:
-            offset_at = text.rfind("-")
-        if offset_at == -1:
-            raise ValueError(f"timestamp {text!r} has no UTC offset")
-
-        wall, _, fraction = text[:offset_at].partition(".")
-        if "t" in wall:
-            raise ValueError(f"timestamp {text!r} uses a lowercase 't'")
-        delta = datetime.strptime(wall, _SECONDS_FORMAT) - _NAIVE_EPOCH  # noqa: DTZ007
+        match = _TEXT_RE.fullmatch(text)
+        if match is None:
+            raise ValueError(
+                f"timestamp {text!r} is not YYYY-MM-DDTHH:MM:SS[.fraction] then Z or ±HH:MM"
+            )
+        wall, fraction, sign, hours, minutes = match.groups()
+        try:
+            delta = datetime.strptime(wall, _SECONDS_FORMAT) - _NAIVE_EPOCH  # noqa: DTZ007
+        except ValueError as exc:
+            raise ValueError(f"timestamp {text!r} names no real date or time") from exc
         seconds = delta.days * 86_400 + delta.seconds
-        if len(fraction) > 9:
-            raise ValueError(f"timestamp {text!r} has more than 9 fraction digits")
-        if fraction and not fraction.isdigit():
-            raise ValueError(f"timestamp {text!r} has a non-digit fraction")
         nanos = int(fraction.ljust(9, "0")) if fraction else 0
-
-        offset = text[offset_at:]
-        if offset[0] == "Z":
-            if offset != "Z":
-                raise ValueError(f"timestamp {text!r} has trailing data")
-        else:
-            match = _OFFSET_RE.fullmatch(offset)
-            if match is None:
-                raise ValueError(f"timestamp {text!r} has an offset that is not ±HH:MM")
-            sign, hours, minutes = match.groups()
+        if sign:
             shift = (int(hours) * 60 + int(minutes)) * 60
             seconds += -shift if sign == "+" else shift
         return cls(seconds=seconds, nanos=nanos)

@@ -24,7 +24,7 @@ def _code_and_status(exc: ClientError) -> tuple[str, int | None]:
     return code, exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
 
 
-def is_s3_not_found(exc: ClientError) -> bool:
+def is_s3_not_found(exc: BaseException) -> bool:
     """Return True iff *exc* is an S3 not-found / missing-key error.
 
     Accepts the usual botocore ``Error.Code`` values and a bare HTTP 404
@@ -39,7 +39,11 @@ def is_s3_not_found(exc: ClientError) -> bool:
     and no other S3 condition answers 412 or 409 on a single-key write. Biasing
     those two towards "retry" costs a wait, whereas missing a vendor-specific
     412 would abort a writer that merely lost a race.
+
+    Anything that is not a ``ClientError`` is not a not-found answer.
     """
+    if not isinstance(exc, ClientError):
+        return False
     code, http = _code_and_status(exc)
     return code in _S3_NOT_FOUND_CODES or (not code and http == 404)
 
@@ -114,6 +118,6 @@ def s3_errors(
     except S3_BACKEND_ERRORS as exc:
         if on_error is not None:
             on_error()
-        if not_found is not None and isinstance(exc, ClientError) and is_s3_not_found(exc):
+        if not_found is not None and is_s3_not_found(exc):
             raise StorageNotFoundException(not_found) from exc
         raise StorageException(f"{message}: {exc}") from exc

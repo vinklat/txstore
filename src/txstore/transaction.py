@@ -298,6 +298,15 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff the backend object at `full` exists."""
         raise NotImplementedError
 
+    def _obj_is_object(self, full: str) -> bool:
+        """Return True iff `full` holds an object, not a container; defaults to `_obj_exists`.
+
+        Probes an original read, deleted, or metadata-changed as an object; footmark probes and
+        the write backup keep `_obj_exists`, so a write onto a container is refused at staging
+        → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
+        return self._obj_exists(full)
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
 
@@ -494,16 +503,21 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _source_target(self, rel: str) -> str:
         """Full path `rel` resolves to as a source: its staged PUT footmark, else the original.
 
-        Used as is by `get_metadata` and `copy`, which count no read error, as outside a
-        transaction → [STORAGE.md](STORAGE.md#footmarks).
+        `_read_target` and `_existing_source` wrap it; S3 `get_metadata` and `verify_public` use
+        it as is and count no read error, as outside a transaction
+        → [STORAGE.md](STORAGE.md#footmarks).
 
         Returns:
             `_obj_full(rel)` itself, or its PUT footmark path, which never equals it, so a caller
             detects the redirect by comparing with `_obj_full(rel)`.
 
         Raises:
+            StorageNotFoundException: If `rel` is the root `""`, which names no object on any
+                backend → [STORAGE.md](STORAGE.md#storage-abi).
             StorageException: If `rel` is marked for deletion in the active transaction.
         """
+        if rel == "":
+            raise StorageNotFoundException("The storage root names no object")
         full = self._obj_full(rel)
         if not self.in_transaction():
             return full
@@ -524,19 +538,21 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         full = self._source_target(rel)
         # A redirect to the staged PUT footmark already found it, so only the original is probed.
-        if full == self._obj_full(rel) and not self._obj_exists(full):
+        if full == self._obj_full(rel) and not self._obj_is_object(full):
             raise StorageNotFoundException(f"Source object not found: {rel}")
         return full
 
     def _overlay_exists(self, rel: str) -> bool:
-        """Return True iff `rel` exists, as the active transaction sees it."""
+        """Return True iff `rel` exists, as the active transaction sees it; the root `""` never."""
+        if rel == "":
+            return False
         full = self._obj_full(rel)
         if self.in_transaction():
             if self._obj_exists(self._add_footmark(full, ObjectOperation.DELETE)):
                 return False
             if self._obj_exists(self._add_footmark(full, ObjectOperation.PUT)):
                 return True
-        return self._obj_exists(full)
+        return self._obj_is_object(full)
 
     def _overlay_list(self) -> list[str]:
         """Relative paths of regular objects, as the active transaction sees them."""
@@ -607,14 +623,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(rel)
         full = self._obj_full(rel)
         if not self.in_transaction():
-            if not self._obj_exists(full):
+            if not self._obj_is_object(full):
                 raise StorageNotFoundException(f"Cannot delete non-existent object: {rel}")
             self._wrap(f"Failed to delete {rel}", self._obj_delete, full)
             return
 
         put_full = self._add_footmark(full, ObjectOperation.PUT)
         put_exists = self._obj_exists(put_full)
-        original_exists = self._obj_exists(full)
+        original_exists = self._obj_is_object(full)
         if not put_exists and not original_exists:
             raise StorageNotFoundException(f"Cannot delete non-existent object: {rel}")
 
@@ -766,7 +782,11 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._staged_footmarks.add(delete_full)
 
     def _backup(self, rel: str) -> None:
-        """Snapshot the original of `rel` for transaction rollback, when it exists."""
+        """Snapshot the original of `rel` for transaction rollback, when it exists.
+
+        Probes with `_obj_exists`, not `_obj_is_object`, so a write onto a container is refused
+        at staging → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
         if self._obj_exists(self._obj_full(rel)):
             self._backup_existing(rel)
 
@@ -825,7 +845,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # Copying the original now would replace the staged write commit is about to apply.
         self._refuse_gone_footmark(rel, put_full)
 
-        if not self._obj_exists(original_full):
+        if not self._obj_is_object(original_full):
             raise StorageException(f"Cannot stage metadata change: '{rel}' does not exist")
 
         self._backup_existing(rel)

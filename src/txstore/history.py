@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 from collections.abc import Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -45,16 +44,16 @@ _HISTORY_RECOVERY_HINT = (
     "(transactions already committed become unrevertable)"
 )
 
+# Largest history `load` reads from an origin txstore does not write: a non-transactional
+# storage, in practice `StorageHTTP`. It bounds bytes, not the parsed size
+# → [VALIDATION.md](VALIDATION.md#read-size-cap).
+_UNTRUSTED_HISTORY_MAX_BYTES = 64 * 1024 * 1024
+
 # Retention defaults → [CONFIG.md](CONFIG.md#history-retention).
 HISTORY_KEEP_DEFAULT = 20
 HISTORY_MAX_AGE_DAYS_DEFAULT = 90
 # 100 years; far below the ~739,000 days at which the expiry cutoff leaves `datetime`'s range.
 _MAX_AGE_DAYS_LIMIT = 36_500
-
-# Strict RFC 3339 (`Timestamp.to_json` form, any offset); ASCII only, so no control characters.
-_RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$", re.ASCII
-)
 
 
 def _malformed(field: str, value: object) -> StorageException:
@@ -62,6 +61,25 @@ def _malformed(field: str, value: object) -> StorageException:
     return StorageException(
         f"{HISTORY_FILENAME}: malformed transaction {field} {value!r}; {_HISTORY_RECOVERY_HINT}"
     )
+
+
+def _check_now(now: datetime | None) -> None:
+    """Refuse an expiry reference time that is naive or no `datetime`.
+
+    → [VALIDATION.md](VALIDATION.md#history-retention).
+
+    Record timestamps are timezone-aware, and comparing a naive datetime with them raises
+    `TypeError` only once a record is old enough to be compared.
+
+    Raises:
+        ValueError: If *now* is not a datetime, or one without a UTC offset.
+    """
+    if now is None:
+        return
+    if not isinstance(now, datetime):
+        raise ValueError(f"history expiry time must be a datetime, got {type(now).__name__}")
+    if now.utcoffset() is None:
+        raise ValueError(f"history expiry time must be timezone-aware, got {now!r}")
 
 
 @dataclass(frozen=True)
@@ -145,7 +163,11 @@ class HistoryRetention:
 
         Returns:
             The expired records, or an empty list when retention is disabled.
+
+        Raises:
+            ValueError: If ``now`` is not a timezone-aware datetime.
         """
+        _check_now(now)
         if not self.enabled or len(records) <= self.keep:
             return []
         protected = set(sorted({m.id for m in records}, reverse=True)[: self.keep])
@@ -172,13 +194,10 @@ class PruneResult(NamedTuple):
 def _parse_txn_timestamp(raw: object) -> Timestamp:
     """Parse a stored record timestamp.
 
-    The regex is strict where `Timestamp.from_json` is lenient (padding, a bare ``.``), and the
-    parse rejects what the regex admits but no instant has, such as month 13.
-
     Raises:
         StorageException: If *raw* is not an RFC 3339 string naming a real instant.
     """
-    if not isinstance(raw, str) or not _RFC3339_RE.fullmatch(raw):
+    if not isinstance(raw, str):
         raise _malformed("timestamp", raw)
     try:
         return Timestamp.from_json(raw)
@@ -294,7 +313,7 @@ class TransactionHistory:
         """Load and parse the history array from storage.
 
         A transactional storage reads it with `_obj_get_reserved`, outside the metrics
-        → [STORAGE.md](STORAGE.md#storage-abi); any other storage (an HTTP mirror) with a single
+        → [STORAGE.md](STORAGE.md#storage-abi); any other storage (`StorageHTTP`) with a single
         ``get``. Either way one read, no ``exists`` probe, so S3 pays one round-trip. A missing
         file is an empty history.
 
@@ -302,6 +321,8 @@ class TransactionHistory:
             The recorded transactions in file order (may be empty).
 
         Raises:
+            StorageTooLargeException: If a non-transactional storage serves a file larger than
+                the history cap → [VALIDATION.md](VALIDATION.md#read-size-cap).
             StorageException: If the file exists but is malformed. Every transactional write
                 reads the history before beginning, so this aborts it before any change is
                 staged → [STORAGE.md](STORAGE.md#failure-semantics).
@@ -312,7 +333,7 @@ class TransactionHistory:
                 return []
         else:
             try:
-                raw = self._storage.get(HISTORY_FILENAME)
+                raw = self._storage.get(HISTORY_FILENAME, max_size=_UNTRUSTED_HISTORY_MAX_BYTES)
             except StorageNotFoundException:
                 return []
         try:
@@ -470,9 +491,11 @@ class TransactionHistory:
             What was removed, or would be removed under ``dry_run``.
 
         Raises:
+            ValueError: If ``now`` is not a timezone-aware datetime.
             StorageException: If the backend is not transactional, the history
                 is malformed, or a listing or rewrite fails.
         """
+        _check_now(now)
         storage = self._storage
         if not is_transactional(storage):
             raise StorageException(_NO_RETENTION)
@@ -535,7 +558,8 @@ class TransactionHistory:
             )
             if len(removed) < len(plan.footmark_paths):
                 logger.warning(
-                    "%d footmark object(s) resisted removal; `prune --orphans` reclaims them",
+                    "%d footmark object(s) resisted removal; "
+                    "`prune(..., orphans=True)` reclaims them",
                     len(plan.footmark_paths) - len(removed),
                 )
         swept: list[str] = []
@@ -579,9 +603,10 @@ def maybe_transaction(
     Non-transactional backends are a complete no-op. Otherwise the whole begin, body, commit,
     and history append run under `history_lock`, so concurrent writers on the same root cannot
     collide on ids or overwrite the history. On an exception in the body the staged footmarks
-    are discarded; a failing discard is logged and the original exception propagates unchanged.
-    A failing commit propagates with nothing recorded. After a failed discard or commit the
-    transaction is abandoned with its footmarks kept, so the instance can begin again.
+    are discarded; a failing discard is logged and the original exception propagates unchanged,
+    while an interrupt during the discard propagates instead. A failing commit propagates with
+    nothing recorded. After a failed or interrupted discard, or a failed commit, the transaction
+    is abandoned with its footmarks kept, so the instance can begin again.
     A recorded commit is then pruned under the same lock when *retention* asks for it, reusing
     the commit's listing; a prune failure is logged and swallowed because the commit is
     already durable → [STORAGE.md](STORAGE.md#failure-semantics).
@@ -608,6 +633,9 @@ def maybe_transaction(
                 storage.transaction_discard()
             except Exception:
                 logger.exception("Failed to discard transaction during rollback")
+            finally:
+                # A failed or interrupted discard must not leave the instance stuck in the
+                # transaction; after a clean discard nothing is active and this changes nothing.
                 storage._transaction_abandon()
             raise
         # The commit hook, not `transaction_commit`: it also returns the listing the prune

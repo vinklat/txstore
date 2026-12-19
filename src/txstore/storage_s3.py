@@ -425,8 +425,17 @@ class StorageS3(FootmarkMixin, Storage):
     # =========================================================================
 
     def verify_public(self, path: str) -> None:
-        """Raise `StorageException` if `path` does not grant AllUsers READ."""
-        self._require_public(path, self._apply_prefix(path))
+        """Raise `StorageException` if `path` does not grant AllUsers READ.
+
+        Inside a transaction the probe reads the staged PUT footmark when there is one, as every
+        other read does → [STORAGE.md](STORAGE.md#s3-acl-rules).
+
+        Raises:
+            StorageNotFoundException: If `path` is missing or the root `""`.
+            StorageException: If the grant is missing, the probe fails, or `path` is marked for
+                deletion in the active transaction.
+        """
+        self._require_public(path, self._source_target(path))
 
     def _require_public(
         self, path: str, full_key: str, on_missing: Callable[[], None] | None = None
@@ -449,10 +458,17 @@ class StorageS3(FootmarkMixin, Storage):
     def _verify_public_if_required(
         self, path: str, full_key: str, acl: ObjectCannedACL | None
     ) -> None:
-        """Raise if a public ACL was requested but AllUsers READ is missing."""
+        """Raise if a public ACL was requested but AllUsers READ is missing.
+
+        A write names the object it creates, so a key gone by the probe is a backend failure,
+        not a missing object → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        """
         if not self._verify_public_acl or acl not in _PUBLIC_OBJECT_ACLS:
             return
-        self._require_public(path, full_key, self.metrics.write_errors_inc)
+        try:
+            self._require_public(path, full_key, self.metrics.write_errors_inc)
+        except StorageNotFoundException as exc:
+            raise StorageException(f"Object verify {path}: object vanished after write") from exc
 
     # =========================================================================
     # Object Operations - Read
@@ -473,7 +489,10 @@ class StorageS3(FootmarkMixin, Storage):
             return self._s3_client.object_get_metadata(self.bucket, full_key)
 
     def exists(self, path: str) -> bool:
-        """Return True iff `path` exists in the bucket."""
+        """Return True iff `path` exists in the bucket; the root ``""`` names no object → False.
+
+        → [STORAGE.md](STORAGE.md#storage-abi).
+        """
         logger.debug("S3 EXISTS %s...", path)
         return self._overlay_exists(path)
 
@@ -666,9 +685,9 @@ class StorageS3(FootmarkMixin, Storage):
         Moving a key onto itself is a no-op → [STORAGE.md](STORAGE.md#storage-abi).
 
         Raises:
-            StorageException: If either path is a reserved storage-root object
-                → [VALIDATION.md](VALIDATION.md#filename-safety), checked before the copy leg
-                runs, or a leg fails.
+            StorageException: If either path is a reserved storage-root object or the root
+                `""` → [VALIDATION.md](VALIDATION.md#filename-safety), checked before the copy
+                leg runs, or a leg fails.
             StorageNotFoundException: If `path_src` does not exist.
         """
         logger.debug("S3 move %s to %s...", path_src, path_dst)
@@ -710,7 +729,13 @@ class StorageS3(FootmarkMixin, Storage):
             self._s3_client.bucket_create(self.bucket, acl=self.bucket_acl)
 
     def delete_bucket(self) -> None:
-        """Delete the bucket (incl. non-empty contents)."""
+        """Delete the bucket (incl. non-empty contents).
+
+        Raises:
+            StorageException: If a prefix is set: the bucket also holds every key outside it
+                → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
+        self._refuse_prefixed("delete bucket")
         if not self.exists_bucket():
             return
         logger.debug("Delete S3 bucket %s.", self.bucket)
@@ -722,12 +747,20 @@ class StorageS3(FootmarkMixin, Storage):
 
         Raises:
             StorageException: If a prefix is set: the reset would also delete every key outside
-                it → [STORAGE.md](STORAGE.md#backends).
+                it → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
+        self._refuse_prefixed("format")
+        self.delete_bucket()
+        self.create_bucket()
+
+    def _refuse_prefixed(self, op: str) -> None:
+        """Refuse a whole-bucket `op` on a prefixed storage → STORAGE.md#backend-specifics.
+
+        Raises:
+            StorageException: If a prefix is set: the bucket also holds every key outside it.
         """
         if self.prefix is not None:
             raise StorageException(
-                f"Refusing to format a prefixed storage: deleting bucket {self.bucket} would "
-                f"also delete every key outside {self.prefix}/"
+                f"Refusing to {op} {self.bucket} from a prefixed storage: it would also delete "
+                f"every key outside {self.prefix}/"
             )
-        self.delete_bucket()
-        self.create_bucket()

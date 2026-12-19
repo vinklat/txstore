@@ -79,6 +79,14 @@ def temp_path(path: str) -> str:
     return os.path.join(dirname, f".{filename}.tmp.{secrets.token_hex(8)}")
 
 
+class NotRegularFileError(OSError):
+    """`regular_opener` opened a directory, FIFO, or device (EINVAL).
+
+    An `OSError`, so callers of plain `OSError` are unaffected, while a read can tell "no
+    object" from a failed open.
+    """
+
+
 def regular_opener(path: str, flags: int) -> int:
     """Open `path` with `flags`, refusing anything but a regular file and never blocking on one.
 
@@ -89,13 +97,14 @@ def regular_opener(path: str, flags: int) -> int:
     gets mode ``0o666`` less the umask → [VALIDATION.md](VALIDATION.md#filename-safety).
 
     Raises:
-        OSError: If the path is a link or cannot be opened, or EINVAL if it is not a regular
-            file; a FIFO opened for writing without a reader fails with ENXIO.
+        NotRegularFileError: If the opened descriptor is not a regular file (EINVAL).
+        OSError: If the path is a link or cannot be opened; a FIFO opened for writing without
+            a reader fails with ENXIO.
     """
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, 0o666)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "Not a regular file", path)
+            raise NotRegularFileError(errno.EINVAL, "Not a regular file", path)
         fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
     except BaseException:
         os.close(fd)

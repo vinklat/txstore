@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,6 +32,7 @@ from helpers.storage import (
     transaction_record,
 )
 
+import txstore.history as history_module
 from txstore import (
     FootmarkMixin,
     HistoryRetention,
@@ -39,6 +40,7 @@ from txstore import (
     StorageFS,
     StorageHTTP,
     StorageNull,
+    StorageTooLargeException,
     Timestamp,
     TransactionHistory,
     TransactionModel,
@@ -93,7 +95,20 @@ def test_load_reads_a_non_transactional_storage_through_get() -> None:
     """A read-only mirror carries the history as a plain object → `STORAGE.md#operations`."""
     record = {"id": 3, "timestamp": "2026-01-01T00:00:00Z"}
     responses.add(responses.GET, f"{_MIRROR}/.transactions.json", json=[record])
-    assert [m.id for m in TransactionHistory(StorageHTTP(_MIRROR)).load()] == [3]
+    storage = StorageHTTP(_MIRROR)
+    with patch.object(storage, "get", wraps=storage.get) as get:
+        assert [m.id for m in TransactionHistory(storage).load()] == [3]
+    # A literal, not the constant: it pins the 64 MiB cap VALIDATION.md#read-size-cap states.
+    get.assert_called_once_with(HISTORY_FILENAME, max_size=64 * 1024 * 1024)
+
+
+@responses.activate
+def test_load_refuses_an_oversize_http_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An HTTP origin txstore does not write is read with a cap → `VALIDATION.md#read-size-cap`."""
+    monkeypatch.setattr(history_module, "_UNTRUSTED_HISTORY_MAX_BYTES", 8)
+    responses.add(responses.GET, f"{_MIRROR}/.transactions.json", body=b"[" + b" " * 16 + b"]")
+    with pytest.raises(StorageTooLargeException, match=r"\.transactions\.json is larger than 8"):
+        TransactionHistory(StorageHTTP(_MIRROR)).load()
 
 
 @responses.activate
@@ -287,8 +302,19 @@ def test_append_preserves_existing(storage: StorageFS, history: TransactionHisto
         "",
         "not-a-timestamp",
         "2026-13-01T00:00:00Z",
+        "2026-1-8T1:2:3Z",
+        "2026-06-08T10:15:30.Z",
     ],
-    ids=["control-char", "trailing-newline", "space-separator", "empty", "garbage", "month-13"],
+    ids=[
+        "control-char",
+        "trailing-newline",
+        "space-separator",
+        "empty",
+        "garbage",
+        "month-13",
+        "unpadded",
+        "bare-dot",
+    ],
 )
 def test_load_rejects_an_invalid_stored_timestamp(storage: StorageFS, bad_ts: str) -> None:
     seed_history(storage, [{"id": 1, "timestamp": bad_ts}])
@@ -333,15 +359,6 @@ def test_record_to_model_regenerates_footmarks() -> None:
     model = TransactionHistory.record_to_model(record)
 
     assert model == TransactionModel(7, ts)
-
-
-def test_load_rejects_a_timestamp_that_is_no_real_instant(
-    storage: StorageFS, history: TransactionHistory
-) -> None:
-    """The RFC 3339 regex admits month 13; the parse every record passes on load does not."""
-    seed_history(storage, [{"id": 1, "timestamp": "2000-13-45T99:99:99Z"}])
-    with pytest.raises(StorageException, match="malformed transaction timestamp"):
-        history.load()
 
 
 def test_record_to_model_roundtrips_with_append(history: TransactionHistory) -> None:
@@ -664,7 +681,7 @@ def test_fs_history_lock_flock_failure_is_mapped_to_storage_exception(
 
 
 def test_concurrent_prune_waits_for_an_in_flight_transaction(tmp_path: Path) -> None:
-    """`prune --orphans` must not take a peer's staged footmarks for residue: it waits its turn."""
+    """An orphan sweep must not take a peer's staged footmarks for residue: it waits its turn."""
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -914,6 +931,35 @@ def test_select_expired_honours_an_explicit_now(
     assert retention.select_expired(records, now=past) == []
 
 
+_BAD_NOW = [
+    pytest.param(datetime(2026, 1, 1), "timezone-aware", id="naive"),  # noqa: DTZ001
+    pytest.param("2026-01-01", "must be a datetime", id="str"),
+    pytest.param(0, "must be a datetime", id="int"),
+    pytest.param(date(2026, 1, 1), "must be a datetime", id="date"),
+]
+
+
+@pytest.mark.parametrize(("now", "message"), _BAD_NOW)
+def test_select_expired_refuses_a_bad_now(now: object, message: str) -> None:
+    """Refused before any comparison, so even an empty history fails → VALIDATION.md."""
+    with pytest.raises(ValueError, match=message):
+        HistoryRetention(keep=1, max_age_days=90).select_expired([], now=now)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("now", "message"), _BAD_NOW)
+def test_prune_refuses_a_bad_now_before_any_io(
+    storage: StorageFS, now: object, message: str
+) -> None:
+    """Checked before the lock and the history read → `VALIDATION.md#history-retention`."""
+    history = TransactionHistory(storage)
+    with (
+        patch.object(storage, "_obj_lock", side_effect=AssertionError("lock taken")),
+        patch.object(history, "load", side_effect=AssertionError("history read")),
+        pytest.raises(ValueError, match=message),
+    ):
+        history.prune(HistoryRetention(keep=1, max_age_days=90), now=now)  # type: ignore[arg-type]
+
+
 def test_prune_rewrites_history_and_forgets_footmarks(storage: StorageFS) -> None:
     """The pruned transaction loses its footmarks; the survivor keeps them."""
     old_model, new_model = seed_old_and_new(storage)
@@ -1116,7 +1162,7 @@ def test_prune_of_a_malformed_history_fails_before_touching_anything(storage: St
     """A record that is no real instant fails the load: the real run fails as the dry run does."""
     old_model = commit_transaction(storage, "old.deb", b"old")
     history = TransactionHistory(storage)
-    # The regex `load` applies admits month 13; `record_to_model` does not.
+    # Month 13 names no real instant, so `load` rejects the record.
     seed_history(
         storage, [transaction_record(old_model), {"id": 9, "timestamp": "2026-13-45T99:99:99Z"}]
     )
@@ -1167,6 +1213,7 @@ def test_prune_warns_when_a_footmark_delete_fails(
 
     assert result.footmark_paths == doomed[1:]
     assert "resisted removal" in caplog.text
+    assert "prune(..., orphans=True)" in caplog.text
     assert [m.id for m in history.load()] == [new_model.id]
     preview = history.prune(HistoryRetention(keep=1, max_age_days=90), orphans=True, dry_run=True)
     assert preview.orphans == [stubborn]

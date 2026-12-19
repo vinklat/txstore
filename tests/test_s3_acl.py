@@ -13,7 +13,7 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 from helpers.s3 import client_error
 
-from txstore import StorageException
+from txstore import StorageException, StorageNotFoundException
 from txstore._s3_acl import is_public
 
 # A minimal AllUsers-READ grant (`grants_all_users_read` is covered in test_s3_client.py).
@@ -103,6 +103,29 @@ def test_is_public_does_not_retry_a_programming_error(monkeypatch: pytest.Monkey
     client = _stub_client([TypeError("bug")])
     with pytest.raises(TypeError):
         is_public(client, "bucket", "bucket/k")
+    assert client.object_get_acl.call_count == 1
+    assert slept == []
+
+
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [
+        pytest.param(client_error("NoSuchKey", 404), StorageNotFoundException, id="404"),
+        pytest.param(client_error("AccessDenied", 403), StorageException, id="403"),
+    ],
+)
+def test_is_public_does_not_retry_a_final_answer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, raised: type[StorageException]
+) -> None:
+    """A missing key or a refusal persists past a retry, so the probe gives up at once."""
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+
+    client = _stub_client([error, _PUBLIC_GRANT])
+    with pytest.raises(raised) as exc_info:
+        is_public(client, "bucket", "bucket/k")
+    assert type(exc_info.value) is raised
+    assert exc_info.value.__cause__ is error
     assert client.object_get_acl.call_count == 1
     assert slept == []
 

@@ -171,7 +171,7 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 | `StorageFS` directory destination | `copy` and `move` never write into a directory at the destination. | → `StorageException` |
 | `StorageFS` directory source | `move` never takes a directory as its source, in or out of a transaction. | → `StorageException` |
 | `StorageFS` read | `get` and `get_stream` open the resolved path without following a symlink, so a link swapped in after resolution is never read through; a link already in place resolves to its in-root target, which is read. | Link swapped in after resolution → `StorageException` |
-| `StorageFS` non-regular files | `get`, `get_stream`, a copy source, a DELETE marker, `.transactions.json`, and `.transactions.lock` open without blocking and are refused unless the opened descriptor names a regular file, so a FIFO or device there, even one swapped in after a path check, fails the call instead of hanging it. | FIFO or device → `StorageException` |
+| `StorageFS` non-regular files | `get`, `get_stream`, a copy source, a DELETE marker, `.transactions.json`, and `.transactions.lock` open without blocking and are refused unless the opened descriptor names a regular file, so a FIFO or device there, even one swapped in after a path check, fails the call instead of hanging it. | Object read → [STORAGE.md](STORAGE.md#backend-specifics); a copy source swapped in after the probe, a footmark, history, or lock file → `StorageException` |
 | `StorageFS` device opens | The refusal follows the open, so a device at one of those paths is opened once, non-blocking and never as a controlling terminal, and its driver sees that open and close; mount the root `nodev` to rule it out. | — |
 | `StorageFS` copy | A copy, backup, commit, or restore reads its source without following a symlink and lands through an exclusive temp file renamed over the destination, so a link at either end is never written through. | Source that is a link when opened (a user path is resolved first) → `StorageException` |
 | `StorageFS` file mode | An `acl` of three or four octal digits sets the mode of the written file, masked to the permission bits (`0o777`); any other `acl` is ignored and the umask applies. `add_metadata` ignores `acl`. | — |
@@ -186,22 +186,25 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 
 ## History retention
 
-Implemented by `HistoryRetention.__post_init__` in `txstore/history.py`; variable parsing →
-[Environment values](#environment-values).
+Implemented by `HistoryRetention.__post_init__` and `_check_now` in `txstore/history.py`; variable
+parsing → [Environment values](#environment-values).
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | `keep` | Integer, 1 or greater; `bool` is not an integer here. | → `ValueError` |
 | `max_age_days` | Integer, 0 to 36500, in days; meaning of `0` → [STORAGE.md](STORAGE.md#retention). | → `ValueError` |
+| `now` | `None`, or a timezone-aware `datetime`; checked by `select_expired` and `prune` before any comparison or I/O, whatever the history holds. | Naive or non-`datetime` → `ValueError` |
 
 ## Read size cap
 
-Implemented by `_check_max_size` in `txstore/base.py`, before any I/O; what the cap does →
+`max_size` is checked by `_check_max_size` in `txstore/base.py` before any I/O; the history cap is
+applied by `TransactionHistory.load` in `txstore/history.py`; what the cap does →
 [STORAGE.md](STORAGE.md#storage-abi).
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | `max_size` | `None`, or an integer of 0 or more, in bytes; `bool` is not an integer here. | → `ValueError` |
+| History on a non-transactional storage | `TransactionHistory.load()` reads `.transactions.json` from an origin txstore does not write (`StorageHTTP`) with a 64 MiB cap, `_UNTRUSTED_HISTORY_MAX_BYTES`. | Larger → `StorageTooLargeException` |
 
 ## S3 canned ACLs
 

@@ -353,6 +353,35 @@ def test_storage_s3_exists_false_for_missing(storage: StorageS3) -> None:
     assert not storage.exists("missing.txt")
 
 
+@pytest.mark.parametrize("prefix", [None, "a"], ids=["unprefixed", "prefixed"])
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda s: s.get(""), id="get"),
+        pytest.param(lambda s: s.get_stream(""), id="get_stream"),
+        pytest.param(lambda s: s.get_metadata(""), id="get_metadata"),
+        pytest.param(lambda s: s.verify_public(""), id="verify_public"),
+        pytest.param(lambda s: s.copy("", "dst"), id="copy"),
+    ],
+)
+def test_storage_s3_the_root_names_no_object_beside_a_folder_marker(
+    moto_server: str,
+    prefix: str | None,
+    in_transaction: bool,
+    call: Callable[[StorageS3], object],
+) -> None:
+    """Reads agree with `exists`, even where a `<prefix>/` key would answer → STORAGE.md."""
+    with s3_bucket(moto_server, prefix=prefix) as storage:
+        if prefix is not None:
+            storage._s3_client.object_put(storage.bucket, f"{prefix}/", b"MARKER")
+        if in_transaction:
+            storage.transaction_begin()
+        assert not storage.exists("")
+        with pytest.raises(StorageNotFoundException):
+            call(storage)
+
+
 def test_storage_s3_get_missing_raises(storage: StorageS3) -> None:
     with pytest.raises(StorageNotFoundException, match="not found"):
         storage.get("missing.txt")
@@ -543,13 +572,22 @@ def test_storage_s3_format_recreates_bucket(storage: StorageS3) -> None:
     assert storage.list() == []
 
 
-def test_storage_s3_format_refuses_a_prefix(moto_server: str) -> None:
-    """The bucket holds keys outside the prefix, which a reset would delete."""
+@pytest.mark.parametrize(
+    ("call", "op"),
+    [
+        pytest.param(StorageS3.format, "format", id="format"),
+        pytest.param(StorageS3.delete_bucket, "delete bucket", id="delete"),
+    ],
+)
+def test_storage_s3_format_and_delete_bucket_refuse_a_prefix(
+    moto_server: str, call: Callable[[StorageS3], None], op: str
+) -> None:
+    """The bucket holds keys outside the prefix, which a delete would take with it."""
     with s3_bucket(moto_server, prefix="a") as prefixed:
         sibling = s3_storage(moto_server, prefixed.bucket, prefix="b")
         sibling.put("y.txt", b"y")
-        with pytest.raises(StorageException, match="Refusing to format a prefixed storage"):
-            prefixed.format()
+        with pytest.raises(StorageException, match=f"Refusing to {op} .* prefixed storage"):
+            call(prefixed)
         assert sibling.get("y.txt") == b"y"
 
 
@@ -618,10 +656,35 @@ def test_verify_public_passes_for_a_public_object(storage_public_verify: Storage
     storage_public_verify.verify_public("pub.txt")
 
 
+def test_verify_public_in_a_transaction_probes_the_staged_write(storage: StorageS3) -> None:
+    """The committed original is private; the staged public write is what gets checked."""
+    storage.put("a.txt", b"old", acl="private")
+    storage.transaction_begin()
+    storage.put("a.txt", b"new", acl="public-read")
+    storage.verify_public("a.txt")
+    storage.transaction_discard()
+    with pytest.raises(StorageException, match="has not public ACL"):
+        storage.verify_public("a.txt")
+
+
+def test_verify_public_raises_for_a_path_marked_for_deletion(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x", acl="public-read")
+    storage.transaction_begin()
+    storage.delete("a.txt")
+    with pytest.raises(StorageException, match="marked for deletion"):
+        storage.verify_public("a.txt")
+
+
 def test_verify_public_raises_for_a_private_object(storage: StorageS3) -> None:
     storage.put("priv.txt", b"x", acl="private")
     with pytest.raises(StorageException, match="has not public ACL"):
         storage.verify_public("priv.txt")
+
+
+def test_verify_public_of_a_missing_key_is_not_found(storage: StorageS3) -> None:
+    """A missing key answers as `get_metadata` does, at once → STORAGE.md#s3-acl-rules."""
+    with pytest.raises(StorageNotFoundException, match="not found"):
+        storage.verify_public("missing.txt")
 
 
 def test_put_with_a_non_public_acl_skips_the_public_probe(
@@ -643,6 +706,27 @@ def test_put_that_is_not_public_raises_and_counts_a_write_error(
     with pytest.raises(StorageException, match="has not public ACL"):
         storage_public_verify.put("pub.txt", b"x")
     assert storage_public_verify.metrics.write_errors_total == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "match"),
+    [("NoSuchKey", "pub.txt: object vanished after write"), ("AccessDenied", "Error reading ACL")],
+)
+def test_put_whose_public_probe_fails_is_a_backend_error(
+    storage_public_verify: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, match: str
+) -> None:
+    """A put names its object, so a 404 probe is no missing object → STORAGE.md#s3-acl-rules."""
+    calls: list[str] = []
+
+    def refuse(_bucket: str, key: str) -> object:
+        calls.append(key)
+        raise client_error(code)
+
+    monkeypatch.setattr(storage_public_verify._s3_client, "object_get_acl", refuse)
+    with pytest.raises(StorageException, match=match) as raised:
+        storage_public_verify.put("pub.txt", b"x")
+    assert type(raised.value) is StorageException
+    assert calls == ["pub.txt"]
 
 
 def test_put_in_a_transaction_probes_the_staged_footmark(storage_public_verify: StorageS3) -> None:
@@ -1158,6 +1242,13 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="delete_metadata_fields",
         ),
         pytest.param(
+            "object_get_acl",
+            lambda s: s.verify_public("a.txt"),
+            "Error reading ACL",
+            None,
+            id="verify_public",
+        ),
+        pytest.param(
             "bucket_head",
             lambda s: s.exists_bucket(),
             "Error checking S3 bucket",
@@ -1191,6 +1282,8 @@ def test_storage_s3_maps_a_backend_failure(
     metric: str | None,
 ) -> None:
     storage.put("a.txt", b"x")
+    # The ACL probe retries a connection error with back-off; the wait proves nothing here.
+    monkeypatch.setattr("txstore._s3_acl.time.sleep", lambda _: None)
     # Scoped, so the fixture's bucket delete runs on the real client.
     with monkeypatch.context() as patched:
         patched.setattr(

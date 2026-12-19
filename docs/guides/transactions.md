@@ -22,7 +22,9 @@ with maybe_transaction(storage, HistoryRetention.from_env()):
 ```
 
 - On success the transaction commits and, if it changed anything, is recorded in the history.
-- On an exception the staged writes are discarded and the exception propagates unchanged.
+- On an exception the staged writes are discarded and the exception propagates unchanged, unless the
+  discard itself is interrupted (Ctrl-C), which then propagates instead →
+  [STORAGE.md](../../STORAGE.md#failure-semantics).
 - On a backend without transactions (HTTP, null) the body simply runs.
 - Writers on the same storage root are serialized by a lock for the whole block →
   [history.md](history.md).
@@ -55,7 +57,7 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
-| `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it. |
+| `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it; the root `""`, or on the filesystem a directory, as a `move` source raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |
 
 ## Further reading

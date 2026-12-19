@@ -41,6 +41,7 @@ from typing import IO, Any, cast
 
 from txstore._fs_paths import (
     FILE_MODE_MASK,
+    NotRegularFileError,
     cleanup_tmp_file,
     copy_with_xattrs,
     get_xattrs,
@@ -147,18 +148,32 @@ class StorageFS(FootmarkMixin, Storage):
             for filename in filenames:
                 yield rel_dir + filename
 
-    def _obj_exists(self, full: str) -> bool:
-        """Return True iff `full` exists; any error but "not found" → `StorageException`.
+    def _stat_mode(self, full: str) -> int | None:
+        """Return the `st_mode` of `full`, or None when it is missing.
 
         `os.path.exists` would read a permission or I/O failure as a missing file.
+
+        Raises:
+            StorageException: If the stat fails for any reason but "not found".
         """
         try:
-            os.stat(full)
+            return os.stat(full).st_mode
         except (FileNotFoundError, NotADirectoryError):
-            return False
+            return None
         except OSError as exc:
             raise StorageException(f"Error checking {full}: {exc}") from exc
-        return True
+
+    def _obj_exists(self, full: str) -> bool:
+        """Return True iff `full` exists; any error but "not found" → `StorageException`."""
+        return self._stat_mode(full) is not None
+
+    def _obj_is_object(self, full: str) -> bool:
+        """Return True iff `full` is a regular file; a directory or a special file is no object.
+
+        Any error but "not found" → `StorageException`, as in `_obj_exists`.
+        """
+        mode = self._stat_mode(full)
+        return mode is not None and stat.S_ISREG(mode)
 
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff both paths name one file: a case or Unicode alias, or a hard link."""
@@ -247,6 +262,23 @@ class StorageFS(FootmarkMixin, Storage):
             )
         if is_reserved_path(resolved):
             raise StorageException(f"Refusing to write reserved storage path: {rel}")
+
+    def _metadata_target(self, rel: str) -> str:
+        """The mixin's metadata target, refused outside a transaction unless a regular file.
+
+        Inside a transaction the mixin already refuses an original that is no object; outside
+        one it checks nothing, and the xattr calls would accept a directory
+        → [STORAGE.md](STORAGE.md#backend-specifics). The check stays here, not in the mixin:
+        S3 has no containers and its metadata rewrite already reads the key, so a mixin probe
+        would add a request.
+
+        Raises:
+            StorageException: If `rel` names a reserved object or no object.
+        """
+        full = super()._metadata_target(rel)
+        if not self.in_transaction() and not self._obj_is_object(full):
+            raise StorageException(f"Cannot change metadata: '{rel}' does not exist")
+        return full
 
     def _obj_prepare_parent(self, full: str) -> None:
         """Ensure the parent directory of `full` exists when the instance `auto_mkdir` is set."""
@@ -367,7 +399,7 @@ class StorageFS(FootmarkMixin, Storage):
             StorageException: If the attributes cannot be read.
         """
         self._validate_path(path)
-        fpath = self._source_target(path)
+        fpath = self._existing_source(path)
         metadata: dict[str, Any] = {}
 
         with xattr_errors("read", path, fpath, not_found=True):
@@ -381,7 +413,11 @@ class StorageFS(FootmarkMixin, Storage):
         return metadata
 
     def exists(self, path: str) -> bool:
-        """Return True iff `path` exists, accounting for uncommitted changes."""
+        """Return True iff an object exists at `path`, accounting for uncommitted changes.
+
+        Anything but a regular file, the root ``""`` included, is no object, so it answers False
+        → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
         logger.debug("Checking existence: %s", path)
         self._validate_path(path)
         return self._overlay_exists(path)
@@ -410,6 +446,13 @@ class StorageFS(FootmarkMixin, Storage):
         except PermissionError as exc:
             self.metrics.read_errors_inc()
             raise StorageException(f"Permission denied: {path}") from exc
+        except NotRegularFileError as exc:
+            self.metrics.read_errors_inc()
+            if fpath == self._obj_full(path):
+                # An original that is no regular file is no object, as `exists` answers
+                # → STORAGE.md#backend-specifics; a staged footmark stays a backend error.
+                raise StorageNotFoundException(f"File not found: {path}") from exc
+            raise StorageException(f"Error opening {path}: {exc}") from exc
         except OSError as exc:
             self.metrics.read_errors_inc()
             raise StorageException(f"Error opening {path}: {exc}") from exc

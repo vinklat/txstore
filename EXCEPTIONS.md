@@ -30,7 +30,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | -- | -- | -- |
 | `StorageException` | `txstore/base.py` | A backend operation, transaction, history, or lock step fails → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `StorageNotFoundException` | `txstore/base.py` | The named object is missing → [STORAGE.md](STORAGE.md#storage-abi); subclass of `StorageException`. |
-| `StorageTooLargeException` | `txstore/base.py` | An object read with `max_size` is larger → [STORAGE.md](STORAGE.md#storage-abi); subclass of `StorageException`. |
+| `StorageTooLargeException` | `txstore/base.py` | An object read with `max_size` is larger → [STORAGE.md](STORAGE.md#storage-abi), or a history `load()` on a non-transactional storage passes its cap → [VALIDATION.md](VALIDATION.md#read-size-cap); subclass of `StorageException`. |
 | `StorageNotSupportedException` | `txstore/base.py` | A read-only, write-only, or non-transactional backend is asked for an operation it lacks → [STORAGE.md](STORAGE.md#backends); subclass of `StorageException` and `NotImplementedError`. |
 | `StorageLockTimeoutException` | `txstore/base.py` | The S3 history lock is not acquired within the acquire timeout → [STORAGE.md](STORAGE.md#locking); subclass of `StorageException`. |
 
@@ -45,7 +45,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
 | `ValueError` | Invalid canned ACL → [VALIDATION.md](VALIDATION.md#s3-canned-acls). |
 | `ValueError` | Invalid redirect allow-list or allow-list entry, or a redirect policy with TLS verification off → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `ValueError` | Invalid environment value → [VALIDATION.md](VALIDATION.md#environment-values). |
-| `ValueError` | Out-of-range retention → [VALIDATION.md](VALIDATION.md#history-retention). |
+| `ValueError` | Out-of-range retention, or a naive or non-`datetime` `now` passed to `select_expired` or `prune` → [VALIDATION.md](VALIDATION.md#history-retention). |
 | `ValueError` | Invalid `max_size` passed to a capped read → [VALIDATION.md](VALIDATION.md#read-size-cap). |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a non-`fs` `get_stream` body → [STORAGE.md](STORAGE.md#storage-abi); also a `ValueError`. |
 | `ValueError` | Out-of-range timestamp passed to `Timestamp`; one in a history record raises `StorageException` instead → [STORAGE.md](STORAGE.md#timestamps). |

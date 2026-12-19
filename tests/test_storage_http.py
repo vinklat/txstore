@@ -296,6 +296,13 @@ def test_storage_http_exists_true(storage: StorageHTTP) -> None:
 
 
 @responses.activate
+def test_storage_http_exists_true_for_a_base_url_that_answers(storage: StorageHTTP) -> None:
+    """HTTP has no directories: a 2xx base URL is an object."""
+    responses.add(responses.HEAD, "http://repo.example.com/", status=200)
+    assert storage.exists("") is True
+
+
+@responses.activate
 def test_storage_http_exists_false_on_404(storage: StorageHTTP) -> None:
     responses.add(responses.HEAD, "http://repo.example.com/missing", status=404)
     assert storage.exists("missing") is False

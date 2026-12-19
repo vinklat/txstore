@@ -14,7 +14,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -35,6 +35,7 @@ from helpers.storage import (
 )
 
 from txstore import (
+    FootmarkMixin,
     ObjectOperation,
     Storage,
     StorageException,
@@ -322,6 +323,7 @@ def _staged_put(s: TxnStorage) -> str:
 @pytest.mark.parametrize(
     ("operation", "probed"),
     [
+        pytest.param(lambda s: s.exists("f.txt"), _original, id="exists-original"),
         pytest.param(lambda s: s.delete("f.txt"), _original, id="delete-original"),
         pytest.param(lambda s: s.add_metadata("f.txt", {"k": "v"}), _original, id="metadata"),
         pytest.param(lambda s: s.copy("new.txt", "c.txt"), _staged_put, id="copy-staged-source"),
@@ -332,13 +334,36 @@ def test_one_operation_probes_a_path_once(
     operation: Callable[[TxnStorage], object],
     probed: Callable[[TxnStorage], str],
 ) -> None:
-    """On S3 every probe is a HEAD request, so an operation reuses what it already learned."""
+    """On S3 every probe is a HEAD request, so an operation reuses what it already learned.
+
+    Both existence primitives count; one that only defers to `_obj_exists` is seen there.
+    """
     storage.put("f.txt", b"v")
     storage.transaction_begin()
     storage.put("new.txt", b"n")
-    with patch.object(storage, "_obj_exists", wraps=storage._obj_exists) as exists:
+    probes: list[str] = []
+    with (
+        patch.object(storage, "_obj_exists", side_effect=_recording(probes, storage._obj_exists)),
+        patch.object(
+            storage, "_obj_is_object", side_effect=_recording(probes, storage._obj_is_object)
+        )
+        if _overrides_is_object(storage)
+        else nullcontext(),
+    ):
         operation(storage)
-    assert [c.args[0] for c in exists.call_args_list].count(probed(storage)) == 1
+    assert probes.count(probed(storage)) == 1
+
+
+def _recording(probes: list[str], probe: Callable[[str], bool]) -> Callable[[str], bool]:
+    def record(full: str) -> bool:
+        probes.append(full)
+        return probe(full)
+
+    return record
+
+
+def _overrides_is_object(storage: TxnStorage) -> bool:
+    return type(storage)._obj_is_object is not FootmarkMixin._obj_is_object
 
 
 def test_transaction_discard_drops_every_footmark(storage: TxnStorage, peer: TxnStorage) -> None:
@@ -1839,6 +1864,30 @@ def test_maybe_transaction_abandons_a_transaction_whose_discard_fails(
 
     assert not storage.in_transaction()
     assert storage.find_orphaned_footmarks([])
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit], ids=["ctrl-c", "exit"])
+def test_maybe_transaction_abandons_a_transaction_whose_discard_is_interrupted(
+    storage: TxnStorage, interrupt: type[BaseException]
+) -> None:
+    """An interrupt mid-discard propagates, keeps the footmarks, and frees the instance."""
+
+    def put_then_fail() -> None:
+        with maybe_transaction(storage):
+            storage.put("a.txt", b"v")
+            raise RuntimeError("body")
+
+    with (
+        patch.object(storage, "_obj_reclaim_delete_many", side_effect=interrupt),
+        pytest.raises(interrupt),
+    ):
+        put_then_fail()
+
+    assert not storage.in_transaction()
+    assert storage.find_orphaned_footmarks([])
+    with maybe_transaction(storage):
+        storage.put("b.txt", b"b")
+    assert storage.get("b.txt") == b"b"
 
 
 # --------------------------------------------------------------------------- #

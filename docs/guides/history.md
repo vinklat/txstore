@@ -41,9 +41,9 @@ expiry; an explicit `prune(..., orphans=True)` still sweeps orphans →
 reverted any more.
 
 The orphan sweep (`orphans=True`) removes footmarks that belong to no record: leftovers of a crashed
-writer, a failed discard or commit, a raw `transaction_begin` / `transaction_commit` (which records
-nothing, so its model stops being revertable), or a history file you moved away. It only runs when
-you ask for it.
+writer, a failed or interrupted discard, a failed commit, a raw `transaction_begin` /
+`transaction_commit` (which records nothing, so its model stops being revertable), or a history file
+you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it.
 
 ## The writer lock
 
@@ -63,7 +63,8 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 | -- | -- |
 | `StorageException` | Malformed history file or record, lock failure, a nested lock on the same root, revert on a non-transactional backend. |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
-| `ValueError` | `keep` or `max_age_days` out of range, or a non-integer `TXSTORE_HISTORY_*` value → [VALIDATION.md](../../VALIDATION.md#history-retention). |
+| `StorageTooLargeException` | `load()` on a storage without transactions (HTTP) meets a history over the cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |
+| `ValueError` | `keep` or `max_age_days` out of range, a non-integer `TXSTORE_HISTORY_*` value, or a naive or non-`datetime` `now` passed to `prune` → [VALIDATION.md](../../VALIDATION.md#history-retention). |
 
 ## FAQ
 

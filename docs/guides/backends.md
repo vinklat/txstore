@@ -55,10 +55,13 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `public-read-write`, from `acl=` or the default) re-reads the object's ACL and fails if it is not
   public; `add_metadata`, `copy`, and `move` are not checked →
   [STORAGE.md](../../STORAGE.md#s3-acl-rules).
-- `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket, and is refused when
-  the URL has a prefix, since the bucket holds keys outside it.
+- `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket; `format()` and
+  `delete_bucket()` are refused when the URL has a prefix →
+  [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking).
+- The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
+  delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 
 ## Filesystem specifics
 
@@ -67,6 +70,8 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   as on S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes
   and removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
 - `format()` is refused: remove the directory yourself.
+- `exists()` answers `False` for anything but a regular file, the root included, and reading a
+  directory raises `StorageNotFoundException` → [STORAGE.md](../../STORAGE.md#backend-specifics).
 
 ## Errors you will see
 
@@ -76,7 +81,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | `StorageException` (AWS or CA settings) | AWS settings botocore rejects, at S3 construction; with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup, also at S3 construction, or a CA bundle path that does not resolve, at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
 | `ValueError` | Unsupported scheme, a URL authority that does not parse, a URL holding a raw control character (tab, line break, DEL), a URL query or fragment, an `s3://` URL holding `@`, an `fs://` URL naming a host or a relative path, a missing bucket name or an empty S3 prefix segment (`//`), an invalid ACL, an invalid redirect allow-list or allow-list entry, a redirect policy with TLS verification off (`http_redirects` with `verify_ssl` resolving false, or `StorageHTTP(redirects=...)` with `verify=False`), an invalid environment value, or an invalid `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `ValueError` (HTTP base path) | `StorageHTTP` or `make_storage` with a base path holding `;params`, a dot segment, a backslash, or an empty segment (`/a//b`, `/a%2F`), raw or percent-encoded; plain trailing `/`s are dropped first, so `/a//` is accepted. Double encoding (an escape that decodes to another escape, such as `%2541` → `%41`), an encoded control character, or a stray `%` is refused too. Remove them from the base URL; write a literal `%` as `%25`, except before two hex digits, as in `50%ab`, which is refused as double encoding → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety). |
-| `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi). |
+| `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi), or a history `load()` on HTTP meets a history over its cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap). |
 | `StorageLockTimeoutException` | On S3, the writer lock is not acquired within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
 | `StorageNotSupportedException` | `list`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |

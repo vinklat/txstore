@@ -9,6 +9,16 @@ release steps → [SETUP.md](SETUP.md#release).
 | -- | -- |
 | Lock timeout | A timed-out S3 history lock acquire raises `StorageLockTimeoutException`, a `StorageException` subclass exported from `txstore` that carries the lock `key` → [STORAGE.md](STORAGE.md#locking); catch it instead of matching `Timed out acquiring history lock` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | pyxattr | Accepts pyxattr 0.9, which Debian testing ships; no code change → [SETUP.md](SETUP.md#dependency-policy). |
+| `verify_public` in a transaction | `StorageS3.verify_public` probes the staged write, not the committed original → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| Public probe | A 403 or a missing-key 404 from the ACL read fails the probe at once instead of after two retries; the 404 raises `StorageNotFoundException` from `verify_public` and `StorageException` after a write → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| Interrupted rollback | A `KeyboardInterrupt` during the discard in `maybe_transaction` no longer leaves the storage stuck in the transaction → [STORAGE.md](STORAGE.md#failure-semantics). |
+| Naive prune time | Breaking: `prune(now=...)` and `select_expired(now=...)` refuse a naive `datetime`, or a value that is no `datetime`, with `ValueError`, instead of a `TypeError` once a record was old enough; pass an aware one such as `datetime.now(UTC)` → [VALIDATION.md](VALIDATION.md#history-retention). |
+| HTTP history cap | `TransactionHistory.load()` on an HTTP storage (`StorageHTTP`) refuses a history over 64 MiB → `StorageTooLargeException` → [VALIDATION.md](VALIDATION.md#read-size-cap). |
+| `delete_bucket` prefix guard | Breaking: `StorageS3.delete_bucket()` on a prefixed storage raises `StorageException`, as `format()` did; delete a shared bucket through an unprefixed storage → [STORAGE.md](STORAGE.md#backend-specifics). |
+| Strict timestamp text | Breaking: `Timestamp.from_json` refuses text that is not zero-padded, such as `2024-1-2T3:4:5Z`, and a `.` without digits → `ValueError`, as history `load` already did → [STORAGE.md](STORAGE.md#timestamps). |
+| fs `exists` on a directory | Breaking: `StorageFS.exists()` answers `False` for anything but a regular file, the root `""` included; `get`, `get_stream`, `delete`, or `copy` of a directory, FIFO, or device raises `StorageNotFoundException`, where it raised `StorageException` or, for a FIFO `delete`, removed it; `get_metadata` of one raises `StorageNotFoundException` instead of returning its xattrs; a metadata change of one raises `StorageException` instead of changing its xattrs; check a directory with `os.path.isdir` on `base_dir` → [STORAGE.md](STORAGE.md#backend-specifics). |
+| S3 root | `StorageS3.exists("")` answers `False`, and `get`, `get_stream`, `get_metadata`, `verify_public`, or a `copy` source of `""` raises `StorageNotFoundException`; they raised `StorageException` on an unprefixed storage, and read a `<prefix>/` folder-marker key on a prefixed one → [STORAGE.md](STORAGE.md#storage-abi). |
+| Prune warning | The footmark warning names `prune(..., orphans=True)` instead of a nonexistent `prune --orphans` command. |
 
 ## 0.1.5 - 2026-12-12
 

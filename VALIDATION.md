@@ -186,13 +186,14 @@ object-name rows by every transactional backend. `StorageNull` checks no path: i
 
 ## History retention
 
-Implemented by `HistoryRetention.__post_init__` in `txstore/history.py`; variable parsing →
-[Environment values](#environment-values).
+Implemented by `HistoryRetention.__post_init__` and `_check_now` in `txstore/history.py`; variable
+parsing → [Environment values](#environment-values).
 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | `keep` | Integer, 1 or greater; `bool` is not an integer here. | → `ValueError` |
 | `max_age_days` | Integer, 0 to 36500, in days; meaning of `0` → [STORAGE.md](STORAGE.md#retention). | → `ValueError` |
+| `now` | `None`, or a timezone-aware `datetime`; checked by `select_expired` and `prune` before any comparison or I/O, whatever the history holds. | Naive `datetime` → `ValueError` |
 
 ## Read size cap
 
@@ -202,6 +203,7 @@ Implemented by `_check_max_size` in `txstore/base.py`, before any I/O; what the 
 | Rule | Constraint | Failure |
 | -- | -- | -- |
 | `max_size` | `None`, or an integer of 0 or more, in bytes; `bool` is not an integer here. | → `ValueError` |
+| History on a non-transactional storage | `TransactionHistory.load()` reads `.transactions.json` from an origin txstore does not write (`StorageHTTP`) with a 64 MiB cap, `_HISTORY_MAX_BYTES`. | Larger → `StorageTooLargeException` with the malformed-history recovery hint |
 
 ## S3 canned ACLs
 

@@ -543,13 +543,22 @@ def test_storage_s3_format_recreates_bucket(storage: StorageS3) -> None:
     assert storage.list() == []
 
 
-def test_storage_s3_format_refuses_a_prefix(moto_server: str) -> None:
-    """The bucket holds keys outside the prefix, which a reset would delete."""
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(StorageS3.format, id="format"),
+        pytest.param(StorageS3.delete_bucket, id="delete"),
+    ],
+)
+def test_storage_s3_bucket_reset_refuses_a_prefix(
+    moto_server: str, call: Callable[[StorageS3], None]
+) -> None:
+    """The bucket holds keys outside the prefix, which a delete would take with it."""
     with s3_bucket(moto_server, prefix="a") as prefixed:
         sibling = s3_storage(moto_server, prefixed.bucket, prefix="b")
         sibling.put("y.txt", b"y")
-        with pytest.raises(StorageException, match="Refusing to format a prefixed storage"):
-            prefixed.format()
+        with pytest.raises(StorageException, match="Refusing to delete bucket .* prefixed storage"):
+            call(prefixed)
         assert sibling.get("y.txt") == b"y"
 
 
@@ -616,6 +625,17 @@ def test_transaction_begin_clears_the_sidecar(storage: StorageS3) -> None:
 def test_verify_public_passes_for_a_public_object(storage_public_verify: StorageS3) -> None:
     storage_public_verify.put("pub.txt", b"x")
     storage_public_verify.verify_public("pub.txt")
+
+
+def test_verify_public_in_a_transaction_probes_the_staged_write(storage: StorageS3) -> None:
+    """The committed original is private; the staged public write is what gets checked."""
+    storage.put("a.txt", b"old", acl="private")
+    storage.transaction_begin()
+    storage.put("a.txt", b"new", acl="public-read")
+    storage.verify_public("a.txt")
+    storage.transaction_discard()
+    with pytest.raises(StorageException, match="has not public ACL"):
+        storage.verify_public("a.txt")
 
 
 def test_verify_public_raises_for_a_private_object(storage: StorageS3) -> None:

@@ -32,6 +32,7 @@ from helpers.storage import (
     transaction_record,
 )
 
+import txstore.history as history_module
 from txstore import (
     FootmarkMixin,
     HistoryRetention,
@@ -39,6 +40,7 @@ from txstore import (
     StorageFS,
     StorageHTTP,
     StorageNull,
+    StorageTooLargeException,
     Timestamp,
     TransactionHistory,
     TransactionModel,
@@ -94,6 +96,15 @@ def test_load_reads_a_non_transactional_storage_through_get() -> None:
     record = {"id": 3, "timestamp": "2026-01-01T00:00:00Z"}
     responses.add(responses.GET, f"{_MIRROR}/.transactions.json", json=[record])
     assert [m.id for m in TransactionHistory(StorageHTTP(_MIRROR)).load()] == [3]
+
+
+@responses.activate
+def test_load_refuses_an_oversize_http_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An HTTP origin txstore does not write is read with a cap → `VALIDATION.md#read-size-cap`."""
+    monkeypatch.setattr(history_module, "_HISTORY_MAX_BYTES", 8)
+    responses.add(responses.GET, f"{_MIRROR}/.transactions.json", body=b"[" + b" " * 16 + b"]")
+    with pytest.raises(StorageTooLargeException, match="move or delete"):
+        TransactionHistory(StorageHTTP(_MIRROR)).load()
 
 
 @responses.activate
@@ -914,6 +925,20 @@ def test_select_expired_honours_an_explicit_now(
     assert retention.select_expired(records, now=past) == []
 
 
+def test_select_expired_refuses_a_naive_now() -> None:
+    """Refused before any comparison, so even an empty history fails → VALIDATION.md."""
+    naive = datetime(2026, 1, 1)  # noqa: DTZ001
+    with pytest.raises(ValueError, match="timezone-aware"):
+        HistoryRetention(keep=1, max_age_days=90).select_expired([], now=naive)
+
+
+def test_prune_refuses_a_naive_now(storage: StorageFS) -> None:
+    history = TransactionHistory(storage)
+    naive = datetime(2026, 1, 1)  # noqa: DTZ001
+    with pytest.raises(ValueError, match="timezone-aware"):
+        history.prune(HistoryRetention(keep=1, max_age_days=90), now=naive)
+
+
 def test_prune_rewrites_history_and_forgets_footmarks(storage: StorageFS) -> None:
     """The pruned transaction loses its footmarks; the survivor keeps them."""
     old_model, new_model = seed_old_and_new(storage)
@@ -1166,7 +1191,7 @@ def test_prune_warns_when_a_footmark_delete_fails(
         result = history.prune(HistoryRetention(keep=1, max_age_days=90), now=_later(400))
 
     assert result.footmark_paths == doomed[1:]
-    assert "resisted removal" in caplog.text
+    assert "resisted removal; `TransactionHistory.prune(retention, orphans=True)`" in caplog.text
     assert [m.id for m in history.load()] == [new_model.id]
     preview = history.prune(HistoryRetention(keep=1, max_age_days=90), orphans=True, dry_run=True)
     assert preview.orphans == [stubborn]

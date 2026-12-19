@@ -425,8 +425,16 @@ class StorageS3(FootmarkMixin, Storage):
     # =========================================================================
 
     def verify_public(self, path: str) -> None:
-        """Raise `StorageException` if `path` does not grant AllUsers READ."""
-        self._require_public(path, self._apply_prefix(path))
+        """Raise `StorageException` if `path` does not grant AllUsers READ.
+
+        Inside a transaction the probe reads the staged PUT footmark when there is one, as every
+        other read does → [STORAGE.md](STORAGE.md#s3-acl-rules).
+
+        Raises:
+            StorageException: If the grant is missing, the probe fails, or `path` is marked for
+                deletion in the active transaction.
+        """
+        self._require_public(path, self._source_target(path))
 
     def _require_public(
         self, path: str, full_key: str, on_missing: Callable[[], None] | None = None
@@ -710,7 +718,17 @@ class StorageS3(FootmarkMixin, Storage):
             self._s3_client.bucket_create(self.bucket, acl=self.bucket_acl)
 
     def delete_bucket(self) -> None:
-        """Delete the bucket (incl. non-empty contents)."""
+        """Delete the bucket (incl. non-empty contents).
+
+        Raises:
+            StorageException: If a prefix is set: the bucket also holds every key outside it
+                → [STORAGE.md](STORAGE.md#backend-specifics).
+        """
+        if self.prefix is not None:
+            raise StorageException(
+                f"Refusing to delete bucket {self.bucket} from a prefixed storage: it would "
+                f"also delete every key outside {self.prefix}/"
+            )
         if not self.exists_bucket():
             return
         logger.debug("Delete S3 bucket %s.", self.bucket)
@@ -722,12 +740,7 @@ class StorageS3(FootmarkMixin, Storage):
 
         Raises:
             StorageException: If a prefix is set: the reset would also delete every key outside
-                it → [STORAGE.md](STORAGE.md#backends).
+                it → [STORAGE.md](STORAGE.md#backend-specifics).
         """
-        if self.prefix is not None:
-            raise StorageException(
-                f"Refusing to format a prefixed storage: deleting bucket {self.bucket} would "
-                f"also delete every key outside {self.prefix}/"
-            )
         self.delete_bucket()
         self.create_bucket()

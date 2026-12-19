@@ -80,7 +80,8 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` `format()` | Deletes and recreates the bucket; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
+| `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`. |
+| `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root; this also refuses `format()`. |
 | `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
 | `http` `in_transaction()` | Returns `False`. |
 
@@ -263,6 +264,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | -- | -- |
 | Non-`FootmarkMixin` storage | Complete no-op; the body runs without a transaction. Capability test → [Transactions](#transactions). |
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
+| Interrupted discard | A `KeyboardInterrupt` or `SystemExit` raised by the discard abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -306,7 +308,7 @@ Records are `TransactionModel`s; a list passed in is never modified.
 
 | Method | Behavior |
 | -- | -- |
-| `load() -> list[TransactionModel]` | One read: `_obj_get_reserved` on a transactional storage, else `get`; missing file → empty list; parses every entry. |
+| `load() -> list[TransactionModel]` | One read: `_obj_get_reserved` on a transactional storage, else `get` with a size cap → [VALIDATION.md](VALIDATION.md#read-size-cap); missing file → empty list; parses every entry. |
 | `next_id(records=None) -> int` | `max(id) + 1`; id space exhausted → `StorageException`. |
 | `append(model, records=None)` | Writes the records plus `{id, timestamp}` through `save`; the optional list avoids a re-read. Lock → [Locking](#locking). |
 | `record_to_model(record) -> TransactionModel` | Parses one stored record; malformed record → `StorageException`. |
@@ -412,8 +414,9 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
-| Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
+| Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. A 403 or 404 is final and is not retried → `StorageException`. |
 | Unprobed writes | `add_metadata`, `copy`, `move`, and commit copies are not probed; `verify_public(path)` runs the probe ad hoc. |
+| `verify_public` in a transaction | Probes the staged PUT footmark when `path` has one, else the original, as every read does → [Footmarks](#footmarks); a path marked for deletion → `StorageException`. |
 | `fs` | No canned ACLs; how `acl` is applied → [VALIDATION.md](VALIDATION.md#filename-safety). |
 
 ## S3 metadata rewrites

@@ -99,7 +99,7 @@ _ALLOWED_IMPORTS = {
     "_http_redirect": {"url"},
     "_reserved": {"base"},
     "_fs_paths": {"base"},
-    "_s3_acl": {"base", "_s3_client"},
+    "_s3_acl": {"base", "_s3_client", "_s3_errors"},
     "_s3_errors": {"base", "_s3_client"},
     "_s3_lock": {"base", "_s3_client", "_s3_errors"},
     "footmark": {"_footmark_wire", "_timestamp"},

@@ -107,6 +107,28 @@ def test_is_public_does_not_retry_a_programming_error(monkeypatch: pytest.Monkey
     assert slept == []
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(client_error("NoSuchKey", 404), id="404"),
+        pytest.param(client_error("AccessDenied", 403), id="403"),
+    ],
+)
+def test_is_public_does_not_retry_a_final_answer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A missing key or a refusal persists past a retry, so the probe gives up at once."""
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+
+    client = _stub_client([error, _PUBLIC_GRANT])
+    with pytest.raises(StorageException) as exc_info:
+        is_public(client, "bucket", "bucket/k")
+    assert exc_info.value.__cause__ is error
+    assert client.object_get_acl.call_count == 1
+    assert slept == []
+
+
 def test_is_public_private_object_returns_false() -> None:
     client = _stub_client([[]])
     assert is_public(client, "bucket", "bucket/k") is False

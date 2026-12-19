@@ -1841,6 +1841,28 @@ def test_maybe_transaction_abandons_a_transaction_whose_discard_fails(
     assert storage.find_orphaned_footmarks([])
 
 
+def test_maybe_transaction_abandons_a_transaction_whose_discard_is_interrupted(
+    storage: TxnStorage,
+) -> None:
+    """A Ctrl-C mid-discard propagates and leaves the instance free to begin again."""
+
+    def put_then_fail() -> None:
+        with maybe_transaction(storage):
+            storage.put("a.txt", b"v")
+            raise RuntimeError("body")
+
+    with (
+        patch.object(storage, "transaction_discard", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        put_then_fail()
+
+    assert not storage.in_transaction()
+    with maybe_transaction(storage):
+        storage.put("b.txt", b"b")
+    assert storage.get("b.txt") == b"b"
+
+
 # --------------------------------------------------------------------------- #
 # Footmark reclamation
 # --------------------------------------------------------------------------- #

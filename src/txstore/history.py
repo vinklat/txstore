@@ -26,7 +26,12 @@ from typing import NamedTuple
 from txstore._env import env_int
 from txstore._reserved import HISTORY_FILENAME
 from txstore._timestamp import Timestamp
-from txstore.base import Storage, StorageException, StorageNotFoundException
+from txstore.base import (
+    Storage,
+    StorageException,
+    StorageNotFoundException,
+    StorageTooLargeException,
+)
 from txstore.footmark import TRANSACTION_ID_MAX, is_transaction_id
 from txstore.transaction import FootmarkMixin, TransactionModel, is_transactional
 
@@ -45,6 +50,10 @@ _HISTORY_RECOVERY_HINT = (
     "(transactions already committed become unrevertable)"
 )
 
+# Largest history `load` reads from a non-transactional storage (`StorageHTTP`), an origin
+# txstore does not write → [VALIDATION.md](VALIDATION.md#read-size-cap).
+_HISTORY_MAX_BYTES = 64 * 1024 * 1024
+
 # Retention defaults → [CONFIG.md](CONFIG.md#history-retention).
 HISTORY_KEEP_DEFAULT = 20
 HISTORY_MAX_AGE_DAYS_DEFAULT = 90
@@ -62,6 +71,19 @@ def _malformed(field: str, value: object) -> StorageException:
     return StorageException(
         f"{HISTORY_FILENAME}: malformed transaction {field} {value!r}; {_HISTORY_RECOVERY_HINT}"
     )
+
+
+def _check_now(now: datetime | None) -> None:
+    """Refuse a naive expiry reference time → [VALIDATION.md](VALIDATION.md#history-retention).
+
+    Record timestamps are timezone-aware, and comparing a naive datetime with them raises
+    `TypeError` only once a record is old enough to be compared.
+
+    Raises:
+        ValueError: If *now* is a datetime without a UTC offset.
+    """
+    if now is not None and now.utcoffset() is None:
+        raise ValueError(f"history expiry time must be timezone-aware, got {now!r}")
 
 
 @dataclass(frozen=True)
@@ -145,7 +167,11 @@ class HistoryRetention:
 
         Returns:
             The expired records, or an empty list when retention is disabled.
+
+        Raises:
+            ValueError: If ``now`` is naive.
         """
+        _check_now(now)
         if not self.enabled or len(records) <= self.keep:
             return []
         protected = set(sorted({m.id for m in records}, reverse=True)[: self.keep])
@@ -294,7 +320,7 @@ class TransactionHistory:
         """Load and parse the history array from storage.
 
         A transactional storage reads it with `_obj_get_reserved`, outside the metrics
-        → [STORAGE.md](STORAGE.md#storage-abi); any other storage (an HTTP mirror) with a single
+        → [STORAGE.md](STORAGE.md#storage-abi); any other storage (`StorageHTTP`) with a single
         ``get``. Either way one read, no ``exists`` probe, so S3 pays one round-trip. A missing
         file is an empty history.
 
@@ -302,6 +328,8 @@ class TransactionHistory:
             The recorded transactions in file order (may be empty).
 
         Raises:
+            StorageTooLargeException: If a non-transactional storage serves a file larger than
+                64 MiB → [VALIDATION.md](VALIDATION.md#read-size-cap).
             StorageException: If the file exists but is malformed. Every transactional write
                 reads the history before beginning, so this aborts it before any change is
                 staged → [STORAGE.md](STORAGE.md#failure-semantics).
@@ -312,9 +340,11 @@ class TransactionHistory:
                 return []
         else:
             try:
-                raw = self._storage.get(HISTORY_FILENAME)
+                raw = self._storage.get(HISTORY_FILENAME, max_size=_HISTORY_MAX_BYTES)
             except StorageNotFoundException:
                 return []
+            except StorageTooLargeException as exc:
+                raise StorageTooLargeException(f"{exc}; {_HISTORY_RECOVERY_HINT}") from exc
         try:
             data = json.loads(raw)
         # Not only JSONDecodeError: too-deep nesting and an int past the digit limit raise too.
@@ -470,9 +500,11 @@ class TransactionHistory:
             What was removed, or would be removed under ``dry_run``.
 
         Raises:
+            ValueError: If ``now`` is naive.
             StorageException: If the backend is not transactional, the history
                 is malformed, or a listing or rewrite fails.
         """
+        _check_now(now)
         storage = self._storage
         if not is_transactional(storage):
             raise StorageException(_NO_RETENTION)
@@ -535,7 +567,8 @@ class TransactionHistory:
             )
             if len(removed) < len(plan.footmark_paths):
                 logger.warning(
-                    "%d footmark object(s) resisted removal; `prune --orphans` reclaims them",
+                    "%d footmark object(s) resisted removal; "
+                    "`TransactionHistory.prune(retention, orphans=True)` reclaims them",
                     len(plan.footmark_paths) - len(removed),
                 )
         swept: list[str] = []
@@ -579,9 +612,10 @@ def maybe_transaction(
     Non-transactional backends are a complete no-op. Otherwise the whole begin, body, commit,
     and history append run under `history_lock`, so concurrent writers on the same root cannot
     collide on ids or overwrite the history. On an exception in the body the staged footmarks
-    are discarded; a failing discard is logged and the original exception propagates unchanged.
-    A failing commit propagates with nothing recorded. After a failed discard or commit the
-    transaction is abandoned with its footmarks kept, so the instance can begin again.
+    are discarded; a failing discard is logged and the original exception propagates unchanged,
+    while an interrupt during the discard propagates instead. A failing commit propagates with
+    nothing recorded. After a failed or interrupted discard, or a failed commit, the transaction
+    is abandoned with its footmarks kept, so the instance can begin again.
     A recorded commit is then pruned under the same lock when *retention* asks for it, reusing
     the commit's listing; a prune failure is logged and swallowed because the commit is
     already durable → [STORAGE.md](STORAGE.md#failure-semantics).
@@ -609,6 +643,10 @@ def maybe_transaction(
             except Exception:
                 logger.exception("Failed to discard transaction during rollback")
                 storage._transaction_abandon()
+            except BaseException:
+                # An interrupt mid-discard must not leave the instance stuck in the transaction.
+                storage._transaction_abandon()
+                raise
             raise
         # The commit hook, not `transaction_commit`: it also returns the listing the prune
         # reuses → [STORAGE.md](STORAGE.md#backend-primitives). A failed commit is abandoned,

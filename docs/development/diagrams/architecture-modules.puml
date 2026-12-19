@@ -17,6 +17,7 @@ package leaves {
 [_http_redirect] --> [url]
 [_s3_acl] --> [base]
 [_s3_acl] --> [_s3_client]
+[_s3_acl] --> [_s3_errors]
 [_s3_errors] --> [base]
 [_s3_errors] --> [_s3_client]
 [_s3_lock] --> [base]

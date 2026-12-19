@@ -74,13 +74,10 @@ class Timestamp:
 
     @classmethod
     def from_json(cls, text: str) -> Timestamp:
-        """Parse RFC 3339 `text` with a ``Z`` or ``±HH:MM`` offset and up to 9 fraction digits.
-
-        Every character is ASCII and every field zero-padded; a ``.`` takes 1 to 9 digits; the
-        offset hours are 00-23 and minutes 00-59.
+        """Parse RFC 3339 `text`; the accepted grammar → [STORAGE.md](STORAGE.md#timestamps).
 
         Raises:
-            ValueError: If `text` is not such a timestamp or is out of range.
+            ValueError: If `text` breaks that grammar or is out of range.
         """
         if not isinstance(text, str):
             raise ValueError(f"timestamp is not a string: {text!r}")

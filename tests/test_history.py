@@ -678,7 +678,7 @@ def test_fs_history_lock_flock_failure_is_mapped_to_storage_exception(
 
 
 def test_concurrent_prune_waits_for_an_in_flight_transaction(tmp_path: Path) -> None:
-    """`prune --orphans` must not take a peer's staged footmarks for residue: it waits its turn."""
+    """An orphan sweep must not take a peer's staged footmarks for residue: it waits its turn."""
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1207,7 +1207,7 @@ def test_prune_warns_when_a_footmark_delete_fails(
 
     assert result.footmark_paths == doomed[1:]
     assert "resisted removal" in caplog.text
-    assert "TransactionHistory.prune(retention, orphans=True)" in caplog.text
+    assert "prune(..., orphans=True)" in caplog.text
     assert [m.id for m in history.load()] == [new_model.id]
     preview = history.prune(HistoryRetention(keep=1, max_age_days=90), orphans=True, dry_run=True)
     assert preview.orphans == [stubborn]

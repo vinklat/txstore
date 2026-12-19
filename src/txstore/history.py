@@ -563,7 +563,7 @@ class TransactionHistory:
             if len(removed) < len(plan.footmark_paths):
                 logger.warning(
                     "%d footmark object(s) resisted removal; "
-                    "`TransactionHistory.prune(retention, orphans=True)` reclaims them",
+                    "`prune(..., orphans=True)` reclaims them",
                     len(plan.footmark_paths) - len(removed),
                 )
         swept: list[str] = []

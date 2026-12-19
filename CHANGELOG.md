@@ -15,7 +15,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Naive prune time | Breaking: `prune(now=...)` and `select_expired(now=...)` refuse a naive `datetime` with `ValueError`, instead of a `TypeError` once a record was old enough; pass an aware one such as `datetime.now(UTC)` → [VALIDATION.md](VALIDATION.md#history-retention). |
 | HTTP history cap | `TransactionHistory.load()` on an HTTP storage (`StorageHTTP`) refuses a history over 64 MiB → `StorageTooLargeException` → [VALIDATION.md](VALIDATION.md#read-size-cap). |
 | `delete_bucket` prefix guard | Breaking: `StorageS3.delete_bucket()` on a prefixed storage raises `StorageException`, as `format()` did; delete a shared bucket through an unprefixed storage → [STORAGE.md](STORAGE.md#backend-specifics). |
-| Prune warning | The footmark warning names `TransactionHistory.prune(retention, orphans=True)` instead of a nonexistent `prune --orphans` command. |
+| Prune warning | The footmark warning names `prune(..., orphans=True)` instead of a nonexistent `prune --orphans` command. |
 
 ## 0.1.5 - 2026-12-12
 

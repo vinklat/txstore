@@ -80,7 +80,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` consistency | The endpoint gives read-after-write consistency for a new object; staged reads, commit, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
+| `s3` consistency | The endpoint gives strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
@@ -142,7 +142,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Transaction identity | The tokens encode the id and the begin timestamp to the microsecond, so two transactions that share an id never share a footmark. |
 | `transaction_commit()` | Applies staged PUTs over originals and removes DELETE-marked originals; footmarks stay so revert can undo. Returns `True` iff any PUT, DELETE, or BACKUP footmark existed. No active transaction → `StorageException`. |
 | Failed commit | A failing copy or delete → `StorageException`; the transaction stays active, so the commit can be retried. |
-| Staged footmark gone at commit | A footmark this transaction staged and missing from a commit attempt's listing → `StorageException` before any write, with the transaction kept, so no attempt skips its PUT, DELETE, or BACKUP. |
+| Staged footmark gone at commit | A footmark this transaction staged and missing from a commit attempt's listing and from storage → `StorageException` before any write, with the transaction kept, so no attempt skips its PUT, DELETE, or BACKUP. |
 | Staged footmarks | Kept on the instance, the only stager of its transaction, and empty at `transaction_begin`. |
 | Staging per verb | A write or metadata change stages its PUT and BACKUP; a delete drops its PUT and, for an original, stages its DELETE and BACKUP. |
 | Staging cut short | A call refused by a check stages nothing, since its checks precede its first write; one failing later keeps the steps it completed: its BACKUP, a delete's dropped PUT (losing that staged write), or a move's copy leg. |

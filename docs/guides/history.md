@@ -43,7 +43,7 @@ reverted any more.
 The orphan sweep (`orphans=True`) removes footmarks that belong to no record: leftovers of a crashed
 writer, a failed or interrupted discard, a failed commit, a raw `transaction_begin` /
 `transaction_commit` (which records nothing, so its model stops being revertable), or a history file
-you moved away. It only runs when you ask for it.
+you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it.
 
 ## The writer lock
 

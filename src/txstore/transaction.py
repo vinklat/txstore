@@ -784,8 +784,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _backup(self, rel: str) -> None:
         """Snapshot the original of `rel` for transaction rollback, when it exists.
 
-        Probes with `_obj_exists`, not `_obj_is_object`: a container there must fail the backup
-        copy, so a write onto it is refused at staging rather than at commit.
+        Probes with `_obj_exists`, not `_obj_is_object`, so a write onto a container is refused
+        at staging → [STORAGE.md](STORAGE.md#backend-primitives).
         """
         if self._obj_exists(self._obj_full(rel)):
             self._backup_existing(rel)

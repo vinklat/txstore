@@ -5,6 +5,12 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.6 - 2026-12-20
+
+A timed-out S3 history lock raises `StorageLockTimeoutException`, and history, transaction, and
+storage-root edge cases are fixed. Release →
+[v0.1.6](https://github.com/vinklat/txstore/releases/tag/v0.1.6).
+
 | Change | Migration |
 | -- | -- |
 | Lock timeout | A timed-out S3 history lock acquire raises `StorageLockTimeoutException`, a `StorageException` subclass exported from `txstore` that carries the lock `key` → [STORAGE.md](STORAGE.md#locking); catch it instead of matching `Timed out acquiring history lock` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |

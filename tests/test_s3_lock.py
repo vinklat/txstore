@@ -792,6 +792,25 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
+    """A 403 on the take-over is no lost race: the acquire raises at once, unrecorded."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    denied = client_error("AccessDenied", 403)
+    with (
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, denied)
+        ) as put,
+        pytest.raises(StorageException, match="Failed to take over history lock") as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - the take-over is denied
+
+    assert not isinstance(raised.value, StorageLockTimeoutException)
+    assert raised.value.__cause__ is denied
+    assert sum("IfMatch" in c.kwargs for c in put.call_args_list) == 1
+
+
 _FAKE_CLOCK_READS = 1000
 
 

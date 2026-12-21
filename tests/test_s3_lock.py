@@ -790,6 +790,28 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1
 
 
+_FAKE_CLOCK_READS = 1000
+
+
+def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
+    """Pass the acquire deadline as soon as *done* holds, whatever the runner's speed.
+
+    The clock fails the test after `_FAKE_CLOCK_READS` reads, so a *done* that never holds
+    cannot spin the acquire forever.
+    """
+    reads = {"n": 0}
+
+    def monotonic() -> float:
+        reads["n"] += 1
+        if reads["n"] > _FAKE_CLOCK_READS:
+            raise AssertionError(f"acquire still running after {_FAKE_CLOCK_READS} clock reads")
+        return math.inf if done() else 0.0
+
+    monkeypatch.setattr(
+        lock_mod, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _s: None)
+    )
+
+
 def test_s3_lock_refusals_of_a_changing_etag_wait_for_the_timeout(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -829,12 +851,6 @@ def test_s3_lock_refusals_of_a_changing_etag_wait_for_the_timeout(
     assert len(refused) == 3 * run
     assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
     assert raised.value.__cause__ is refused[-1]
-
-
-def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
-    """Pass the acquire deadline as soon as *done* holds, whatever the runner's speed."""
-    clock = SimpleNamespace(monotonic=lambda: math.inf if done() else 0.0, sleep=lambda _s: None)
-    monkeypatch.setattr(lock_mod, "time", clock)
 
 
 def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(

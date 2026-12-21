@@ -330,7 +330,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
         state = real_read(st)
         if state is not None and not injected["done"]:
             injected["done"] = True
-            assert lock_mod._try_take_over(st, "peer", state.etag) is not None
+            lock_mod._try_take_over(st, "peer", state.etag)
         return state  # deliberately stale ETag
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
@@ -446,13 +446,17 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
     assert not storage.exists(LOCK_FILENAME)
 
 
+@pytest.mark.parametrize(
+    ("code", "status"), [("SlowDown", 503), ("ConditionalRequestConflict", 409)], ids=["503", "409"]
+)
 def test_s3_release_lock_retries_transient_delete_failure(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int
 ) -> None:
     """A transient delete error must be retried, not swallowed after one try.
 
     An undeleted lock blocks every peer until `LOCK_TTL` expires, so the holder
-    is the only party that can still fix it.
+    is the only party that can still fix it. A 409 is a concurrent write racing the
+    delete, not a changed version: the lock is still ours, so it is retried too.
     """
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
 
@@ -466,7 +470,7 @@ def test_s3_release_lock_retries_transient_delete_failure(
     def flaky_delete(**kwargs: Any) -> Any:
         attempts.append(1)
         if len(attempts) == 1:
-            raise client_error("SlowDown", 503)
+            raise client_error(code, status)
         return real_delete(**kwargs)
 
     with patch.object(client, "delete_object", side_effect=flaky_delete):

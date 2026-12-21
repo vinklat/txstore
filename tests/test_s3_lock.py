@@ -175,7 +175,7 @@ def test_s3_lock_transient_read_does_not_count_as_expired(storage: StorageS3) ->
         with patch.object(client, "get_object", side_effect=throttled):
             with pytest.raises(StorageException, match="Failed to read history lock"):
                 _read_state(_lock(storage))
-            assert _try_steal_breakable(_lock(storage), "thief", _AcquireLog()) is None
+            assert _try_steal_breakable(_lock(storage), "thief", _AcquireLog(LOCK_FILENAME)) is None
         # Byte-identical: the failed read must not have issued any take-over.
         assert storage.get(LOCK_FILENAME) == before
         assert json.loads(before)["owner"]
@@ -619,7 +619,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
 
 def test_s3_lock_read_and_steal_of_an_absent_lock_return_none(storage: StorageS3) -> None:
     assert _read_state(_lock(storage)) is None
-    assert _try_steal_breakable(_lock(storage), "me", _AcquireLog()) is None
+    assert _try_steal_breakable(_lock(storage), "me", _AcquireLog(LOCK_FILENAME)) is None
 
 
 def test_s3_lock_read_without_an_etag_raises(storage: StorageS3) -> None:
@@ -1006,24 +1006,26 @@ _CONFLICT = client_error("ConditionalRequestConflict", 409)
 def test_s3_lock_acquire_log_counts_refusals_of_one_unchanged_etag(
     refusals: list[tuple[str, ClientError]], streak: int
 ) -> None:
-    acquire_log = _AcquireLog()
+    """*streak* refusals count; exactly the rest of the limit, on the same ETag, exhausts it."""
+    acquire_log = _AcquireLog("k")
     for etag, exc in refusals:
-        acquire_log.take_over_refused("k", etag, exc)
-    assert acquire_log.streak == streak
-    assert acquire_log.refusals_exhausted() is (streak >= lock_mod.LOCK_TAKEOVER_REFUSALS)
-    assert acquire_log.last_refusal is refusals[-1][1]
+        acquire_log.take_over_refused(etag, exc)
+    for _ in range(lock_mod.LOCK_TAKEOVER_REFUSALS - streak):
+        assert not acquire_log.refusals_exhausted()
+        acquire_log.take_over_refused(refusals[-1][0], _PRECONDITION)
+    assert acquire_log.refusals_exhausted()
+    assert f"{lock_mod.LOCK_TAKEOVER_REFUSALS} times" in str(acquire_log.refused_error())
 
 
 def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixture) -> None:
-    acquire_log = _AcquireLog()
+    acquire_log = _AcquireLog("k")
     read_error = StorageException("Failed to read history lock: SlowDown")
     with caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"):
         for _ in range(3):
-            acquire_log.read_failed("k", read_error)
-            acquire_log.take_over_refused("k", '"e1"', _PRECONDITION)
+            acquire_log.read_failed(read_error)
+            acquire_log.take_over_refused('"e1"', _PRECONDITION)
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
     assert any("Cannot read" in m for m in warnings)
     assert any("Take-over" in m and '(If-Match "e1" as read)' in m for m in warnings)
     assert sum(r.levelno == logging.DEBUG for r in caplog.records) == 4
-    assert acquire_log.last_failure is _PRECONDITION

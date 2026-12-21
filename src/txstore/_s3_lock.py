@@ -111,8 +111,8 @@ class _AcquireLog:
         return StorageException(
             f"S3 endpoint refused the take-over of breakable history lock {key} {self.streak} "
             f"times against an unchanged ETag: {self.refusal}; it never matched IfMatch on "
-            "PutObject against the ETag GetObject returned, quoted or bare -- delete the lock once "
-            "no writer is running"
+            "PutObject against the ETag GetObject returned -- delete the lock once no writer is "
+            "running"
         )
 
 

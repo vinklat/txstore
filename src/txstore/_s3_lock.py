@@ -242,12 +242,6 @@ def _bare_etag(etag: str) -> str | None:
     return None
 
 
-def _if_match_forms(etag: str) -> tuple[str, ...]:
-    """The ``IfMatch`` values to try for *etag*: as read, then bare when it was quoted."""
-    bare = _bare_etag(etag)
-    return (etag,) if bare is None else (etag, bare)
-
-
 def _if_match[T](call: Callable[[str], T], etag: str) -> T:
     """Run the conditional *call* against *etag*, retrying a 412 once with the bare ETag.
 
@@ -255,16 +249,16 @@ def _if_match[T](call: Callable[[str], T], etag: str) -> T:
     quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
 
     Raises:
-        ClientError: The last form's failure, or any non-412 failure at once.
+        ClientError: Any non-412 failure at once, else the failure of the last attempt.
     """
-    *first, last = _if_match_forms(etag)
-    for form in first:
-        try:
-            return call(form)
-        except ClientError as exc:
-            if not is_s3_precondition_failed(exc):
-                raise
-    return call(last)
+    bare = _bare_etag(etag)
+    try:
+        return call(etag)
+    except ClientError as exc:
+        if bare is None or not is_s3_precondition_failed(exc):
+            raise
+    # Outside the handler, so a failed retry does not carry the first 412 as its context.
+    return call(bare)
 
 
 def _try_create(lock: _LockObject, owner: str) -> str | None:

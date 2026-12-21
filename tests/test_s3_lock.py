@@ -39,6 +39,7 @@ from txstore._s3_lock import (
     _body_is_breakable,
     _conditional_write_lost,
     _delete,
+    _if_match,
     _LockObject,
     _read_state,
     _release,
@@ -918,3 +919,27 @@ def test_s3_lock_timeout_chains_from_the_most_recent_failure(
     else:
         assert isinstance(raised.value.__cause__, StorageException)
         assert "SlowDown" in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    ("etag", "error", "sent"),
+    [
+        ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
+        ("abc", client_error("PreconditionFailed", 412), ["abc"]),
+        ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
+    ],
+    ids=["quoted-412-retried-bare", "unquoted-412-once", "quoted-409-not-retried"],
+)
+def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
+    etag: str, error: ClientError, sent: list[str]
+) -> None:
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise error
+
+    with pytest.raises(ClientError) as raised:
+        _if_match(refuse, etag)
+    assert raised.value is error
+    assert forms == sent

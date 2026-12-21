@@ -76,7 +76,8 @@ class _AcquireLog:
         self.last_read: StorageException | None = None
         self.refusals = 0
         self.last_refusal: ClientError | None = None
-        self.last_refusal_etag = ""
+        # Status, code, and the ETag as read of the last refusal, for the log and the errors.
+        self.refusal = ""
         self.streak = 0
         self.streak_etag: str | None = None
         self.last_failure: Exception | None = None
@@ -92,20 +93,14 @@ class _AcquireLog:
         """Record that the take-over against *etag*, the ETag as read, was refused with *exc*."""
         self.refusals += 1
         self.last_refusal = self.last_failure = exc
-        self.last_refusal_etag = etag
+        self.refusal = f"{s3_error_summary(exc)} (If-Match {etag})"
         if not is_s3_conditional_conflict(exc):
             self.streak = self.streak + 1 if etag == self.streak_etag else 1
             self.streak_etag = etag
         level = logging.WARNING if self.refusals == 1 else logging.DEBUG
         logger.log(
-            level, "Take-over of S3 history lock %s refused (will retry): %s", key, self.refusal()
+            level, "Take-over of S3 history lock %s refused (will retry): %s", key, self.refusal
         )
-
-    def refusal(self) -> str:
-        """Describe the last refused take-over: status, code, and the ETag as read."""
-        if self.last_refusal is None:
-            return ""
-        return f"{s3_error_summary(self.last_refusal)} (If-Match {self.last_refusal_etag})"
 
     def refusals_exhausted(self) -> bool:
         """Return True once `LOCK_TAKEOVER_REFUSALS` refusals hit one unchanged ETag."""
@@ -115,7 +110,7 @@ class _AcquireLog:
         """The error that ends an acquire whose take-over the endpoint keeps refusing."""
         return StorageException(
             f"S3 endpoint refused the take-over of expired history lock {key} {self.streak} "
-            f"times against an unchanged ETag: {self.refusal()}; it never matched IfMatch on "
+            f"times against an unchanged ETag: {self.refusal}; it never matched IfMatch on "
             "PutObject against the ETag GetObject returned -- delete the lock to recover"
         )
 
@@ -125,7 +120,7 @@ class _AcquireLog:
         if self.last_read is not None:
             message += f"; last lock read failed: {self.last_read}"
         if self.last_refusal is not None:
-            message += f"; last take-over refused: {self.refusal()}"
+            message += f"; last take-over refused: {self.refusal}"
         return StorageLockTimeoutException(message, key=key)
 
 

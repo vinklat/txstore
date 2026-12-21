@@ -944,3 +944,44 @@ def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
         _if_match(refuse, etag)
     assert raised.value is error
     assert forms == sent
+
+
+_PRECONDITION = client_error("PreconditionFailed", 412)
+_NO_SUCH_KEY = client_error("NoSuchKey", 404)
+_CONFLICT = client_error("ConditionalRequestConflict", 409)
+
+
+@pytest.mark.parametrize(
+    ("refusals", "streak"),
+    [
+        ([('"e1"', _NO_SUCH_KEY)] * 5, 5),
+        ([('"e1"', _PRECONDITION)] * 2 + [('"e1"', _CONFLICT)] + [('"e1"', _PRECONDITION)] * 3, 5),
+        ([('"e1"', _PRECONDITION)] * 4 + [('"e2"', _PRECONDITION)], 1),
+        ([('"e1"', _CONFLICT)] * 10, 0),
+    ],
+    ids=["404-counts", "409-skipped-not-reset", "new-etag-resets", "409-never-counts"],
+)
+def test_s3_lock_acquire_log_counts_refusals_of_one_unchanged_etag(
+    refusals: list[tuple[str, ClientError]], streak: int
+) -> None:
+    acquire_log = _AcquireLog()
+    for etag, exc in refusals:
+        acquire_log.take_over_refused("k", etag, exc)
+    assert acquire_log.streak == streak
+    assert acquire_log.refusals_exhausted() is (streak >= lock_mod.LOCK_TAKEOVER_REFUSALS)
+    assert acquire_log.last_refusal is refusals[-1][1]
+
+
+def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixture) -> None:
+    acquire_log = _AcquireLog()
+    read_error = StorageException("Failed to read history lock: SlowDown")
+    with caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"):
+        for _ in range(3):
+            acquire_log.read_failed("k", read_error)
+            acquire_log.take_over_refused("k", '"e1"', _PRECONDITION)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert any("Cannot read" in m for m in warnings)
+    assert any("Take-over" in m and '(If-Match "e1" as read)' in m for m in warnings)
+    assert sum(r.levelno == logging.DEBUG for r in caplog.records) == 4
+    assert acquire_log.last_failure is _PRECONDITION

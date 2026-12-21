@@ -715,6 +715,17 @@ def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
     return call
 
 
+def _refuse_if_match(real: Callable[..., Any], error: ClientError) -> Callable[..., Any]:
+    """Wrap a boto3 put to raise *error* on every ``IfMatch`` write, as a broken endpoint does."""
+
+    def call(**kwargs: Any) -> Any:
+        if "IfMatch" in kwargs:
+            raise error
+        return real(**kwargs)
+
+    return call
+
+
 @pytest.mark.parametrize(
     ("etag", "bare"),
     [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None)],
@@ -731,16 +742,10 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
-    put = _bare_if_match_only(client.put_object)
-    if_matches: list[str] = []
-
-    def recording_put(**kwargs: Any) -> Any:
-        if "IfMatch" in kwargs:
-            if_matches.append(kwargs["IfMatch"])
-        return put(**kwargs)
-
     with (
-        patch.object(client, "put_object", side_effect=recording_put),
+        patch.object(
+            client, "put_object", side_effect=_bare_if_match_only(client.put_object)
+        ) as put,
         patch.object(
             client, "delete_object", side_effect=_bare_if_match_only(client.delete_object)
         ),
@@ -750,6 +755,7 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
         # Release refused the quoted ETag too, and deleted our version with the bare one.
         assert not storage.exists(LOCK_FILENAME)
 
+    if_matches = [c.kwargs["IfMatch"] for c in put.call_args_list if "IfMatch" in c.kwargs]
     assert len(if_matches) == 2
     assert if_matches[0] == f'"{if_matches[1]}"'
 
@@ -762,16 +768,12 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
-    real_put = client.put_object
     refused = client_error("PreconditionFailed", 412)
 
-    def refuse_if_match(**kwargs: Any) -> Any:
-        if "IfMatch" in kwargs:
-            raise refused
-        return real_put(**kwargs)
-
     with (
-        patch.object(client, "put_object", side_effect=refuse_if_match) as put,
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
+        ) as put,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
         pytest.raises(StorageException, match="refused the take-over") as raised,
     ):
@@ -889,25 +891,23 @@ def test_s3_lock_timeout_chains_from_the_most_recent_failure(
     """The timeout names both failures and chains from the later one."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
-    real_get, real_put = client.get_object, client.put_object
+    real_get = client.get_object
     refused = client_error("PreconditionFailed", 412)
+    failing_read = 1 if read_fails_first else 2
     reads = {"n": 0}
 
     def get_failing_once(**kwargs: Any) -> Any:
         reads["n"] += 1
-        if (reads["n"] == 1) == read_fails_first:
+        if reads["n"] == failing_read:
             raise client_error("SlowDown", 503)
         return real_get(**kwargs)
-
-    def refuse_if_match(**kwargs: Any) -> Any:
-        if "IfMatch" in kwargs:
-            raise refused
-        return real_put(**kwargs)
 
     _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
     with (
         patch.object(client, "get_object", side_effect=get_failing_once),
-        patch.object(client, "put_object", side_effect=refuse_if_match),
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
+        ),
         pytest.raises(StorageLockTimeoutException) as raised,
     ):
         with history_lock(storage):

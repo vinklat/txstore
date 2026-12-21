@@ -33,6 +33,13 @@ from txstore.transaction import _CommitResult
 __all__ = ["HISTORY_FILENAME", "LOCK_FILENAME"]
 
 
+def expired_lock_body(owner: str = "ghost") -> bytes:
+    """An S3 lock body whose ``expires_at`` passed a second ago, so any waiter may break it."""
+    return json.dumps(
+        {"owner": owner, "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
+    ).encode("utf-8")
+
+
 class TransactionalStorage(Protocol):
     """The slice of a transactional backend `commit_transaction` drives."""
 

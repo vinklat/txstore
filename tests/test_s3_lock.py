@@ -22,7 +22,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.backends import backend_unavailable
 from helpers.s3 import client_error, s3_bucket, s3_storage
-from helpers.storage import LOCK_FILENAME, put_then_fail
+from helpers.storage import LOCK_FILENAME, expired_lock_body, put_then_fail
 
 from txstore import (
     StorageException,
@@ -219,10 +219,7 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
     corrupt-body test never reaches the timestamp comparison.
     """
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     with history_lock(storage):
         body = json.loads(storage.get(LOCK_FILENAME))
@@ -286,10 +283,7 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 2.0)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.05)
     if condition == "IfMatch":
-        stale = json.dumps(
-            {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-        ).encode("utf-8")
-        storage._obj_put_reserved(LOCK_FILENAME, stale)
+        storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     client = storage._s3_client._client
     real_put = client.put_object
@@ -327,10 +321,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
     """
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     real_read = lock_mod._read_state
     injected = {"done": False}
@@ -390,10 +381,7 @@ def test_s3_lock_concurrent_breakers_of_expired_lock(
 ) -> None:
     """Two real threads breaking one stale lock must still serialise."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     errors: list[BaseException] = []
     started = threading.Barrier(2)
@@ -716,12 +704,6 @@ def test_s3_lock_untaggable_create_raises_even_when_the_drop_fails(
 # --------------------------------------------------------------------------- #
 
 
-def _expired_body(owner: str = "ghost") -> bytes:
-    return json.dumps(
-        {"owner": owner, "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-
-
 def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
 
@@ -754,7 +736,7 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
 ) -> None:
     """An endpoint matching ``IfMatch`` only on the bare ETag still lets an expired lock go."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     put = _bare_if_match_only(client.put_object)
     if_matches: list[str] = []
@@ -785,7 +767,7 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     """Refusals of one unchanged ETag abort the acquire instead of waiting out the timeout."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 2.0)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
-    storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     real_put = client.put_object
     refused = client_error("PreconditionFailed", 412)
@@ -821,7 +803,7 @@ def test_s3_lock_refusals_of_a_changing_etag_wait_for_the_timeout(
     must restart on each new ETag. The timeout still names the last refused take-over.
     """
     run = lock_mod.LOCK_TAKEOVER_REFUSALS - 1
-    storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     real_put = client.put_object
     key = storage._apply_prefix(LOCK_FILENAME)
@@ -834,7 +816,9 @@ def test_s3_lock_refusals_of_a_changing_etag_wait_for_the_timeout(
             refused.append(client_error("PreconditionFailed", 412))
             if len(refused) % run == 0:
                 # The next pass reads a new ETag.
-                real_put(Bucket=storage.bucket, Key=key, Body=_expired_body(f"peer{len(refused)}"))
+                real_put(
+                    Bucket=storage.bucket, Key=key, Body=expired_lock_body(f"peer{len(refused)}")
+                )
             raise refused[-1]
         raise client_error("PreconditionFailed", 412)
 
@@ -861,7 +845,7 @@ def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 409 is a concurrent write, never evidence of a broken ``IfMatch``: it does not count."""
-    storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     real_put = client.put_object
     conflicts: list[ClientError] = []
@@ -891,7 +875,7 @@ def test_s3_lock_timeout_chains_from_the_most_recent_failure(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, read_fails_first: bool
 ) -> None:
     """The timeout names both failures and chains from the later one."""
-    storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     real_get, real_put = client.get_object, client.put_object
     refused = client_error("PreconditionFailed", 412)

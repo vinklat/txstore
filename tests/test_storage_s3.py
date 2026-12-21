@@ -6,12 +6,10 @@ Required cases → `TESTING.md#required-coverage`.
 from __future__ import annotations
 
 import io
-import json
 import logging
 import socket
 import traceback
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -29,7 +27,7 @@ from botocore.exceptions import (
     SSLError,
 )
 from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
-from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
+from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe, expired_lock_body
 from urllib3.exceptions import ProtocolError
 
 from txstore import (
@@ -976,10 +974,7 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     """
     storage = storage_with_default_acl
     default_acl = storage._default_acl
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     boto = storage._s3_client._client
     with (

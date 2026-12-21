@@ -789,7 +789,7 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
 
 
 def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
-    """A 403 on the take-over is no lost race: the acquire raises at once, unrecorded."""
+    """A 403 on the take-over is no lost race: the acquire raises at once."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     denied = client_error("AccessDenied", 403)
@@ -805,6 +805,25 @@ def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
     assert not isinstance(raised.value, StorageLockTimeoutException)
     assert raised.value.__cause__ is denied
     assert sum("IfMatch" in c.kwargs for c in put.call_args_list) == 1
+
+
+def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None:
+    """A lock deleted between the read and the take-over answers 404: retry, then acquire."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    vanished = {"done": False}
+
+    def vanish_once(**kwargs: Any) -> Any:
+        if "IfMatch" in kwargs and not vanished["done"]:
+            vanished["done"] = True
+            raise client_error("NoSuchKey", 404)
+        return real_put(**kwargs)
+
+    with patch.object(client, "put_object", side_effect=vanish_once):
+        with history_lock(storage):
+            assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+    assert vanished["done"]
 
 
 _FAKE_CLOCK_READS = 1000
@@ -942,9 +961,17 @@ def test_s3_lock_timeout_chains_from_the_most_recent_failure(
     [
         ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
         ("abc", client_error("PreconditionFailed", 412), ["abc"]),
+        ('""', client_error("PreconditionFailed", 412), ['""']),
         ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
+        ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
     ],
-    ids=["quoted-412-retried-bare", "unquoted-412-once", "quoted-409-not-retried"],
+    ids=[
+        "quoted-412-retried-bare",
+        "unquoted-412-once",
+        "empty-quoted-412-once",
+        "quoted-409-not-retried",
+        "quoted-404-not-retried",
+    ],
 )
 def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
     etag: str, error: ClientError, sent: list[str]

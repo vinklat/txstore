@@ -364,9 +364,7 @@ run (listing through the last footmark delete). `append` and `save` take no lock
 those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
 includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
 [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`. An
-endpoint that ignores `IfMatch` on `DeleteObject` deletes unconditionally, so a slow holder's
-release there can delete a peer's lock.
+conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -384,9 +382,11 @@ release there can delete a peer's lock.
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or a refused take-over limit. Any other error code, or a connection failure → `StorageException`. |
-| ETag form | A take-over or release refused with 412 against the quoted ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
-| Refused take-over | Logged as a warning once per acquire. 5 consecutive refusals with 412 or 404 against one unchanged ETag → `StorageException`, chained from the last, since a lost race changes the ETag; a 409 is a concurrent write and never counts. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or the take-over limit. Any other error code, or a connection failure → `StorageException`. |
+| ETag form | A take-over or release refused with 412 against a quoted, non-empty ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
+| Refused take-over | Logged as a warning once per acquire. |
+| Take-over limit | 5 consecutive refusals with 412 or 404 against one unchanged ETag → `StorageException`, chained from the last; a lost race changes the ETag, so contention never reaches it. |
+| Take-over conflict | A 409 is a concurrent write and never counts toward the take-over limit. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
@@ -399,6 +399,7 @@ release there can delete a peer's lock.
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |
+| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
 
 ### Recording rules
 

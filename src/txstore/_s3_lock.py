@@ -256,7 +256,7 @@ def _bare_etag(etag: str) -> str | None:
     return None
 
 
-def _if_match[T](call: Callable[[str], T], etag: str) -> T:
+def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     """Run the conditional *call* against *etag*, retrying a 412 once with the bare ETag.
 
     Ceph RGW matches ``If-Match`` only against the bare ETag, while ``GetObject`` returns it
@@ -356,7 +356,7 @@ def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str:
     """
     body = _lock_body(owner)
     with s3_errors("Failed to take over history lock"):
-        new_etag = _if_match(
+        new_etag = _retry_bare_etag(
             lambda form: lock.client.object_put_if_match(
                 lock.bucket, lock.key, body, lock.acl, form
             ),
@@ -417,7 +417,8 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
 def _delete(lock: _LockObject, etag: str) -> bool:
     """Delete the lock object while it still matches *etag*.
 
-    A precondition refused against the quoted ETag is retried with the bare one → `_if_match`.
+    A precondition refused against the quoted ETag is retried with the bare one →
+    `_retry_bare_etag`.
 
     Returns:
         True when our own version was deleted; False when the object is gone already or now
@@ -429,7 +430,7 @@ def _delete(lock: _LockObject, etag: str) -> bool:
     """
     with s3_errors("Failed to release history lock"):
         try:
-            _if_match(
+            _retry_bare_etag(
                 lambda form: lock.client.object_delete_if_match(lock.bucket, lock.key, form),
                 etag,
             )

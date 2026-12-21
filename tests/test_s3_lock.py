@@ -39,10 +39,10 @@ from txstore._s3_lock import (
     _body_is_breakable,
     _conditional_write_lost,
     _delete,
-    _if_match,
     _LockObject,
     _read_state,
     _release,
+    _retry_bare_etag,
     _try_create,
     _try_steal_breakable,
     _try_take_over,
@@ -983,7 +983,7 @@ def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
         raise error
 
     with pytest.raises(ClientError) as raised:
-        _if_match(refuse, etag)
+        _retry_bare_etag(refuse, etag)
     assert raised.value is error
     assert forms == sent
 

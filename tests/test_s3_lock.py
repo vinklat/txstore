@@ -21,8 +21,8 @@ from unittest.mock import patch
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.backends import backend_unavailable
-from helpers.s3 import client_error, s3_bucket, s3_storage
-from helpers.storage import LOCK_FILENAME, expired_lock_body, put_then_fail
+from helpers.s3 import client_error, expired_lock_body, s3_bucket, s3_storage
+from helpers.storage import LOCK_FILENAME, put_then_fail
 
 from txstore import (
     StorageException,
@@ -715,6 +715,11 @@ def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
     return call
 
 
+def _take_over_puts(put: Any) -> int:
+    """Count the ``IfMatch`` puts a patched ``put_object`` received."""
+    return sum("IfMatch" in c.kwargs for c in put.call_args_list)
+
+
 def _refuse_if_match(real: Callable[..., Any], error: ClientError) -> Callable[..., Any]:
     """Wrap a boto3 put to raise *error* on every ``IfMatch`` write, as a broken endpoint does."""
 
@@ -783,8 +788,7 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert not isinstance(raised.value, StorageLockTimeoutException)
     assert raised.value.__cause__ is refused
     assert "once no writer is running" in str(raised.value)
-    take_overs = [c for c in put.call_args_list if "IfMatch" in c.kwargs]
-    assert len(take_overs) == 2 * lock_mod.LOCK_TAKEOVER_REFUSALS  # quoted, then bare
+    assert _take_over_puts(put) == 2 * lock_mod.LOCK_TAKEOVER_REFUSALS  # quoted, then bare
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1
 
 
@@ -804,7 +808,7 @@ def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
 
     assert not isinstance(raised.value, StorageLockTimeoutException)
     assert raised.value.__cause__ is denied
-    assert sum("IfMatch" in c.kwargs for c in put.call_args_list) == 1
+    assert _take_over_puts(put) == 1
 
 
 def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None:
@@ -895,27 +899,19 @@ def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
     """A 409 is a concurrent write, never evidence of a broken ``IfMatch``: it does not count."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
-    real_put = client.put_object
-    conflicts: list[ClientError] = []
-
-    def conflict_on_if_match(**kwargs: Any) -> Any:
-        if "IfMatch" not in kwargs:
-            return real_put(**kwargs)
-        conflicts.append(client_error("ConditionalRequestConflict", 409))
-        raise conflicts[-1]
-
-    _time_out_when(monkeypatch, lambda: len(conflicts) >= 2 * lock_mod.LOCK_TAKEOVER_REFUSALS)
-    with (
-        patch.object(client, "put_object", side_effect=conflict_on_if_match),
-        pytest.raises(StorageLockTimeoutException) as raised,
-    ):
-        with history_lock(storage):
+    conflict = client_error("ConditionalRequestConflict", 409)
+    passes = 2 * lock_mod.LOCK_TAKEOVER_REFUSALS
+    with patch.object(
+        client, "put_object", side_effect=_refuse_if_match(client.put_object, conflict)
+    ) as put:
+        _time_out_when(monkeypatch, lambda: _take_over_puts(put) >= passes)
+        with pytest.raises(StorageLockTimeoutException) as raised, history_lock(storage):
             pass  # pragma: no cover - every take-over conflicts
 
     # One put per pass: a 409 is not retried with the bare ETag.
-    assert len(conflicts) == 2 * lock_mod.LOCK_TAKEOVER_REFUSALS
+    assert _take_over_puts(put) == passes
     assert "last take-over refused: 409 ConditionalRequestConflict" in str(raised.value)
-    assert raised.value.__cause__ is conflicts[-1]
+    assert raised.value.__cause__ is conflict
 
 
 @pytest.mark.parametrize("read_fails_first", [True, False], ids=["refusal-last", "read-last"])

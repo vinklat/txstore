@@ -26,8 +26,8 @@ from botocore.exceptions import (
     ResponseStreamingError,
     SSLError,
 )
-from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
-from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe, expired_lock_body
+from helpers.s3 import client_error, expired_lock_body, is_public, s3_bucket, s3_storage
+from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
 from urllib3.exceptions import ProtocolError
 
 from txstore import (

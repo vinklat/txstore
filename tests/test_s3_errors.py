@@ -19,8 +19,26 @@ from txstore._s3_errors import (
     is_s3_metadata_too_large,
     is_s3_not_found,
     is_s3_precondition_failed,
+    s3_error_summary,
     s3_errors,
 )
+
+# --- summary -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("exc", "summary"),
+    [
+        (client_error("PreconditionFailed", 412), "412 PreconditionFailed"),
+        (client_error("", 412), "412 ?"),
+        (client_error("SlowDown"), "? SlowDown"),
+        (client_error(), "? ?"),
+    ],
+    ids=["status-and-code", "status-only", "code-only", "neither"],
+)
+def test_s3_error_summary_names_status_and_code(exc: ClientError, summary: str) -> None:
+    assert s3_error_summary(exc) == summary
+
 
 # --- not found ----------------------------------------------------------------------------------
 

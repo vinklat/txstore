@@ -741,7 +741,9 @@ def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
 
 
 @pytest.mark.parametrize(
-    ("etag", "bare"), [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', "")]
+    ("etag", "bare"),
+    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', "")],
+    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted"],
 )
 def test_s3_lock_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
     assert _bare_etag(etag) == bare
@@ -781,7 +783,7 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Refusals of one unchanged ETag abort the acquire instead of waiting out the timeout."""
-    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
+    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 2.0)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
     storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
     client = storage._s3_client._client
@@ -810,30 +812,33 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1
 
 
-def test_s3_lock_refusals_of_changing_etags_wait_for_the_timeout(
+def test_s3_lock_refusals_of_a_changing_etag_wait_for_the_timeout(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A lock rewritten between passes is contention, not a broken endpoint: keep waiting.
+    """A lock rewritten between refusals is contention, not a broken endpoint: keep waiting.
 
-    The timeout still names the last refused take-over, so a caller without logging learns why.
+    A peer re-stamps the lock after every run of one refusal short of the limit, so the streak
+    must restart on each new ETag. The timeout still names the last refused take-over.
     """
-    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
+    run = lock_mod.LOCK_TAKEOVER_REFUSALS - 1
     storage._obj_put_reserved(LOCK_FILENAME, _expired_body())
     client = storage._s3_client._client
     real_put = client.put_object
     key = storage._apply_prefix(LOCK_FILENAME)
-    rewrites = {"n": 0}
+    refused: list[ClientError] = []
 
     def refuse_and_restamp(**kwargs: Any) -> Any:
         if "IfMatch" not in kwargs:
             return real_put(**kwargs)
         if not kwargs["IfMatch"].startswith('"'):
-            # A peer re-stamps the lock after our bare retry: the next pass reads a new ETag.
-            rewrites["n"] += 1
-            real_put(Bucket=storage.bucket, Key=key, Body=_expired_body(f"peer{rewrites['n']}"))
+            refused.append(client_error("PreconditionFailed", 412))
+            if len(refused) % run == 0:
+                # The next pass reads a new ETag.
+                real_put(Bucket=storage.bucket, Key=key, Body=_expired_body(f"peer{len(refused)}"))
+            raise refused[-1]
         raise client_error("PreconditionFailed", 412)
 
+    _time_out_when(monkeypatch, lambda: len(refused) >= 3 * run)
     with (
         patch.object(client, "put_object", side_effect=refuse_and_restamp),
         pytest.raises(StorageLockTimeoutException) as raised,
@@ -841,9 +846,9 @@ def test_s3_lock_refusals_of_changing_etags_wait_for_the_timeout(
         with history_lock(storage):
             pass  # pragma: no cover - every take-over is refused
 
-    assert rewrites["n"] > lock_mod.LOCK_TAKEOVER_REFUSALS
+    assert len(refused) == 3 * run
     assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
-    assert isinstance(raised.value.__cause__, ClientError)
+    assert raised.value.__cause__ is refused[-1]
 
 
 def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:

@@ -386,15 +386,16 @@ release there can delete a peer's lock.
 | -- | -- |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or a refused take-over limit. Any other error code, or a connection failure → `StorageException`. |
 | ETag form | A take-over or release refused with 412 against the quoted ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
-| Refused take-over | Logged as a warning once per acquire; the acquire timeout names the last one. 5 consecutive refusals against one unchanged ETag → `StorageException`, chained from the last, since a lost race changes the ETag. |
+| Refused take-over | Logged as a warning once per acquire. 5 consecutive refusals with 412 or 404 against one unchanged ETag → `StorageException`, chained from the last, since a lost race changes the ETag; a 409 is a concurrent write and never counts. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
-| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire; the acquire timeout names the last one and chains from it, else from the last refused take-over. |
+| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
+| Timeout cause | The acquire timeout names the last failed read and the last refused take-over, and chains from the more recent of the two. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |

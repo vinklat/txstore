@@ -76,8 +76,8 @@ transactions can no longer be reverted, and an orphan sweep reclaims their footm
 [STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once you are sure no writer is running,
 delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock` under the
 storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
-reserved names. A `StorageException` saying the endpoint refused the take-over means it does not
-enforce `IfMatch` on `PutObject`; delete the lock by hand there.
+reserved names. A `StorageException` saying the endpoint refused the take-over means it never
+matched `IfMatch` against the ETag it returned for the lock; delete the lock by hand there.
 
 ## Further reading
 

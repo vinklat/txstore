@@ -232,8 +232,12 @@ def _conditional_write_lost(exc: ClientError) -> bool:
 
 
 def _bare_etag(etag: str) -> str | None:
-    """Return *etag* without its surrounding double quotes, or ``None`` when it has none."""
-    if len(etag) >= 2 and etag[0] == etag[-1] == '"':
+    """Return *etag* without its surrounding double quotes, or ``None`` when it has none.
+
+    An empty quoted ETag has no bare form: an empty ``If-Match`` that an endpoint ignores would
+    make the retry unconditional.
+    """
+    if len(etag) > 2 and etag[0] == etag[-1] == '"':
         return etag[1:-1]
     return None
 

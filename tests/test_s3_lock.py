@@ -724,7 +724,7 @@ def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
 
 @pytest.mark.parametrize(
     ("etag", "bare"),
-    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', "")],
+    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None)],
     ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted"],
 )
 def test_s3_lock_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:

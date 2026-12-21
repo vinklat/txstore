@@ -330,7 +330,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
         state = real_read(st)
         if state is not None and not injected["done"]:
             injected["done"] = True
-            assert lock_mod._try_take_over(st, "peer", state.etag, _AcquireLog()) is not None
+            assert lock_mod._try_take_over(st, "peer", state.etag) is not None
         return state  # deliberately stale ETag
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
@@ -507,7 +507,7 @@ def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: Storag
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', log=_AcquireLog())
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
 
     with (
         patch.object(client, "delete_object", side_effect=down),
@@ -619,14 +619,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
 
 def test_s3_lock_read_and_steal_of_an_absent_lock_return_none(storage: StorageS3) -> None:
     assert _read_state(_lock(storage)) is None
-    assert (
-        _try_steal_breakable(
-            _lock(storage),
-            owner="me",
-            log=_AcquireLog(),
-        )
-        is None
-    )
+    assert _try_steal_breakable(_lock(storage), "me", _AcquireLog()) is None
 
 
 def test_s3_lock_read_without_an_etag_raises(storage: StorageS3) -> None:
@@ -657,7 +650,7 @@ def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3)
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', log=_AcquireLog())
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
     with (
         patch.object(client, "delete_object", side_effect=denied),
         pytest.raises(StorageException, match="Failed to release history lock"),
@@ -789,6 +782,8 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert raised.value.__cause__ is refused
     assert "412 PreconditionFailed" in str(raised.value)
     assert "never matched IfMatch" in str(raised.value)
+    assert "as read)" in str(raised.value)
+    assert "quoted or bare" in str(raised.value)
     assert "once no writer is running" in str(raised.value)
     take_overs = [c for c in put.call_args_list if "IfMatch" in c.kwargs]
     assert len(take_overs) == 2 * lock_mod.LOCK_TAKEOVER_REFUSALS  # quoted, then bare

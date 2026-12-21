@@ -59,11 +59,11 @@ class _LockObject(NamedTuple):
 
 
 class _AcquireLog:
-    """Failed lock reads and refused take-overs of one acquire; it records, the loop decides.
+    """Record failed reads and refused take-overs of one acquire, and build the refusal error.
 
-    The acquire retries every `LOCK_RETRY_SLEEP_S`, so each kind logs at WARNING once per
-    acquire, then at DEBUG. The timeout names the last of each kind and chains from the most
-    recent failure, so a caller without logging still learns why the lock was never acquired.
+    The loop decides when to stop. The acquire retries every `LOCK_RETRY_SLEEP_S`, so each kind
+    logs at WARNING once per acquire, then at DEBUG; the loop's timeout names the last of each
+    kind, so a caller without logging still learns why the lock was never acquired.
 
     Refusals against one unchanged ETag are also counted. A peer that wins the race rewrites the
     lock, so its ETag changes; an ETag refused pass after pass with 412 or 404 instead means the
@@ -93,7 +93,7 @@ class _AcquireLog:
         """Record that the take-over against *etag*, the ETag as read, was refused with *exc*."""
         self.refusals += 1
         self.last_refusal = self.last_failure = exc
-        self.refusal = f"{s3_error_summary(exc)} (If-Match {etag})"
+        self.refusal = f"{s3_error_summary(exc)} (If-Match {etag} as read)"
         if not is_s3_conditional_conflict(exc):
             self.streak = self.streak + 1 if etag == self.streak_etag else 1
             self.streak_etag = etag
@@ -111,18 +111,9 @@ class _AcquireLog:
         return StorageException(
             f"S3 endpoint refused the take-over of breakable history lock {key} {self.streak} "
             f"times against an unchanged ETag: {self.refusal}; it never matched IfMatch on "
-            "PutObject against the ETag GetObject returned -- delete the lock once no writer is "
-            "running"
+            "PutObject against the ETag GetObject returned, quoted or bare -- delete the lock once "
+            "no writer is running"
         )
-
-    def timeout_error(self, key: str) -> StorageLockTimeoutException:
-        """The acquire timeout, naming the last failed read and the last refused take-over."""
-        message = f"Timed out acquiring history lock {key} after {LOCK_ACQUIRE_TIMEOUT_S:.0f}s"
-        if self.last_read is not None:
-            message += f"; last lock read failed: {self.last_read}"
-        if self.last_refusal is not None:
-            message += f"; last take-over refused: {self.refusal}"
-        return StorageLockTimeoutException(message, key=key)
 
 
 class _LockState(NamedTuple):
@@ -162,18 +153,23 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
-    log = _AcquireLog()
+    acquire_log = _AcquireLog()
     while True:
         etag = _try_create(lock, owner)
         if etag is not None:
             break
-        etag = _try_steal_breakable(lock, owner, log)
+        etag = _try_steal_breakable(lock, owner, acquire_log)
         if etag is not None:
             break
-        if log.refusals_exhausted():
-            raise log.refused_error(key) from log.last_refusal
+        if acquire_log.refusals_exhausted():
+            raise acquire_log.refused_error(key) from acquire_log.last_refusal
         if time.monotonic() >= deadline:
-            raise log.timeout_error(key) from log.last_failure
+            message = f"Timed out acquiring history lock {key} after {LOCK_ACQUIRE_TIMEOUT_S:.0f}s"
+            if acquire_log.last_read is not None:
+                message += f"; last lock read failed: {acquire_log.last_read}"
+            if acquire_log.last_refusal is not None:
+                message += f"; last take-over refused: {acquire_log.refusal}"
+            raise StorageLockTimeoutException(message, key=key) from acquire_log.last_failure
         time.sleep(LOCK_RETRY_SLEEP_S)
 
     logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
@@ -329,34 +325,29 @@ def _body_is_breakable(data: dict[str, object]) -> bool:
     return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
 
 
-def _try_take_over(lock: _LockObject, owner: str, etag: str, log: _AcquireLog) -> str | None:
+def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str:
     """Replace the lock body while it still matches *etag*.
 
     Returns:
-        The new ETag on success, or ``None`` when the write was refused, recorded in *log*.
+        The new ETag.
 
     Raises:
-        StorageException: On any failure other than the refused write, including the
-            connection errors botocore reports as ``BotoCoreError``.
+        StorageException: On any failure, chained from it: a refused write the caller reads as a
+            lost race, or another failure, including the connection errors botocore reports as
+            ``BotoCoreError``.
     """
     body = _lock_body(owner)
     with s3_errors("Failed to take over history lock"):
-        try:
-            new_etag = _if_match(
-                lambda form: lock.client.object_put_if_match(
-                    lock.bucket, lock.key, body, lock.acl, form
-                ),
-                etag,
-            )
-        except ClientError as exc:
-            if not _conditional_write_lost(exc):
-                raise
-            log.take_over_refused(lock.key, etag, exc)
-            return None
+        new_etag = _if_match(
+            lambda form: lock.client.object_put_if_match(
+                lock.bucket, lock.key, body, lock.acl, form
+            ),
+            etag,
+        )
     return _etag_or_drop(lock, new_etag)
 
 
-def _try_steal_breakable(lock: _LockObject, owner: str, log: _AcquireLog) -> str | None:
+def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> str | None:
     """Take the lock over if one consistent read shows it is breakable.
 
     A missing, corrupt, or past-TTL body is breakable. The take-over is a single conditional
@@ -367,14 +358,15 @@ def _try_steal_breakable(lock: _LockObject, owner: str, log: _AcquireLog) -> str
     Args:
         lock: The lock object.
         owner: Owner id of this acquire, unique per `s3_lock` call.
-        log: The acquire's log of failed reads and refused take-overs.
+        acquire_log: Records this acquire's failed reads and refused take-overs.
 
     Returns:
         The ETag when the lock was taken over or found held by *owner*, otherwise ``None``.
 
     Raises:
         StorageException: If the read is refused with a 403: no retry within the acquire timeout
-            can clear it, as for a refused write.
+            can clear it, as for a refused write. Also if the take-over fails for a reason other
+            than a lost race.
     """
     try:
         state = _read_state(lock)
@@ -382,7 +374,7 @@ def _try_steal_breakable(lock: _LockObject, owner: str, log: _AcquireLog) -> str
         # `s3_errors` chains the boto3 failure, so the cause carries the status.
         if is_s3_access_denied(exc.__cause__):
             raise
-        log.read_failed(lock.key, exc)
+        acquire_log.read_failed(lock.key, exc)
         return None
     if state is None:
         return None
@@ -392,9 +384,15 @@ def _try_steal_breakable(lock: _LockObject, owner: str, log: _AcquireLog) -> str
         return state.etag
     if state.body is not None and not _body_is_breakable(state.body):
         return None
-    etag = _try_take_over(lock, owner, state.etag, log)
-    if etag is not None:
-        logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)
+    try:
+        etag = _try_take_over(lock, owner, state.etag)
+    except StorageException as exc:
+        cause = exc.__cause__
+        if not (isinstance(cause, ClientError) and _conditional_write_lost(cause)):
+            raise
+        acquire_log.take_over_refused(lock.key, state.etag, cause)
+        return None
+    logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)
     return etag
 
 

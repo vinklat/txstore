@@ -24,6 +24,15 @@ def _code_and_status(exc: ClientError) -> tuple[str, int | None]:
     return code, exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
 
 
+def s3_error_summary(exc: ClientError) -> str:
+    """Return ``"<status> <code>"`` for *exc*, e.g. ``"412 PreconditionFailed"``.
+
+    A missing status or code reads as ``?``.
+    """
+    code, http = _code_and_status(exc)
+    return f"{http if http is not None else '?'} {code or '?'}"
+
+
 def is_s3_not_found(exc: BaseException) -> bool:
     """Return True iff *exc* is an S3 not-found / missing-key error.
 

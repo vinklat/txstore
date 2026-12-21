@@ -364,7 +364,9 @@ run (listing through the last footmark delete). `append` and `save` take no lock
 those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
 includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
 [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`.
+conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`. An
+endpoint that ignores `IfMatch` on `DeleteObject` deletes unconditionally, so a slow holder's
+release there can delete a peer's lock.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -382,14 +384,16 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or a refused take-over limit. Any other error code, or a connection failure → `StorageException`. |
+| ETag form | A take-over or release refused with 412 against the quoted ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
+| Refused take-over | Logged as a warning once per acquire; the acquire timeout names the last one. 5 consecutive refusals against one unchanged ETag → `StorageException`, chained from the last, since a lost race changes the ETag. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
-| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire; the acquire timeout names the last one and chains from it. |
+| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire; the acquire timeout names the last one and chains from it, else from the last refused take-over. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |

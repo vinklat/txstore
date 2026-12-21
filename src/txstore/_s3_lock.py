@@ -109,9 +109,10 @@ class _AcquireLog:
     def refused_error(self, key: str) -> StorageException:
         """The error that ends an acquire whose take-over the endpoint keeps refusing."""
         return StorageException(
-            f"S3 endpoint refused the take-over of expired history lock {key} {self.streak} "
+            f"S3 endpoint refused the take-over of breakable history lock {key} {self.streak} "
             f"times against an unchanged ETag: {self.refusal}; it never matched IfMatch on "
-            "PutObject against the ETag GetObject returned -- delete the lock to recover"
+            "PutObject against the ETag GetObject returned -- delete the lock once no writer is "
+            "running"
         )
 
     def timeout_error(self, key: str) -> StorageLockTimeoutException:

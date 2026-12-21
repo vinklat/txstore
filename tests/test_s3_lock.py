@@ -789,6 +789,7 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert raised.value.__cause__ is refused
     assert "412 PreconditionFailed" in str(raised.value)
     assert "never matched IfMatch" in str(raised.value)
+    assert "once no writer is running" in str(raised.value)
     take_overs = [c for c in put.call_args_list if "IfMatch" in c.kwargs]
     assert len(take_overs) == 2 * lock_mod.LOCK_TAKEOVER_REFUSALS  # quoted, then bare
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1

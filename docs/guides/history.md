@@ -77,8 +77,8 @@ transactions can no longer be reverted, and an orphan sweep reclaims their footm
 delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock` under the
 storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
 reserved names. A `StorageException` saying the endpoint refused the take-over means your S3
-endpoint does not honor the conditional overwrite txstore uses on an expired lock; clear the lock
-the same way.
+endpoint does not honor the conditional overwrite txstore uses on an expired lock; delete the lock
+its message names, as above. This repeats after every crash until the endpoint supports it.
 
 ## Further reading
 

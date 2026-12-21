@@ -383,12 +383,12 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | S3 lock step | Behavior |
 | -- | -- |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or the take-over limit. Any other error code, or a connection failure → `StorageException`. |
+| Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
+| Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | A take-over or release refused with 412 against a quoted, non-empty ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Refused take-over | Logged as a warning once per acquire. |
 | Take-over limit | 5 consecutive refusals with 412 or 404 against one unchanged ETag → `StorageException`, chained from the last; a lost race changes the ETag, so contention never reaches it. |
 | Take-over conflict | A 409 is a concurrent write and never counts toward the take-over limit. |
-| Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
-| Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |

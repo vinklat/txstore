@@ -1158,20 +1158,20 @@ def test_add_metadata_keeps_metadata_on_any_other_error(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
-@pytest.mark.parametrize(
-    ("call", "message"),
-    [
-        pytest.param(
-            lambda s: s.add_metadata("a.txt", {"new": "2"}), "Error writing metadata", id="add"
-        ),
-        pytest.param(lambda s: s.delete_metadata("a.txt"), "Error deleting metadata", id="clear"),
-        pytest.param(
-            lambda s: s.delete_metadata_fields("a.txt", ["old"]),
-            "Error deleting metadata",
-            id="fields",
-        ),
-    ],
-)
+_METADATA_VERBS = [
+    pytest.param(
+        lambda s: s.add_metadata("a.txt", {"new": "2"}), "Error writing metadata", id="add"
+    ),
+    pytest.param(lambda s: s.delete_metadata("a.txt"), "Error deleting metadata", id="clear"),
+    pytest.param(
+        lambda s: s.delete_metadata_fields("a.txt", ["old"]),
+        "Error deleting metadata",
+        id="fields",
+    ),
+]
+
+
+@pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)
 def test_a_concurrent_change_fails_the_metadata_rewrite(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
@@ -1235,8 +1235,14 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
         pytest.param(True, "complete", id="multipart-commit"),
     ],
 )
+@pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)
 def test_a_concurrent_write_fails_the_metadata_rewrite(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool, write_before: str
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    large: bool,
+    write_before: str,
+    call: Callable[[StorageS3], object],
+    message: str,
 ) -> None:
     """The copy and the multipart commit carry the HEAD's ETag, so a concurrent write is kept."""
     if large:
@@ -1266,8 +1272,8 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
 
         monkeypatch.setattr(client._client, "complete_multipart_upload", write_then_complete)
 
-    with pytest.raises(StorageException, match="changed during") as exc_info:
-        storage.add_metadata("a.txt", {"new": "3"})
+    with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:
+        call(storage)
 
     assert type(exc_info.value) is StorageException
     assert storage.get_metadata("a.txt") == {"other": "2"}

@@ -67,10 +67,8 @@ class _AcquireLog:
     """Record the failed reads and refused take-overs that explain why one acquire still waits.
 
     The acquire retries every `LOCK_RETRY_SLEEP_S`, so each kind logs at WARNING once per acquire,
-    then at DEBUG. A later read retires what it disproves: any successful read retires a failed
-    read, and a read finding the lock absent or live retires a refused take-over, which then lost
-    a race. The timeout names what is left, so a caller without logging still learns why the lock
-    was never acquired.
+    then at DEBUG. Which failures a later read retires, and what the timeout names →
+    [STORAGE.md](STORAGE.md#locking).
     """
 
     def __init__(self, key: str) -> None:

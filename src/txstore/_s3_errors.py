@@ -58,6 +58,19 @@ def is_s3_not_found(exc: BaseException) -> bool:
     return code in _S3_NOT_FOUND_CODES or (not code and http == 404)
 
 
+def found[R](call: Callable[[], R]) -> R | None:
+    """Return what `call` returns, or None when it fails with an S3 not-found error.
+
+    Any other error propagates unchanged → `is_s3_not_found`.
+    """
+    try:
+        return call()
+    except ClientError as exc:
+        if is_s3_not_found(exc):
+            return None
+        raise
+
+
 def is_s3_bucket_not_found(exc: ClientError) -> bool:
     """Return True iff *exc* says the bucket itself is missing.
 

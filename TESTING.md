@@ -69,7 +69,7 @@ not copied here.
 | History orphans and forget | Orphans swept only when asked; a symlinked footmark refused on reclaim as on discard; a forget handed found paths lists nothing and deletes only its own footmarks. |
 | Footmark wire | Golden vectors captured from a protobuf runtime for encode and decode, including negative and boundary values; proto3 decoding of absent, repeated, unknown, and wrong-wire-type fields; every rejection rule → [STORAGE.md](STORAGE.md#footmarks). |
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
-| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; metadata merge, removal, header and ACL preservation; the multipart rewrite and its abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; metadata merge, removal, lowercase keys, header, storage-class, SSE-KMS, and ACL preservation; the ETag condition on the copy and every part, a refused one failing the rewrite; the multipart rewrite and its abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Environment | Variable grammar, refusal messages naming the variable, unprefixed names ignored, secrets absent from logs. |
 | Digests | Streamed and in-memory digests, `get_digests` on every backend and in a transaction, normalization, and the comparison rules → [STORAGE.md](STORAGE.md#digests). |
 

@@ -23,6 +23,7 @@ from botocore.exceptions import ClientError
 
 from txstore._s3_client import ObjectCannedACL, S3Client
 from txstore._s3_errors import (
+    found,
     is_s3_access_denied,
     is_s3_conditional_conflict,
     is_s3_invalid_argument,
@@ -302,12 +303,10 @@ def _read_state(lock: _LockObject) -> _LockState | None:
             a breakable lock — retry instead of taking over.
     """
     with s3_errors("Failed to read history lock"):
-        try:
-            raw, etag = lock.client.object_get_with_etag(lock.bucket, lock.key)
-        except ClientError as exc:
-            if is_s3_not_found(exc):
-                return None
-            raise
+        read = found(lambda: lock.client.object_get_with_etag(lock.bucket, lock.key))
+    if read is None:
+        return None
+    raw, etag = read
     etag = _require_etag(lock, etag)
     try:
         data = json.loads(raw)

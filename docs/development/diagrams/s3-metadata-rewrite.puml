@@ -3,16 +3,24 @@ participant StorageS3
 participant S3Client
 database Backend
 
-StorageS3 -> S3Client : object_put_metadata(key, new)
-S3Client -> Backend : HEAD key (metadata, headers, size)
+StorageS3 -> S3Client : object_metadata_source(key, acl)
+S3Client -> Backend : HEAD key (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
+S3Client --> StorageS3 : MetadataSource
+StorageS3 -> S3Client : object_rewrite_metadata(source, transformed)
 alt size < 5 GiB
-  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL
+  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag
 else size >= 5 GiB
   S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
   loop 256 MiB ranges
-    S3Client -> Backend : UploadPartCopy
+    S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload
+end
+alt 412 PreconditionFailed
+  S3Client --> StorageS3 : ClientError
+  StorageS3 -> StorageS3 : StorageException (changed during rewrite)
+else MetadataTooLarge (add_metadata merge)
+  StorageS3 -> S3Client : object_rewrite_metadata(same source, new entries)
 end
 @enduml

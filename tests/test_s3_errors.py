@@ -13,6 +13,7 @@ from helpers.s3 import client_error
 
 from txstore import StorageException, StorageNotFoundException
 from txstore._s3_errors import (
+    found,
     is_s3_access_denied,
     is_s3_bucket_not_found,
     is_s3_conditional_conflict,
@@ -56,6 +57,36 @@ def test_not_found_accepts_a_bare_404_without_a_code() -> None:
 def test_not_found_rejects_a_404_carrying_another_code() -> None:
     """A missing *bucket* must not read as a missing key."""
     assert is_s3_not_found(client_error("NoSuchBucket", status=404)) is False
+
+
+def test_found_returns_the_value_of_a_successful_call() -> None:
+    assert found(lambda: "value") == "value"
+
+
+@pytest.mark.parametrize("exc", [client_error("NoSuchKey"), client_error(status=404)])
+def test_found_answers_none_for_a_missing_key(exc: ClientError) -> None:
+    def missing() -> str:
+        raise exc
+
+    assert found(missing) is None
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        client_error("NoSuchBucket", status=404),
+        client_error("AccessDenied", status=403),
+        EndpointConnectionError(endpoint_url="http://s3"),
+    ],
+    ids=["no-such-bucket", "denied", "connection"],
+)
+def test_found_reraises_anything_but_a_missing_key(exc: Exception) -> None:
+    def failing() -> str:
+        raise exc
+
+    with pytest.raises(type(exc)) as info:
+        found(failing)
+    assert info.value is exc
 
 
 @pytest.mark.parametrize(

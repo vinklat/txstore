@@ -448,16 +448,20 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 ## S3 metadata rewrites
 
 S3 metadata is immutable, so `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy
-the object onto itself with `MetadataDirective="REPLACE"` in `txstore/_s3_client.py`.
+the object onto itself with `MetadataDirective="REPLACE"` in `txstore/_s3_client.py`, after one HEAD
+that supplies the ETag, size, user metadata, and kept headers.
 
 | Rule | Behavior |
 | -- | -- |
-| Merge | `object_put_metadata` merges the new entries over the existing user metadata. |
-| Replace | `object_replace_metadata` writes exactly the given entries in one rewrite. |
-| Removal | `object_delete_metadata` drops the named keys, ignoring absent ones; `None` drops every key and an empty list none. |
-| System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, and `CacheControl` are carried over; `REPLACE` would otherwise reset them. |
+| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal. |
+| Merge | `add_metadata` merges the new entries over the existing user metadata. |
+| Removal | `delete_metadata_fields` drops the named keys, ignoring absent ones and an empty list; `delete_metadata` drops every key. |
+| System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
+| Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
+| SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
-| Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
+| Concurrent change | The copy is conditional on the HEAD's ETag (`CopySourceIfMatch`), on every multipart part too; a HEAD without an ETag or a refused condition (412) → `StorageException` with the metadata unchanged. |
+| Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning; it reuses the HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the rewrite is a multipart copy in 256 MiB ranges; any failure aborts the upload → `StorageException`. |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |

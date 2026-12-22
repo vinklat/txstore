@@ -227,7 +227,7 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
     storage.transaction_begin()
     with (
         patch.object(
-            storage._s3_client, "object_put_metadata", side_effect=client_error("InternalError")
+            storage._s3_client, "object_rewrite_metadata", side_effect=client_error("InternalError")
         ),
         pytest.raises(StorageException, match="Error writing metadata a.txt"),
     ):

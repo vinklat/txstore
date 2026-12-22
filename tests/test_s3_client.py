@@ -6,7 +6,9 @@ import io
 import logging
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -372,9 +374,33 @@ def _put_with_headers(client: S3Client, bucket: str, key: str) -> None:
     )
 
 
-def test_put_metadata_merges_and_keeps_headers_and_acl(client: S3Client, bucket: str) -> None:
+def _rewrite(
+    client: S3Client,
+    bucket: str,
+    key: str,
+    transform: Callable[[dict[str, str]], dict[str, str]],
+    acl: ObjectCannedACL | None = None,
+) -> None:
+    src = client.object_metadata_source(bucket, key, acl)
+    client.object_rewrite_metadata(src, transform(src.metadata))
+
+
+def _spy(monkeypatch: pytest.MonkeyPatch, client: S3Client, name: str) -> list[dict[str, object]]:
+    """Record the keyword arguments of every `name` call on the boto client, then make it."""
+    calls: list[dict[str, object]] = []
+    real = getattr(client._client, name)
+
+    def spy(**kwargs: object) -> object:
+        calls.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(client._client, name, spy)
+    return calls
+
+
+def test_rewrite_merges_and_keeps_headers_and_acl(client: S3Client, bucket: str) -> None:
     _put_with_headers(client, bucket, "k")
-    client.object_put_metadata(bucket, "k", {"b": "20", "c": "3"})
+    _rewrite(client, bucket, "k", lambda meta: {**meta, "b": "20", "c": "3"})
     assert client.object_get_metadata(bucket, "k") == {"a": "1", "b": "20", "c": "3"}
     head = _head(client, bucket, "k")
     assert head["ContentType"] == "text/plain"
@@ -383,38 +409,103 @@ def test_put_metadata_merges_and_keeps_headers_and_acl(client: S3Client, bucket:
     assert client.object_get_stream(bucket, "k").read() == b"body"
 
 
-def test_replace_metadata_drops_old_keys_and_keeps_headers_and_acl(
-    client: S3Client, bucket: str
-) -> None:
+def test_rewrite_replaces_the_whole_metadata(client: S3Client, bucket: str) -> None:
     _put_with_headers(client, bucket, "k")
-    client.object_replace_metadata(bucket, "k", {"c": "3"})
+    _rewrite(client, bucket, "k", lambda _: {"c": "3"})
     assert client.object_get_metadata(bucket, "k") == {"c": "3"}
     assert _head(client, bucket, "k")["ContentType"] == "text/plain"
     assert canned_acl_from_grants(client.object_get_acl(bucket, "k")) == "public-read"
 
 
-def test_put_metadata_explicit_acl_wins(client: S3Client, bucket: str) -> None:
+def test_rewrite_explicit_acl_wins(client: S3Client, bucket: str) -> None:
     _put_with_headers(client, bucket, "k")
-    client.object_put_metadata(bucket, "k", {"c": "3"}, acl="private")
+    _rewrite(client, bucket, "k", lambda meta: meta, acl="private")
     assert canned_acl_from_grants(client.object_get_acl(bucket, "k")) is None
 
 
 @pytest.mark.parametrize(
-    ("items", "expected"),
-    [
-        pytest.param(["a", "missing"], {"b": "2"}, id="subset"),
-        pytest.param([], {"a": "1", "b": "2"}, id="empty-list-keeps-all"),
-        pytest.param(None, {}, id="none-clears"),
-    ],
+    ("acl", "acl_reads"),
+    [pytest.param(None, 1, id="kept"), pytest.param("private", 0, id="explicit")],
 )
-def test_delete_metadata(
-    client: S3Client, bucket: str, items: list[str] | None, expected: dict[str, str]
+def test_metadata_source_reads_the_acl_only_to_keep_it(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    acl: ObjectCannedACL | None,
+    acl_reads: int,
 ) -> None:
     _put_with_headers(client, bucket, "k")
-    client.object_delete_metadata(bucket, "k", items)
-    assert client.object_get_metadata(bucket, "k") == expected
-    assert _head(client, bucket, "k")["ContentType"] == "text/plain"
-    assert canned_acl_from_grants(client.object_get_acl(bucket, "k")) == "public-read"
+    heads = _spy(monkeypatch, client, "head_object")
+    grants = _spy(monkeypatch, client, "get_object_acl")
+    src = client.object_metadata_source(bucket, "k", acl)
+    assert (len(heads), len(grants)) == (1, acl_reads)
+    assert src.acl == (acl or "public-read")
+
+
+def test_rewrite_lowercases_metadata_keys(client: S3Client, bucket: str) -> None:
+    client.object_put(bucket, "k", b"x", metadata={"a": "1"})
+    _rewrite(client, bucket, "k", lambda meta: {**meta, "Mixed-Case": "2"})
+    assert client.object_get_metadata(bucket, "k") == {"a": "1", "mixed-case": "2"}
+
+
+def test_rewrite_keeps_expires_storage_class_and_redirect(client: S3Client, bucket: str) -> None:
+    expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    client._client.put_object(
+        Bucket=bucket,
+        Key="k",
+        Body=b"x",
+        Expires=expires,
+        StorageClass="STANDARD_IA",
+        WebsiteRedirectLocation="/elsewhere",
+    )
+    _rewrite(client, bucket, "k", lambda _: {"a": "1"})
+    head = _head(client, bucket, "k")
+    assert head["Expires"] == expires
+    assert head["StorageClass"] == "STANDARD_IA"
+    assert head["WebsiteRedirectLocation"] == "/elsewhere"
+
+
+def test_rewrite_sends_no_standard_storage_class(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.object_put(bucket, "k", b"x")
+    copies = _spy(monkeypatch, client, "copy_object")
+    _rewrite(client, bucket, "k", lambda _: {"a": "1"})
+    assert "StorageClass" not in copies[0]
+
+
+def test_rewrite_keeps_the_sse_kms_key(client: S3Client, bucket: str) -> None:
+    client._client.put_object(
+        Bucket=bucket,
+        Key="k",
+        Body=b"x",
+        ServerSideEncryption="aws:kms",
+        SSEKMSKeyId="own-key",
+        BucketKeyEnabled=True,
+    )
+    _rewrite(client, bucket, "k", lambda _: {"a": "1"})
+    head = _head(client, bucket, "k")
+    assert head["ServerSideEncryption"] == "aws:kms"
+    assert str(head["SSEKMSKeyId"]).endswith("own-key")
+    assert head["BucketKeyEnabled"] is True
+
+
+def test_rewrite_is_conditional_on_the_head_etag(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.object_put(bucket, "k", b"x")
+    src = client.object_metadata_source(bucket, "k")
+    copies = _spy(monkeypatch, client, "copy_object")
+    client.object_rewrite_metadata(src, {"a": "1"})
+    assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
+
+
+def test_rewrite_refuses_a_source_without_an_etag(client: S3Client, bucket: str) -> None:
+    client.object_put(bucket, "k", b"x")
+    src = replace(client.object_metadata_source(bucket, "k"), etag="")
+    with pytest.raises(OSError, match="returned no ETag"):
+        client.object_rewrite_metadata(src, {"a": "1"})
+    assert client.object_get_metadata(bucket, "k") == {}
 
 
 def test_large_object_metadata_rewrite_uses_multipart_copy(
@@ -426,25 +517,26 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     monkeypatch.setattr(_s3_client, "MULTIPART_COPY_PART_SIZE", part)
     body = bytes(range(256)) * (part * 2 // 256) + b"tail"
     client._s3.Object(bucket, "big").put(
-        Body=body, Metadata={"a": "1"}, ContentType="application/x-big", ACL="public-read"
+        Body=body,
+        Metadata={"a": "1"},
+        ContentType="application/x-big",
+        ACL="public-read",
+        StorageClass="STANDARD_IA",
     )
-    calls: list[str] = []
-    real = client._client.upload_part_copy
-
-    def counting_upload_part_copy(**kwargs: object) -> object:
-        calls.append(str(kwargs["CopySourceRange"]))
-        return real(**kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(client._client, "upload_part_copy", counting_upload_part_copy)
-    client.object_put_metadata(bucket, "big", {"b": "2"})
-    assert calls == [
+    src = client.object_metadata_source(bucket, "big")
+    calls = _spy(monkeypatch, client, "upload_part_copy")
+    client.object_rewrite_metadata(src, {**src.metadata, "b": "2"})
+    assert [call["CopySourceRange"] for call in calls] == [
         f"bytes=0-{part - 1}",
         f"bytes={part}-{2 * part - 1}",
         f"bytes={2 * part}-{len(body) - 1}",
     ]
+    assert {call["CopySourceIfMatch"] for call in calls} == {src.etag}
     assert client.object_get_metadata(bucket, "big") == {"a": "1", "b": "2"}
     assert client.object_get_stream(bucket, "big").read() == body
-    assert _head(client, bucket, "big")["ContentType"] == "application/x-big"
+    head = _head(client, bucket, "big")
+    assert head["ContentType"] == "application/x-big"
+    assert head["StorageClass"] == "STANDARD_IA"
     assert canned_acl_from_grants(client.object_get_acl(bucket, "big")) == "public-read"
 
 
@@ -456,23 +548,26 @@ def test_large_object_rewrite_aborts_when_a_part_returns_no_etag(
     client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
     monkeypatch.setattr(client._client, "upload_part_copy", lambda **_: {"CopyPartResult": {}})
     with pytest.raises(OSError, match="returned no ETag"):
-        client.object_put_metadata(bucket, "big", {"b": "2"})
+        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
 
 
+@pytest.mark.parametrize("status", ["500", "412"])
 def test_large_object_rewrite_aborts_on_part_failure(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
+    """A 412 is a part whose source changed after the HEAD; it aborts like any failure."""
     monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
     client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
-    boom = client_error("500", op="UploadPartCopy")
+    boom = client_error(status, op="UploadPartCopy")
 
     def failing_upload_part_copy(**_: object) -> None:
         raise boom
 
     monkeypatch.setattr(client._client, "upload_part_copy", failing_upload_part_copy)
-    with pytest.raises(ClientError):
-        client.object_put_metadata(bucket, "big", {"b": "2"})
+    with pytest.raises(ClientError) as info:
+        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+    assert info.value is boom
     uploads = client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", [])
     assert uploads == []
     assert client.object_get_metadata(bucket, "big") == {"a": "1"}
@@ -494,6 +589,6 @@ def test_large_object_rewrite_raises_the_part_failure_when_the_abort_fails(
     monkeypatch.setattr(client._client, "upload_part_copy", failing_upload_part_copy)
     monkeypatch.setattr(client._client, "abort_multipart_upload", failing_abort)
     with caplog.at_level(logging.WARNING), pytest.raises(ClientError) as info:
-        client.object_put_metadata(bucket, "big", {"b": "2"})
+        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
     assert info.value is boom
     assert "Abort of multipart rewrite" in caplog.text

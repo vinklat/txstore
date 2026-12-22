@@ -27,11 +27,18 @@ from botocore.exceptions import ClientError
 
 from txstore._reserved import LOCK_FILENAME
 from txstore._s3_acl import is_public
-from txstore._s3_client import S3_BACKEND_ERRORS, BucketCannedACL, ObjectCannedACL, S3Client
+from txstore._s3_client import (
+    S3_BACKEND_ERRORS,
+    BucketCannedACL,
+    MetadataSource,
+    ObjectCannedACL,
+    S3Client,
+)
 from txstore._s3_errors import (
+    found,
     is_s3_bucket_not_found,
     is_s3_metadata_too_large,
-    is_s3_not_found,
+    is_s3_precondition_failed,
     s3_errors,
 )
 from txstore._s3_lock import s3_lock
@@ -270,13 +277,7 @@ class StorageS3(FootmarkMixin, Storage):
     def _obj_exists(self, full: str) -> bool:
         """Return True iff `full` exists; any error but "not found" → `StorageException`."""
         with s3_errors(f"Error checking S3 object {full}"):
-            try:
-                self._s3_client.object_head(self.bucket, full)
-            except ClientError as exc:
-                if is_s3_not_found(exc):
-                    return False
-                raise
-            return True
+            return found(lambda: self._s3_client.object_head(self.bucket, full)) is not None
 
     def _obj_copy(self, src_full: str, dst_full: str) -> None:
         """Copy `src_full` to `dst_full`, carrying the source's canned ACL.
@@ -395,13 +396,10 @@ class StorageS3(FootmarkMixin, Storage):
     def _obj_get_reserved(self, rel: str) -> bytes | None:
         """Read the reserved root object `rel` directly; ``None`` when it is missing."""
         with s3_errors(f"Error reading S3 object {rel}"):
-            try:
-                body, _etag = self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))
-            except ClientError as exc:
-                if is_s3_not_found(exc):
-                    return None
-                raise
-        return body
+            read = found(
+                lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))
+            )
+        return None if read is None else read[0]
 
     def _record_acl(self, full_key: str, acl: ObjectCannedACL | None) -> None:
         """Remember the canned ACL written to `full_key` in this transaction.
@@ -615,19 +613,26 @@ class StorageS3(FootmarkMixin, Storage):
         acl = None if acl is None else parse_object_acl(acl)
         full_key = self._metadata_target(path)
 
-        logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(metadata), full_key, acl)
-        with s3_errors(f"Error writing metadata {path}"):
+        new = {k.lower(): v for k, v in metadata.items()}
+
+        def merge_or_replace(src: MetadataSource) -> None:
             try:
-                self._s3_client.object_put_metadata(self.bucket, full_key, metadata, acl=acl)
+                self._s3_client.object_rewrite_metadata(src, {**src.metadata, **new})
             except ClientError as exc:
                 if not is_s3_metadata_too_large(exc):
                     raise
                 logger.warning(
                     "Merged metadata of %s exceeds the S3 limit; replacing it with keys %s",
                     path,
-                    sorted(metadata),
+                    sorted(new),
                 )
-                self._s3_client.object_replace_metadata(self.bucket, full_key, metadata, acl=acl)
+                # The same source: no second HEAD or ACL read, and the same ETag condition.
+                self._s3_client.object_rewrite_metadata(src, new)
+
+        logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(new), full_key, acl)
+        self._rewrite_metadata(
+            f"Error writing metadata {path}", path, full_key, acl, merge_or_replace
+        )
         # Recorded once the rewrite landed, and only an explicit ACL: unlike a content write, a
         # rewrite without `acl` keeps the key's sidecar entry, whichever write recorded it
         # → [STORAGE.md](STORAGE.md#s3-acl-rules).
@@ -654,8 +659,13 @@ class StorageS3(FootmarkMixin, Storage):
         """Remove every metadata field from `path`."""
         logger.debug("S3 delete all metadata in %s...", path)
         full_key = self._metadata_target(path)
-        with s3_errors(f"Error deleting metadata {path}"):
-            self._s3_client.object_delete_metadata(self.bucket, full_key, None)
+        self._rewrite_metadata(
+            f"Error deleting metadata {path}",
+            path,
+            full_key,
+            None,
+            lambda src: self._s3_client.object_rewrite_metadata(src, {}),
+        )
 
     def delete_metadata_fields(self, path: str, keys: builtins.list[str]) -> None:
         """Remove the named metadata `keys` from `path`; absent keys are ignored."""
@@ -663,8 +673,50 @@ class StorageS3(FootmarkMixin, Storage):
         if not keys:
             return
         full_key = self._metadata_target(path)
-        with s3_errors(f"Error deleting metadata {path}"):
-            self._s3_client.object_delete_metadata(self.bucket, full_key, keys)
+        drop = {key.lower() for key in keys}
+        self._rewrite_metadata(
+            f"Error deleting metadata {path}",
+            path,
+            full_key,
+            None,
+            lambda src: self._s3_client.object_rewrite_metadata(
+                src, {k: v for k, v in src.metadata.items() if k not in drop}
+            ),
+        )
+
+    def _rewrite_metadata(
+        self,
+        message: str,
+        path: str,
+        full_key: str,
+        acl: ObjectCannedACL | None,
+        rewrite: Callable[[MetadataSource], None],
+    ) -> None:
+        """Read `full_key` once and run `rewrite` on it.
+
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+
+        Args:
+            message: Prefix of a raised `StorageException`.
+            path: Path the messages name.
+            full_key: Object key.
+            acl: Canned ACL to set; None keeps the object's group canned ACL.
+            rewrite: The rewrite of the source, conditional on its ETag.
+
+        Raises:
+            StorageException: If the object changed after it was read (412), or on any other
+                backend failure; the metadata is then unchanged.
+        """
+        with s3_errors(message):
+            src = self._s3_client.object_metadata_source(self.bucket, full_key, acl)
+            try:
+                rewrite(src)
+            except ClientError as exc:
+                if not is_s3_precondition_failed(exc):
+                    raise
+                raise StorageException(
+                    f"{message}: S3 object {path} changed during metadata rewrite"
+                ) from exc
 
     # =========================================================================
     # Object Operations - Copy/Move

@@ -1064,30 +1064,50 @@ def test_a_per_call_acl_that_is_no_canned_acl_fails_before_any_request(
 
 
 # --------------------------------------------------------------------------- #
-# add_metadata fallback
+# Metadata rewrites
 # --------------------------------------------------------------------------- #
+
+
+def _fail_rewrites(
+    monkeypatch: pytest.MonkeyPatch, storage: StorageS3, *errors: Exception | None
+) -> list[dict[str, str]]:
+    """Make the next rewrites raise `errors` in turn, None letting one through; record each.
+
+    Returns:
+        The metadata every rewrite was asked to write, failed or not.
+    """
+    client = storage._s3_client
+    real = client.object_rewrite_metadata
+    pending = list(errors)
+    written: list[dict[str, str]] = []
+
+    def rewrite(src: Any, metadata: dict[str, str]) -> None:
+        written.append(dict(metadata))
+        error = pending.pop(0) if pending else None
+        if error is not None:
+            raise error
+        real(src, metadata)
+
+    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+    return written
 
 
 def test_add_metadata_replaces_metadata_that_would_exceed_the_limit(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The fallback reuses the source: one HEAD and one ACL read, one rewrite that lands."""
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    too_large = client_error("MetadataTooLarge", status=400)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(too_large)
-    )
-    rewrites: list[str] = []
-    real_rewrite = storage._s3_client._rewrite_metadata
-
-    def counting_rewrite(obj: Any, *args: Any) -> None:
-        rewrites.append(obj.key)
-        real_rewrite(obj, *args)
-
-    monkeypatch.setattr(storage._s3_client, "_rewrite_metadata", counting_rewrite)
-    with caplog.at_level(logging.WARNING):
+    written = _fail_rewrites(monkeypatch, storage, client_error("MetadataTooLarge", status=400))
+    boto = storage._s3_client._client
+    with (
+        patch.object(boto, "head_object", side_effect=boto.head_object) as heads,
+        patch.object(boto, "get_object_acl", side_effect=boto.get_object_acl) as acls,
+        caplog.at_level(logging.WARNING),
+    ):
         storage.add_metadata("a.txt", {"new": "2"})
 
-    assert rewrites == ["a.txt"]  # one rewrite: no window without metadata
+    assert written == [{"old": "1", "new": "2"}, {"new": "2"}]
+    assert (heads.call_count, acls.call_count) == (1, 1)
     assert storage.get_metadata("a.txt") == {"new": "2"}
     assert "exceeds the S3 limit" in caplog.text
 
@@ -1098,12 +1118,7 @@ def test_add_metadata_replacing_rewrite_applies_the_acl(
     """The fallback rewrite applies the caller's `acl` as the merge does; the bucket is private."""
     with s3_bucket(moto_server) as storage:
         storage.put("a.txt", b"x", metadata={"old": "1"})
-        too_large = client_error("MetadataTooLarge", status=400)
-        monkeypatch.setattr(
-            storage._s3_client,
-            "object_put_metadata",
-            lambda *_, **__: (_ for _ in ()).throw(too_large),
-        )
+        _fail_rewrites(monkeypatch, storage, client_error("MetadataTooLarge", status=400))
 
         storage.add_metadata("a.txt", {"new": "2"}, acl="public-read")
 
@@ -1115,15 +1130,11 @@ def test_add_metadata_keeps_metadata_when_the_replacing_rewrite_fails(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    too_large = client_error("MetadataTooLarge", status=400)
-    slow_down = client_error("SlowDown", status=503)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(too_large)
-    )
-    monkeypatch.setattr(
-        storage._s3_client,
-        "object_replace_metadata",
-        lambda *_, **__: (_ for _ in ()).throw(slow_down),
+    _fail_rewrites(
+        monkeypatch,
+        storage,
+        client_error("MetadataTooLarge", status=400),
+        client_error("SlowDown", status=503),
     )
 
     with pytest.raises(StorageException, match="Error writing metadata a.txt"):
@@ -1137,15 +1148,65 @@ def test_add_metadata_keeps_metadata_on_any_other_error(
 ) -> None:
     storage.put("a.txt", b"x", metadata={"old": "1"})
     denied = client_error("AccessDenied", status=403)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(denied)
-    )
+    written = _fail_rewrites(monkeypatch, storage, denied)
 
     with pytest.raises(StorageException, match="Error writing metadata a.txt") as exc_info:
         storage.add_metadata("a.txt", {"new": "2"})
 
     assert exc_info.value.__cause__ is denied
+    assert len(written) == 1
     assert storage.get_metadata("a.txt") == {"old": "1"}
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(
+            lambda s: s.add_metadata("a.txt", {"new": "2"}), "Error writing metadata", id="add"
+        ),
+        pytest.param(lambda s: s.delete_metadata("a.txt"), "Error deleting metadata", id="clear"),
+        pytest.param(
+            lambda s: s.delete_metadata_fields("a.txt", ["old"]),
+            "Error deleting metadata",
+            id="fields",
+        ),
+    ],
+)
+@pytest.mark.parametrize("status", ["412", "PreconditionFailed"])
+def test_a_concurrent_change_fails_the_metadata_rewrite(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    message: str,
+    status: str,
+) -> None:
+    """A copy refused on the HEAD's ETag means the object changed in between; nothing is written.
+
+    moto does not enforce ``CopySourceIfMatch``, so the refusal is stubbed.
+    """
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    refused = client_error(status, status=412)
+    _fail_rewrites(monkeypatch, storage, refused)
+
+    with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:
+        call(storage)
+
+    assert type(exc_info.value) is StorageException
+    assert exc_info.value.__cause__ is refused
+    assert storage.get_metadata("a.txt") == {"old": "1"}
+
+
+def test_add_metadata_merges_keys_case_insensitively(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x")
+    storage.add_metadata("a.txt", {"foo": "1"})
+    storage.add_metadata("a.txt", {"Foo": "2"})
+    assert storage.get_metadata("a.txt") == {"foo": "2"}
+
+
+def test_delete_metadata_fields_matches_keys_case_insensitively(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x", metadata={"content-hash": "h", "keep": "k"})
+    storage.delete_metadata_fields("a.txt", ["Content-Hash"])
+    assert storage.get_metadata("a.txt") == {"keep": "k"}
 
 
 # --------------------------------------------------------------------------- #
@@ -1186,11 +1247,25 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="put",
         ),
         pytest.param(
-            "object_delete_metadata",
+            "object_rewrite_metadata",
             lambda s: s.delete_metadata("a.txt"),
             "Error deleting metadata",
             None,
             id="delete_metadata",
+        ),
+        pytest.param(
+            "object_metadata_source",
+            lambda s: s.add_metadata("a.txt", {"k": "v"}),
+            "Error writing metadata",
+            None,
+            id="add_metadata-head",
+        ),
+        pytest.param(
+            "object_rewrite_metadata",
+            lambda s: s.add_metadata("a.txt", {"k": "v"}),
+            "Error writing metadata",
+            None,
+            id="add_metadata",
         ),
         pytest.param("bucket_list", lambda s: s.list(), "Error listing S3 bucket", None, id="list"),
         pytest.param(
@@ -1230,7 +1305,7 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="move",
         ),
         pytest.param(
-            "object_delete_metadata",
+            "object_rewrite_metadata",
             lambda s: s.delete_metadata_fields("a.txt", ["k"]),
             "Error deleting metadata",
             None,

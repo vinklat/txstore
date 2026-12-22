@@ -9,15 +9,17 @@ an `OSError` for a malformed multipart response; callers catch `S3_BACKEND_ERROR
 `StorageException` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
 Metadata rewrites copy an object onto itself with ``MetadataDirective="REPLACE"``, which resets
-system headers and the ACL unless they are passed again, so both are carried over. Objects at or
-above `LARGE_OBJECT_THRESHOLD` exceed the single-request copy limit and are rewritten with a
-multipart copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+system headers and the ACL unless they are passed again, so both are carried over from one HEAD
+(`MetadataSource`), and the copy is conditional on that HEAD's ETag. Objects at or above
+`LARGE_OBJECT_THRESHOLD` exceed the single-request copy limit and are rewritten with a multipart
+copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 import botocore.session
@@ -30,10 +32,11 @@ from botocore.loaders import Loader, create_loader
 if TYPE_CHECKING:
     from botocore.response import StreamingBody
     from mypy_boto3_s3.client import S3Client as BotoS3Client
-    from mypy_boto3_s3.service_resource import Object, S3ServiceResource
+    from mypy_boto3_s3.service_resource import S3ServiceResource
     from mypy_boto3_s3.type_defs import (
         CompletedPartTypeDef,
         GrantTypeDef,
+        HeadObjectOutputTypeDef,
         ObjectIdentifierTypeDef,
     )
 
@@ -122,14 +125,60 @@ def _acl_args(acl: ObjectCannedACL | None) -> _AclArgs:
     return {} if acl is None else {"ACL": acl}
 
 
-# Headers a REPLACE copy would reset: (resource attribute, request parameter).
-_SYSTEM_HEADERS: tuple[tuple[str, str], ...] = (
-    ("content_type", "ContentType"),
-    ("content_encoding", "ContentEncoding"),
-    ("content_disposition", "ContentDisposition"),
-    ("content_language", "ContentLanguage"),
-    ("cache_control", "CacheControl"),
+# HEAD response fields a REPLACE copy would reset, each passed again under the same name
+# → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+_KEPT_HEADERS: tuple[str, ...] = (
+    "ContentType",
+    "ContentEncoding",
+    "ContentDisposition",
+    "ContentLanguage",
+    "CacheControl",
+    "Expires",
+    "WebsiteRedirectLocation",
+    "ServerSideEncryption",
+    "SSEKMSKeyId",
+    "BucketKeyEnabled",
 )
+# A HEAD omits the default class; one passed explicitly would only repeat it.
+_DEFAULT_STORAGE_CLASS = "STANDARD"
+
+
+def _kept_headers(head: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the copy parameters that keep the system headers of a HEAD response."""
+    params = {name: head[name] for name in _KEPT_HEADERS if head.get(name) is not None}
+    storage_class = head.get("StorageClass")
+    if storage_class and storage_class != _DEFAULT_STORAGE_CLASS:
+        params["StorageClass"] = storage_class
+    return params
+
+
+def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
+    """Return `metadata` with lowercase keys, as S3 stores and returns them."""
+    return {k.lower(): v for k, v in metadata.items()}
+
+
+@dataclass(frozen=True)
+class MetadataSource:
+    """One HEAD of an object, everything a metadata rewrite of it carries over.
+
+    Attributes:
+        bucket: Bucket.
+        key: Object key.
+        etag: ETag the rewrite is conditional on.
+        size: Content length; decides between a single and a multipart copy.
+        metadata: User metadata, keys lowercase.
+        headers: Copy parameters that keep the system headers → `_KEPT_HEADERS`.
+        acl: Canned ACL the rewrite sets, or None for none.
+    """
+
+    bucket: str
+    key: str
+    etag: str
+    size: int
+    metadata: dict[str, str]
+    headers: dict[str, Any]
+    acl: ObjectCannedACL | None
+
 
 _ALL_USERS_URI = "http://acs.amazonaws.com/groups/global/AllUsers"
 _AUTHENTICATED_USERS_URI = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"
@@ -250,9 +299,9 @@ class S3Client:
 
     # Objects: read
 
-    def object_head(self, bucket: str, key: str) -> None:
+    def object_head(self, bucket: str, key: str) -> HeadObjectOutputTypeDef:
         """HEAD `key`; a missing key raises `ClientError` like any other failure."""
-        self._client.head_object(Bucket=bucket, Key=key)
+        return self._client.head_object(Bucket=bucket, Key=key)
 
     def object_get_stream(self, bucket: str, key: str) -> StreamingBody:
         """Return an unread streaming body of `key`."""
@@ -396,88 +445,64 @@ class S3Client:
         """Delete `key` only while its ETag is still `etag` (``IfMatch``)."""
         self._client.delete_object(Bucket=bucket, Key=key, IfMatch=etag)
 
-    def object_put_metadata(
-        self,
-        bucket: str,
-        key: str,
-        metadata: dict[str, str],
-        acl: ObjectCannedACL | None = None,
-    ) -> None:
-        """Merge `metadata` into the user metadata of `key`.
+    # Objects: metadata rewrites
+
+    def object_metadata_source(
+        self, bucket: str, key: str, acl: ObjectCannedACL | None = None
+    ) -> MetadataSource:
+        """Read what a metadata rewrite of `key` carries over, in one HEAD.
 
         Args:
             bucket: Bucket.
             key: Object key.
-            metadata: Entries to add or overwrite.
-            acl: Canned ACL to set; None keeps the object's group canned ACL.
+            acl: Canned ACL the rewrite sets; None keeps the object's group canned ACL, read
+                with one more request.
         """
-        obj = self._s3.Object(bucket, key)
-        merged = {**obj.metadata, **metadata}
-        self._rewrite_metadata(obj, merged, acl)
+        head = self.object_head(bucket, key)
+        if acl is None:
+            acl = canned_acl_from_grants(self.object_get_acl(bucket, key))
+        return MetadataSource(
+            bucket=bucket,
+            key=key,
+            etag=str(head.get("ETag") or ""),
+            size=head.get("ContentLength", 0),
+            metadata=_lower_keys(head.get("Metadata", {})),
+            headers=_kept_headers(head),
+            acl=acl,
+        )
 
-    def object_replace_metadata(
-        self,
-        bucket: str,
-        key: str,
-        metadata: dict[str, str],
-        acl: ObjectCannedACL | None = None,
-    ) -> None:
-        """Replace the user metadata of `key` with exactly `metadata`, in one rewrite.
+    def object_rewrite_metadata(self, src: MetadataSource, metadata: Mapping[str, str]) -> None:
+        """Replace the user metadata of `src` with `metadata`, keys lowercased.
 
-        Args:
-            bucket: Bucket.
-            key: Object key.
-            metadata: The complete new user metadata.
-            acl: Canned ACL to set; None keeps the object's group canned ACL.
+        The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
         """
-        self._rewrite_metadata(self._s3.Object(bucket, key), metadata, acl)
-
-    def object_delete_metadata(
-        self,
-        bucket: str,
-        key: str,
-        items: list[str] | None = None,
-    ) -> None:
-        """Remove `items` from the user metadata of `key`; None removes all.
-
-        The object keeps its group canned ACL.
-
-        Args:
-            bucket: Bucket.
-            key: Object key.
-            items: Metadata keys to remove; absent keys are ignored, and an empty list removes
-                nothing.
-        """
-        obj = self._s3.Object(bucket, key)
-        if items is None:
-            kept: dict[str, str] = {}
-        else:
-            drop = set(items)
-            kept = {k: v for k, v in obj.metadata.items() if k not in drop}
-        self._rewrite_metadata(obj, kept, None)
-
-    def _rewrite_metadata(
-        self, obj: Object, metadata: dict[str, str], acl: ObjectCannedACL | None
-    ) -> None:
-        """Copy `obj` onto itself with `metadata`, keeping system headers and the ACL."""
-        params: dict[str, Any] = {"Metadata": metadata}
-        for attr, param in _SYSTEM_HEADERS:
-            if value := getattr(obj, attr, None):
-                params[param] = value
-        effective_acl = acl if acl is not None else canned_acl_from_grants(obj.Acl().grants)
-        params.update(_acl_args(effective_acl))
-        if obj.content_length < LARGE_OBJECT_THRESHOLD:
-            obj.copy_from(
-                CopySource={"Bucket": obj.bucket_name, "Key": obj.key},
+        if not src.etag:
+            # An empty If-Match would be ignored or refused, never a precondition.
+            raise OSError(f"S3 HEAD of {src.bucket}/{src.key} returned no ETag")
+        params: dict[str, Any] = {
+            "Metadata": _lower_keys(metadata),
+            **src.headers,
+            **_acl_args(src.acl),
+        }
+        if src.size < LARGE_OBJECT_THRESHOLD:
+            self._client.copy_object(
+                Bucket=src.bucket,
+                Key=src.key,
+                CopySource={"Bucket": src.bucket, "Key": src.key},
+                CopySourceIfMatch=src.etag,
                 MetadataDirective="REPLACE",
                 **params,
             )
             return
-        self._multipart_self_copy(obj, params)
+        self._multipart_self_copy(src, params)
 
-    def _multipart_self_copy(self, obj: Object, params: dict[str, Any]) -> None:
-        """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure."""
-        bucket, key, size = obj.bucket_name, obj.key, obj.content_length
+    def _multipart_self_copy(self, src: MetadataSource, params: dict[str, Any]) -> None:
+        """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
+
+        Every part is conditional on `src.etag`, so no part reads a newer version.
+        """
+        bucket, key, size = src.bucket, src.key, src.size
         upload_id = self._client.create_multipart_upload(Bucket=bucket, Key=key, **params)[
             "UploadId"
         ]
@@ -489,6 +514,7 @@ class S3Client:
                     Bucket=bucket,
                     Key=key,
                     CopySource={"Bucket": bucket, "Key": key},
+                    CopySourceIfMatch=src.etag,
                     CopySourceRange=f"bytes={start}-{end}",
                     PartNumber=number,
                     UploadId=upload_id,

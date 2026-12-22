@@ -1282,6 +1282,13 @@ def test_add_metadata_merges_keys_case_insensitively(storage: StorageS3) -> None
     assert storage.get_metadata("a.txt") == {"foo": "2"}
 
 
+def test_add_metadata_keeps_the_last_of_keys_differing_in_case(storage: StorageS3) -> None:
+    """Whatever the stored keys, the later of two input keys that differ only in case wins."""
+    storage.put("a.txt", b"x", metadata={"foo": "0"})
+    storage.add_metadata("a.txt", {"Foo": "1", "foo": "2"})
+    assert storage.get_metadata("a.txt") == {"foo": "2"}
+
+
 def test_delete_metadata_fields_matches_keys_case_insensitively(storage: StorageS3) -> None:
     storage.put("a.txt", b"x", metadata={"content-hash": "h", "keep": "k"})
     storage.delete_metadata_fields("a.txt", ["Content-Hash"])

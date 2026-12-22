@@ -624,19 +624,20 @@ class StorageS3(FootmarkMixin, Storage):
         message = f"Error writing metadata {path}"
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
             src = self._s3_client.object_metadata_source(self.bucket, full_key, acl)
+            # Lowercased before the merge, as `src.metadata` is: the last entry for a key wins.
+            new = {key.lower(): value for key, value in metadata.items()}
             try:
-                # The client lowercases the keys, so a new `Foo` replaces an existing `foo`.
-                self._s3_client.object_rewrite_metadata(src, {**src.metadata, **metadata})
+                self._s3_client.object_rewrite_metadata(src, {**src.metadata, **new})
             except ClientError as exc:
                 if not is_s3_metadata_too_large(exc):
                     raise
                 logger.warning(
                     "Merged metadata of %s exceeds the S3 limit; replacing it with keys %s",
                     path,
-                    sorted(metadata),
+                    sorted(new),
                 )
                 # The same source: no second HEAD or ACL read, and the same ETag condition.
-                self._s3_client.object_rewrite_metadata(src, metadata)
+                self._s3_client.object_rewrite_metadata(src, new)
         # Recorded once the rewrite landed, and only an explicit ACL: unlike a content write, a
         # rewrite without `acl` keeps the key's sidecar entry, whichever write recorded it
         # → [STORAGE.md](STORAGE.md#s3-acl-rules).

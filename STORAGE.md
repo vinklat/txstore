@@ -460,6 +460,9 @@ that supplies the ETag, size, user metadata, and kept headers.
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
+| ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Not kept | Object Lock retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. Versioned and Object Lock buckets are outside txstore's design. |
+| Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Concurrent change | The copy is conditional on the HEAD's ETag (`CopySourceIfMatch`), on every multipart part too; a HEAD without an ETag or content length, or a refused condition (412), → `StorageException` with the metadata unchanged. |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning; it reuses the HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |

@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 from botocore.exceptions import ClientError
 
 from txstore import BucketCannedACL, ObjectCannedACL, StorageS3
+
+
+def expired_lock_body(owner: str = "ghost") -> bytes:
+    """An S3 lock body whose ``expires_at`` passed a second ago, so any waiter may break it."""
+    return json.dumps(
+        {"owner": owner, "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
+    ).encode("utf-8")
 
 
 def client_error(code: str | None = None, status: int | None = None, op: str = "Op") -> ClientError:

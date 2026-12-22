@@ -17,8 +17,8 @@ not copied here.
   credentials, data path, region, trust store, client-side monitoring, or proxy.
 - Shared stubs, the in-memory `MemoryTxnStorage` backend, and history helpers live in
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
-- Build moto-backed storages with `s3_bucket` / `s3_storage` and botocore errors with `client_error`
-  from `tests/helpers/s3.py`.
+- Build moto-backed storages with `s3_bucket` / `s3_storage`, botocore errors with `client_error`,
+  and a breakable S3 lock body with `expired_lock_body` from `tests/helpers/s3.py`.
 - Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
 - Take hostile redirect `Location` values, each with its refusal reason, from `HOSTILE_LOCATIONS` in
   `tests/helpers/http.py`.
@@ -62,6 +62,7 @@ not copied here.
 | Transaction wiring | `maybe_transaction` commits on success, discards on failure, is a no-op on a non-transactional storage, and passes its retention policy to the prune. |
 | History records | Appended only for non-empty commits and removed on revert; a malformed record, including one that is no real instant, rejected on load; an id outside the [Record](STORAGE.md#record) `id` range or a bool refused with `ValueError` by `TransactionModel` and `transaction_begin`. |
 | History locking | Acquisition and expiry per backend; a transactional backend without a lock refused; a prune blocked by a peer's in-flight transaction; on `s3`, a second instance refused at once. |
+| History lock take-over | On `s3`, a take-over and release on an endpoint matching only the unquoted ETag; a lost race on one rejecting the unquoted ETag as malformed still waiting; a refused take-over waiting out the timeout that names it, unless a later read retired it. |
 | History lock nesting | Every lock taker refused, not left waiting, inside an active transaction, begun by hand or by `maybe_transaction`, and on an `fs` root the thread already locked through another instance, symlink, or case alias. |
 | History retention | Age expiry with the keep-count floor by id; a record exactly at the age limit kept; a young record sharing an expired record's id kept; a malformed history fails before any delete; a committed write never fails. |
 | History reclaim | Expired footmarks reclaimed from the commit's own listing with the removed paths reported; dry run reports the same paths; a footmark matched only on its exact `.<token>` tail. |

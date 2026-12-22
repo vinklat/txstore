@@ -16,12 +16,22 @@ _S3_PRECONDITION_CODES = frozenset({"412", "PreconditionFailed"})
 _S3_CONFLICT_CODES = frozenset({"409", "ConditionalRequestConflict"})
 _S3_METADATA_TOO_LARGE_CODES = frozenset({"MetadataTooLarge"})
 _S3_ACCESS_DENIED_CODES = frozenset({"403", "AccessDenied", "Forbidden"})
+_S3_INVALID_ARGUMENT_CODES = frozenset({"InvalidArgument"})
 
 
 def _code_and_status(exc: ClientError) -> tuple[str, int | None]:
     """Return the botocore ``Error.Code`` (``""`` when absent) and the HTTP status of *exc*."""
     code = exc.response.get("Error", {}).get("Code") or ""
     return code, exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+
+
+def s3_error_summary(exc: ClientError) -> str:
+    """Return ``"<status> <code>"`` for *exc*, e.g. ``"412 PreconditionFailed"``.
+
+    A missing status or code reads as ``?``.
+    """
+    code, http = _code_and_status(exc)
+    return f"{http if http is not None else '?'} {code or '?'}"
 
 
 def is_s3_not_found(exc: BaseException) -> bool:
@@ -87,6 +97,16 @@ def is_s3_access_denied(exc: BaseException | None) -> bool:
         return False
     code, http = _code_and_status(exc)
     return code in _S3_ACCESS_DENIED_CODES or http == 403
+
+
+def is_s3_invalid_argument(exc: ClientError) -> bool:
+    """Return True iff *exc* rejects a request argument, as s3s does a header it cannot parse.
+
+    Matches the code only: other 400s, such as ``RequestTimeout`` or ``ExpiredToken``, are
+    transient or unrelated to the request's headers.
+    """
+    code, _ = _code_and_status(exc)
+    return code in _S3_INVALID_ARGUMENT_CODES
 
 
 def is_s3_metadata_too_large(exc: ClientError) -> bool:

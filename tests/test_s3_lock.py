@@ -7,18 +7,20 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import pickle
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.backends import backend_unavailable
-from helpers.s3 import client_error, s3_bucket, s3_storage
+from helpers.s3 import client_error, expired_lock_body, s3_bucket, s3_storage
 from helpers.storage import LOCK_FILENAME, put_then_fail
 
 from txstore import (
@@ -31,13 +33,15 @@ from txstore import (
 )
 from txstore import _s3_lock as lock_mod
 from txstore._s3_lock import (
+    _AcquireLog,
+    _bare_etag,
     _body_is_breakable,
     _conditional_write_lost,
     _delete,
     _LockObject,
     _read_state,
-    _ReadFailureLog,
     _release,
+    _retry_bare_etag,
     _try_create,
     _try_steal_breakable,
     _try_take_over,
@@ -58,6 +62,11 @@ def _lock(storage: StorageS3) -> _LockObject:
         storage._obj_full(LOCK_FILENAME),
         storage._reserved_acl(),
     )
+
+
+def _no_lost_race(exc: ClientError) -> None:
+    """`_try_take_over`'s *on_lost* for a write that must not lose a race."""
+    pytest.fail(f"take-over unexpectedly lost the race: {exc}")
 
 
 def test_lock_constants_match_the_contract() -> None:
@@ -169,7 +178,7 @@ def test_s3_lock_transient_read_does_not_count_as_expired(storage: StorageS3) ->
         with patch.object(client, "get_object", side_effect=throttled):
             with pytest.raises(StorageException, match="Failed to read history lock"):
                 _read_state(_lock(storage))
-            assert _try_steal_breakable(_lock(storage), "thief", _ReadFailureLog()) is None
+            assert _try_steal_breakable(_lock(storage), "thief", _AcquireLog(LOCK_FILENAME)) is None
         # Byte-identical: the failed read must not have issued any take-over.
         assert storage.get(LOCK_FILENAME) == before
         assert json.loads(before)["owner"]
@@ -213,10 +222,7 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
     corrupt-body test never reaches the timestamp comparison.
     """
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     with history_lock(storage):
         body = json.loads(storage.get(LOCK_FILENAME))
@@ -280,10 +286,7 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 2.0)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.05)
     if condition == "IfMatch":
-        stale = json.dumps(
-            {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-        ).encode("utf-8")
-        storage._obj_put_reserved(LOCK_FILENAME, stale)
+        storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     client = storage._s3_client._client
     real_put = client.put_object
@@ -304,10 +307,54 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     assert not storage.exists(LOCK_FILENAME)
 
 
+def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
+
+    A bare value is re-quoted before the real call, so the test does not depend on how the S3
+    server parses ``If-Match``.
+    """
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None:
+            if if_match.startswith('"'):
+                raise client_error("PreconditionFailed", 412)
+            kwargs["IfMatch"] = f'"{if_match}"'
+        return real(**kwargs)
+
+    return call
+
+
+def _quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None and not if_match.startswith('"'):
+            raise client_error("InvalidArgument", 400)
+        return real(**kwargs)
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param(lambda real: real, id="both-forms"),
+        pytest.param(_bare_if_match_only, id="bare-etag-only"),
+        pytest.param(_quoted_if_match_only, id="quoted-etag-only"),
+    ],
+)
 def test_s3_lock_takeover_is_atomic_against_peer_breaker(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
 ) -> None:
     """A peer that acquires between our read and our write keeps its lock.
+
+    On an endpoint that refuses the quoted ETag, the bare-ETag retry still names our stale
+    version, so it is refused too (#31). On one that rejects the bare form as malformed, the
+    lost race still waits instead of aborting the acquire.
 
     Deterministic stand-in for two waiters breaking the same stale lock. The
     injected peer takes the lock over after we have read it, so our own
@@ -315,30 +362,38 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
     Before the conditional take-over this path deleted the peer's live lock and
     granted us the section, leaving two holders.
     """
-    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     real_read = lock_mod._read_state
-    injected = {"done": False}
+    reads = {"n": 0}
 
     def read_then_peer_takes_over(st: lock_mod._LockObject) -> object:
         state = real_read(st)
-        if state is not None and not injected["done"]:
-            injected["done"] = True
-            assert lock_mod._try_take_over(st, "peer", state.etag) is not None
-        return state  # deliberately stale ETag
+        reads["n"] += 1
+        if state is not None and reads["n"] == 1:
+            assert lock_mod._try_take_over(st, "peer", state.etag, _no_lost_race) is not None
+        return state  # deliberately stale ETag on the first read
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
+    # Time out right after the second read, whatever the runner's speed: that read finds the
+    # peer's live lock and retires our refused take-over.
+    _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
+    client = storage._s3_client._client
 
-    with pytest.raises(StorageLockTimeoutException, match="Timed out acquiring history lock"):
+    with (
+        patch.object(client, "put_object", side_effect=endpoint(client.put_object)),
+        pytest.raises(
+            StorageLockTimeoutException, match="Timed out acquiring history lock"
+        ) as raised,
+    ):
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
 
+    assert reads["n"] == 2
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
+    # The next read found the peer's live lock, so the refusal was a lost race, not the reason.
+    assert "take-over refused" not in str(raised.value)
+    assert raised.value.__cause__ is None
 
 
 def test_s3_delete_lock_is_conditional(storage: StorageS3) -> None:
@@ -371,10 +426,7 @@ def test_s3_lock_concurrent_breakers_of_expired_lock(
 ) -> None:
     """Two real threads breaking one stale lock must still serialise."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    stale = json.dumps(
-        {"owner": "ghost", "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
-    ).encode("utf-8")
-    storage._obj_put_reserved(LOCK_FILENAME, stale)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     errors: list[BaseException] = []
     started = threading.Barrier(2)
@@ -439,13 +491,17 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
     assert not storage.exists(LOCK_FILENAME)
 
 
+@pytest.mark.parametrize(
+    ("code", "status"), [("SlowDown", 503), ("ConditionalRequestConflict", 409)], ids=["503", "409"]
+)
 def test_s3_release_lock_retries_transient_delete_failure(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int
 ) -> None:
     """A transient delete error must be retried, not swallowed after one try.
 
     An undeleted lock blocks every peer until `LOCK_TTL` expires, so the holder
-    is the only party that can still fix it.
+    is the only party that can still fix it. A 409 is a concurrent write racing the
+    delete, not a changed version: the lock is still ours, so it is retried too.
     """
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
 
@@ -459,7 +515,7 @@ def test_s3_release_lock_retries_transient_delete_failure(
     def flaky_delete(**kwargs: Any) -> Any:
         attempts.append(1)
         if len(attempts) == 1:
-            raise client_error("SlowDown", 503)
+            raise client_error(code, status)
         return real_delete(**kwargs)
 
     with patch.object(client, "delete_object", side_effect=flaky_delete):
@@ -500,7 +556,7 @@ def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: Storag
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
 
     with (
         patch.object(client, "delete_object", side_effect=down),
@@ -611,8 +667,13 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
 
 
 def test_s3_lock_read_and_steal_of_an_absent_lock_return_none(storage: StorageS3) -> None:
+    """Finding the lock absent also retires an earlier refused take-over: it lost a race."""
+    acquire_log = _AcquireLog(LOCK_FILENAME)
+    acquire_log.take_over_refused('"e"', client_error("PreconditionFailed", 412))
     assert _read_state(_lock(storage)) is None
-    assert _try_steal_breakable(_lock(storage), owner="me", read_failures=_ReadFailureLog()) is None
+    assert _try_steal_breakable(_lock(storage), "me", acquire_log) is None
+    assert acquire_log.last_failure is None
+    assert "take-over refused" not in str(acquire_log.timeout_error(1))
 
 
 def test_s3_lock_read_without_an_etag_raises(storage: StorageS3) -> None:
@@ -643,7 +704,7 @@ def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3)
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
     with (
         patch.object(client, "delete_object", side_effect=denied),
         pytest.raises(StorageException, match="Failed to release history lock"),
@@ -683,3 +744,384 @@ def test_s3_lock_untaggable_create_raises_even_when_the_drop_fails(
     ):
         _try_create(_lock(storage), owner="untaggable")
     assert "Failed to drop un-taggable" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# ETag forms and refused take-overs (#31)
+# --------------------------------------------------------------------------- #
+
+
+def _take_over_puts(put: Any) -> int:
+    """Count the ``IfMatch`` puts a patched ``put_object`` received."""
+    return sum("IfMatch" in c.kwargs for c in put.call_args_list)
+
+
+def _refuse_if_match(real: Callable[..., Any], error: ClientError) -> Callable[..., Any]:
+    """Wrap a boto3 put to raise *error* on every ``IfMatch`` write, as a broken endpoint does."""
+
+    def call(**kwargs: Any) -> Any:
+        if "IfMatch" in kwargs:
+            raise error
+        return real(**kwargs)
+
+    return call
+
+
+@pytest.mark.parametrize(
+    ("etag", "bare"),
+    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None), ('"*"', None)],
+    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted", "wildcard"],
+)
+def test_s3_lock_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
+    assert _bare_etag(etag) == bare
+
+
+def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An endpoint matching ``IfMatch`` only on the bare ETag still lets an expired lock go."""
+    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    with (
+        patch.object(
+            client, "put_object", side_effect=_bare_if_match_only(client.put_object)
+        ) as put,
+        patch.object(
+            client, "delete_object", side_effect=_bare_if_match_only(client.delete_object)
+        ) as delete,
+    ):
+        with history_lock(storage):
+            assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+        # Release refused the quoted ETag too, and deleted our version with the bare one.
+        assert not storage.exists(LOCK_FILENAME)
+
+    for call in (put, delete):
+        if_matches = [c.kwargs["IfMatch"] for c in call.call_args_list if "IfMatch" in c.kwargs]
+        assert len(if_matches) == 2
+        assert if_matches[0] == f'"{if_matches[1]}"'
+
+
+def _release_after_a_quoted_412(
+    storage: StorageS3, bare_error: ClientError
+) -> tuple[str, list[str]]:
+    """Release our own lock while ``DeleteObject`` refuses the quoted ETag with 412 and the bare one
+    with *bare_error*, then lets any later delete through; return the ETag and the forms sent."""
+    etag = _try_create(_lock(storage), owner="me")
+    assert etag is not None
+    client = storage._s3_client._client
+    real_delete = client.delete_object
+    forms: list[str] = []
+
+    def refuse_twice(**kwargs: Any) -> Any:
+        forms.append(kwargs["IfMatch"])
+        if len(forms) == 1:
+            raise client_error("PreconditionFailed", 412)
+        if len(forms) == 2:
+            raise bare_error
+        return real_delete(**kwargs)
+
+    with patch.object(client, "delete_object", side_effect=refuse_twice):
+        _release(_lock(storage), etag, owner="me")
+    return etag, forms
+
+
+def test_s3_lock_release_keeps_the_lock_on_a_400_bare_retry(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 400 on the bare retry keeps the quoted 412: the version changed, so the lock stays."""
+    with caplog.at_level(logging.WARNING, logger="txstore._s3_lock"):
+        etag, forms = _release_after_a_quoted_412(storage, client_error("InvalidArgument", 400))
+    assert forms == [etag, etag.strip('"')]
+    assert "changed version" in caplog.text
+    assert storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_release_retries_after_a_503_bare_retry(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 503 on the bare retry is a failed delete: the release tries again and deletes the lock."""
+    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
+    etag, forms = _release_after_a_quoted_412(storage, client_error("SlowDown", 503))
+    assert forms == [etag, etag.strip('"'), etag]
+    assert not storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
+    """A 403 on the take-over is no lost race: the acquire raises at once."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    denied = client_error("AccessDenied", 403)
+    with (
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, denied)
+        ) as put,
+        pytest.raises(StorageException, match="Failed to take over history lock") as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - the take-over is denied
+
+    assert not isinstance(raised.value, StorageLockTimeoutException)
+    assert raised.value.__cause__ is denied
+    assert _take_over_puts(put) == 1
+
+
+def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None:
+    """A lock deleted between the read and the take-over answers 404: retry, then acquire."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    vanished = {"done": False}
+
+    def vanish_once(**kwargs: Any) -> Any:
+        if "IfMatch" in kwargs and not vanished["done"]:
+            vanished["done"] = True
+            raise client_error("NoSuchKey", 404)
+        return real_put(**kwargs)
+
+    with patch.object(client, "put_object", side_effect=vanish_once):
+        with history_lock(storage):
+            assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+    assert vanished["done"]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("PreconditionFailed", 412), ("ConditionalRequestConflict", 409), ("NoSuchKey", 404)],
+)
+def test_s3_lock_takeover_reports_a_lost_race(storage: StorageS3, code: str, status: int) -> None:
+    """A take-over that lost the race hands its refusal to *on_lost* and returns ``None``."""
+    etag = _try_create(_lock(storage), owner="peer")
+    assert etag is not None
+    client = storage._s3_client._client
+    lost = client_error(code, status)
+    seen: list[ClientError] = []
+    with patch.object(client, "put_object", side_effect=_refuse_if_match(client.put_object, lost)):
+        assert _try_take_over(_lock(storage), "me", etag, seen.append) is None
+    assert seen == [lost]
+
+
+_FAKE_CLOCK_READS = 1000
+# Refused IfMatch puts a timeout test lets through before it passes the acquire deadline; a 412
+# costs two per pass (quoted, then bare), a 409 one.
+_REFUSED_PUTS = 10
+
+
+def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
+    """Pass the acquire deadline as soon as *done* holds, whatever the runner's speed.
+
+    It swaps the lock module's own ``time`` binding, not the global module: moto serves from
+    threads of this process, and a patched ``time.monotonic`` would stop their clock too.
+
+    The clock fails the test after `_FAKE_CLOCK_READS` reads, so a *done* that never holds
+    cannot spin the acquire forever.
+    """
+    reads = {"n": 0}
+
+    def monotonic() -> float:
+        reads["n"] += 1
+        if reads["n"] > _FAKE_CLOCK_READS:
+            raise AssertionError(f"acquire still running after {_FAKE_CLOCK_READS} clock reads")
+        return math.inf if done() else 0.0
+
+    monkeypatch.setattr(
+        lock_mod, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _s: None)
+    )
+
+
+def test_s3_lock_refused_takeovers_wait_for_the_timeout(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Take-overs refused on every pass leave the acquire to its timeout, which names them.
+
+    The refusal is logged as a warning once per acquire, then at debug.
+    """
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    refused: list[ClientError] = []
+    if_matches: list[str] = []
+
+    def refuse(**kwargs: Any) -> Any:
+        if "IfMatch" not in kwargs:
+            return real_put(**kwargs)
+        if_matches.append(kwargs["IfMatch"])
+        refused.append(client_error("PreconditionFailed", 412))
+        raise refused[-1]
+
+    _time_out_when(monkeypatch, lambda: len(refused) >= _REFUSED_PUTS)
+    with (
+        patch.object(client, "put_object", side_effect=refuse),
+        caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"),
+        pytest.raises(StorageLockTimeoutException) as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - every take-over is refused
+
+    assert len(refused) >= _REFUSED_PUTS
+    # The timeout names the ETag as read, the quoted form, not the bare retry.
+    assert f"last take-over refused: 412 PreconditionFailed (If-Match {if_matches[0]} as read)" in (
+        str(raised.value)
+    )
+    assert raised.value.__cause__ is refused[-1]
+    levels = [r.levelno for r in caplog.records if "Take-over of S3 history lock" in r.getMessage()]
+    assert levels.count(logging.WARNING) == 1
+    assert logging.DEBUG in levels
+
+
+def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 409 is not retried with the bare ETag, and the timeout names it."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    conflict = client_error("ConditionalRequestConflict", 409)
+    with patch.object(
+        client, "put_object", side_effect=_refuse_if_match(client.put_object, conflict)
+    ) as put:
+        _time_out_when(monkeypatch, lambda: _take_over_puts(put) >= _REFUSED_PUTS)
+        with pytest.raises(StorageLockTimeoutException) as raised, history_lock(storage):
+            pass  # pragma: no cover - every take-over conflicts
+
+    # One put per pass: a 409 is not retried with the bare ETag.
+    assert _take_over_puts(put) == _REFUSED_PUTS
+    assert "last take-over refused: 409 ConditionalRequestConflict" in str(raised.value)
+    assert raised.value.__cause__ is conflict
+
+
+def _fail_read(client: Any, failing: int) -> tuple[Callable[..., Any], dict[str, int]]:
+    """Wrap ``get_object`` to fail the *failing*-th lock read with a 503; also return the count."""
+    real_get = client.get_object
+    reads = {"n": 0}
+
+    def get(**kwargs: Any) -> Any:
+        reads["n"] += 1
+        if reads["n"] == failing:
+            raise client_error("SlowDown", 503)
+        return real_get(**kwargs)
+
+    return get, reads
+
+
+def test_s3_lock_timeout_names_both_failures_and_chains_from_the_later(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take-over refused, then a failed read: the timeout names both and chains from the read."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    get, reads = _fail_read(client, failing=2)
+    _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
+    with (
+        patch.object(client, "get_object", side_effect=get),
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
+        ),
+        pytest.raises(StorageLockTimeoutException) as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - every take-over is refused
+
+    assert "last lock read failed" in str(raised.value)
+    assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
+    assert isinstance(raised.value.__cause__, StorageException)
+    assert "SlowDown" in str(raised.value.__cause__)
+
+
+def test_s3_lock_timeout_drops_a_read_failure_a_later_read_retired(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read followed by a successful one no longer explains the wait."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    get, reads = _fail_read(client, failing=1)
+    _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
+    with (
+        patch.object(client, "get_object", side_effect=get),
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
+        ),
+        pytest.raises(StorageLockTimeoutException) as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - every take-over is refused
+
+    assert "last lock read failed" not in str(raised.value)
+    assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
+    assert raised.value.__cause__ is refused
+
+
+@pytest.mark.parametrize(
+    ("etag", "error", "sent"),
+    [
+        ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
+        ("abc", client_error("PreconditionFailed", 412), ["abc"]),
+        ('""', client_error("PreconditionFailed", 412), ['""']),
+        ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
+        ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
+    ],
+    ids=[
+        "quoted-412-retried-bare",
+        "unquoted-412-once",
+        "empty-quoted-412-once",
+        "quoted-409-not-retried",
+        "quoted-404-not-retried",
+    ],
+)
+def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
+    etag: str, error: ClientError, sent: list[str]
+) -> None:
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise error
+
+    with pytest.raises(ClientError) as raised:
+        _retry_bare_etag(refuse, etag)
+    assert raised.value is error
+    assert forms == sent
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "raised_error"),
+    [
+        ("InvalidArgument", 400, "first-412"),
+        ("RequestTimeout", 400, "retry"),
+        ("SlowDown", 503, "retry"),
+        ("NoSuchKey", 404, "retry"),
+    ],
+    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
+)
+def test_s3_lock_if_match_bare_retry_failure(code: str, status: int, raised_error: str) -> None:
+    """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
+    412 stands; any other failure of the retry, another 400 included, is raised."""
+    refused = client_error("PreconditionFailed", 412)
+    retry_error = client_error(code, status)
+    errors = [refused, retry_error]
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise errors[len(forms) - 1]
+
+    with pytest.raises(ClientError) as raised:
+        _retry_bare_etag(refuse, '"abc"')
+    assert raised.value is (refused if raised_error == "first-412" else retry_error)
+    assert raised.value.__context__ is None
+    assert forms == ['"abc"', "abc"]
+
+
+def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixture) -> None:
+    acquire_log = _AcquireLog("k")
+    read_error = StorageException("Failed to read history lock: SlowDown")
+    with caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"):
+        for _ in range(3):
+            acquire_log.read_failed(read_error)
+            acquire_log.take_over_refused('"e1"', client_error("PreconditionFailed", 412))
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert any("Cannot read" in m for m in warnings)
+    assert any("Take-over" in m and '(If-Match "e1" as read)' in m for m in warnings)
+    assert sum(r.levelno == logging.DEBUG for r in caplog.records) == 4

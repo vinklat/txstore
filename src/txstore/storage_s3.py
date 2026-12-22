@@ -27,12 +27,7 @@ from botocore.exceptions import ClientError
 
 from txstore._reserved import LOCK_FILENAME
 from txstore._s3_acl import is_public
-from txstore._s3_client import (
-    S3_BACKEND_ERRORS,
-    BucketCannedACL,
-    ObjectCannedACL,
-    S3Client,
-)
+from txstore._s3_client import S3_BACKEND_ERRORS, BucketCannedACL, ObjectCannedACL, S3Client
 from txstore._s3_errors import (
     found,
     is_s3_bucket_not_found,
@@ -64,15 +59,6 @@ logger.addHandler(logging.NullHandler())
 # verification only runs when the effective ACL is one of these.
 _PUBLIC_OBJECT_ACLS = frozenset({"public-read", "public-read-write"})
 
-
-def _changed_during_rewrite(message: str) -> str:
-    """Return the message of a metadata rewrite whose ETag condition was refused.
-
-    → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
-    """
-    return f"{message}: S3 object changed during metadata rewrite"
-
-
 # `DeleteObjects` accepts at most this many keys per request.
 _DELETE_BATCH_SIZE = 1000
 # Canned ACL of the history and lock objects unless `NO_ACL` → STORAGE.md#s3-acl-rules.
@@ -80,6 +66,14 @@ RESERVED_ACL: ObjectCannedACL = "private"
 
 _BUCKET_ACL_CHOICES: frozenset[str] = frozenset(get_args(BucketCannedACL))
 _OBJECT_ACL_CHOICES: frozenset[str] = frozenset(get_args(ObjectCannedACL))
+
+
+def _changed_during_rewrite(message: str) -> str:
+    """Return the message of a metadata rewrite whose ETag condition was refused.
+
+    → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+    """
+    return f"{message}: S3 object changed during metadata rewrite"
 
 
 def is_bucket_acl(value: str) -> TypeIs[BucketCannedACL]:
@@ -403,10 +397,9 @@ class StorageS3(FootmarkMixin, Storage):
     def _obj_get_reserved(self, rel: str) -> bytes | None:
         """Read the reserved root object `rel` directly; ``None`` when it is missing."""
         with s3_errors(f"Error reading S3 object {rel}"):
-            read = found(
-                lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))
+            return found(
+                lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))[0]
             )
-        return None if read is None else read[0]
 
     def _record_acl(self, full_key: str, acl: ObjectCannedACL | None) -> None:
         """Remember the canned ACL written to `full_key` in this transaction.

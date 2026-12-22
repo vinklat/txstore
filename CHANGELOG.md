@@ -12,7 +12,8 @@ release steps → [SETUP.md](SETUP.md#release).
 | Lock timeout cause | The acquire timeout names, and chains from, only a failed read or refused take-over that no later read retired, so a failed read followed by a successful one is no longer named → [STORAGE.md](STORAGE.md#locking). |
 | Conditional S3 metadata rewrite | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy only the version their HEAD read; an object whose content changed after the HEAD, including during a multipart rewrite, raises `StorageException` instead of being overwritten → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Lowercase S3 metadata keys | Breaking: S3 metadata keys are matched case-insensitively and written lowercase, so `delete_metadata_fields(path, ["Content-Hash"])` removes `content-hash`; `get_metadata` returns lowercase keys on an endpoint that keeps their case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| Kept S3 headers | A metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a non-`STANDARD` storage class, and the SSE-KMS key instead of resetting them, and the `MetadataTooLarge` fallback no longer reads the object and its ACL a second time → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| Kept S3 headers | A metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a non-`STANDARD` storage class, and the SSE-KMS key instead of resetting them → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| Single-read size-limit fallback | The `MetadataTooLarge` fallback no longer reads the object and its ACL a second time → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 
 ## 0.1.6 - 2026-12-20
 

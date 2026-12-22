@@ -61,7 +61,8 @@ def is_s3_not_found(exc: BaseException) -> bool:
 def found[R](call: Callable[[], R]) -> R | None:
     """Return what `call` returns, or None when it fails with an S3 not-found error.
 
-    Any other error propagates unchanged → `is_s3_not_found`.
+    Any other error propagates unchanged → `is_s3_not_found`. `call` itself never returns None, or
+    a success would read as missing.
     """
     try:
         return call()

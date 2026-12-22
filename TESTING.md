@@ -71,6 +71,7 @@ not copied here.
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
 | S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; metadata merge, removal, lowercase keys, header, storage-class, SSE-KMS, and ACL preservation; the multipart rewrite and its abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite condition | The HEAD's ETag on the copy, every multipart part, and the multipart completion; a write before the copy or the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures; a metadata rewrite's multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | Environment | Variable grammar, refusal messages naming the variable, unprefixed names ignored, secrets absent from logs. |
 | Digests | Streamed and in-memory digests, `get_digests` on every backend and in a transaction, normalization, and the comparison rules → [STORAGE.md](STORAGE.md#digests). |
 

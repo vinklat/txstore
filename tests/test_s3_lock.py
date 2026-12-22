@@ -20,7 +20,14 @@ from unittest.mock import patch
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.backends import backend_unavailable
-from helpers.s3 import client_error, expired_lock_body, s3_bucket, s3_storage
+from helpers.s3 import (
+    bare_if_match_only,
+    client_error,
+    expired_lock_body,
+    quoted_if_match_only,
+    s3_bucket,
+    s3_storage,
+)
 from helpers.storage import LOCK_FILENAME, put_then_fail
 
 from txstore import (
@@ -34,14 +41,12 @@ from txstore import (
 from txstore import _s3_lock as lock_mod
 from txstore._s3_lock import (
     _AcquireLog,
-    _bare_etag,
     _body_is_breakable,
     _conditional_write_lost,
     _delete,
     _LockObject,
     _read_state,
     _release,
-    _retry_bare_etag,
     _try_create,
     _try_steal_breakable,
     _try_take_over,
@@ -307,42 +312,12 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     assert not storage.exists(LOCK_FILENAME)
 
 
-def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
-
-    A bare value is re-quoted before the real call, so the test does not depend on how the S3
-    server parses ``If-Match``.
-    """
-
-    def call(**kwargs: Any) -> Any:
-        if_match = kwargs.get("IfMatch")
-        if if_match is not None:
-            if if_match.startswith('"'):
-                raise client_error("PreconditionFailed", 412)
-            kwargs["IfMatch"] = f'"{if_match}"'
-        return real(**kwargs)
-
-    return call
-
-
-def _quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
-
-    def call(**kwargs: Any) -> Any:
-        if_match = kwargs.get("IfMatch")
-        if if_match is not None and not if_match.startswith('"'):
-            raise client_error("InvalidArgument", 400)
-        return real(**kwargs)
-
-    return call
-
-
 @pytest.mark.parametrize(
     "endpoint",
     [
         pytest.param(lambda real: real, id="both-forms"),
-        pytest.param(_bare_if_match_only, id="bare-etag-only"),
-        pytest.param(_quoted_if_match_only, id="quoted-etag-only"),
+        pytest.param(bare_if_match_only, id="bare-etag-only"),
+        pytest.param(quoted_if_match_only, id="quoted-etag-only"),
     ],
 )
 def test_s3_lock_takeover_is_atomic_against_peer_breaker(
@@ -767,15 +742,6 @@ def _refuse_if_match(real: Callable[..., Any], error: ClientError) -> Callable[.
     return call
 
 
-@pytest.mark.parametrize(
-    ("etag", "bare"),
-    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None), ('"*"', None)],
-    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted", "wildcard"],
-)
-def test_s3_lock_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
-    assert _bare_etag(etag) == bare
-
-
 def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -785,10 +751,10 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
     client = storage._s3_client._client
     with (
         patch.object(
-            client, "put_object", side_effect=_bare_if_match_only(client.put_object)
+            client, "put_object", side_effect=bare_if_match_only(client.put_object)
         ) as put,
         patch.object(
-            client, "delete_object", side_effect=_bare_if_match_only(client.delete_object)
+            client, "delete_object", side_effect=bare_if_match_only(client.delete_object)
         ) as delete,
     ):
         with history_lock(storage):
@@ -1050,67 +1016,6 @@ def test_s3_lock_timeout_drops_a_read_failure_a_later_read_retired(
     assert "last lock read failed" not in str(raised.value)
     assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
     assert raised.value.__cause__ is refused
-
-
-@pytest.mark.parametrize(
-    ("etag", "error", "sent"),
-    [
-        ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
-        ("abc", client_error("PreconditionFailed", 412), ["abc"]),
-        ('""', client_error("PreconditionFailed", 412), ['""']),
-        ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
-        ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
-    ],
-    ids=[
-        "quoted-412-retried-bare",
-        "unquoted-412-once",
-        "empty-quoted-412-once",
-        "quoted-409-not-retried",
-        "quoted-404-not-retried",
-    ],
-)
-def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
-    etag: str, error: ClientError, sent: list[str]
-) -> None:
-    forms: list[str] = []
-
-    def refuse(form: str) -> None:
-        forms.append(form)
-        raise error
-
-    with pytest.raises(ClientError) as raised:
-        _retry_bare_etag(refuse, etag)
-    assert raised.value is error
-    assert forms == sent
-
-
-@pytest.mark.parametrize(
-    ("code", "status", "raised_error"),
-    [
-        ("InvalidArgument", 400, "first-412"),
-        ("RequestTimeout", 400, "retry"),
-        ("SlowDown", 503, "retry"),
-        ("NoSuchKey", 404, "retry"),
-    ],
-    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
-)
-def test_s3_lock_if_match_bare_retry_failure(code: str, status: int, raised_error: str) -> None:
-    """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
-    412 stands; any other failure of the retry, another 400 included, is raised."""
-    refused = client_error("PreconditionFailed", 412)
-    retry_error = client_error(code, status)
-    errors = [refused, retry_error]
-    forms: list[str] = []
-
-    def refuse(form: str) -> None:
-        forms.append(form)
-        raise errors[len(forms) - 1]
-
-    with pytest.raises(ClientError) as raised:
-        _retry_bare_etag(refuse, '"abc"')
-    assert raised.value is (refused if raised_error == "first-412" else retry_error)
-    assert raised.value.__context__ is None
-    assert forms == ['"abc"', "abc"]
 
 
 def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixture) -> None:

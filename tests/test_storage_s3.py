@@ -26,7 +26,15 @@ from botocore.exceptions import (
     ResponseStreamingError,
     SSLError,
 )
-from helpers.s3 import client_error, expired_lock_body, is_public, s3_bucket, s3_storage
+from helpers.s3 import (
+    bare_if_match_only,
+    client_error,
+    expired_lock_body,
+    is_public,
+    quoted_if_match_only,
+    s3_bucket,
+    s3_storage,
+)
 from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
 from urllib3.exceptions import ProtocolError
 
@@ -1081,12 +1089,12 @@ def _fail_rewrites(
     pending = list(errors)
     written: list[dict[str, str]] = []
 
-    def rewrite(src: Any, metadata: dict[str, str]) -> None:
+    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
         written.append(dict(metadata))
         error = pending.pop(0) if pending else None
         if error is not None:
             raise error
-        real(src, metadata)
+        real(src, metadata, **kwargs)
 
     monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
     return written
@@ -1229,6 +1237,61 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
     monkeypatch.setattr(boto, "complete_multipart_upload", guarded_complete)
 
 
+# Only `IfMatch` requests change: moto ignores the header, so the wrapper decides the 412.
+_IF_MATCH_REQUESTS = ("complete_multipart_upload",)
+
+
+def _if_match_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageS3,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
+) -> list[str]:
+    """Put `endpoint` in front of every `IfMatch` request; return the ``IfMatch`` values sent."""
+    boto = storage._s3_client._client
+    sent: list[str] = []
+    for name in _IF_MATCH_REQUESTS:
+        inner = endpoint(getattr(boto, name))
+
+        def call(inner: Callable[..., Any] = inner, **kwargs: Any) -> Any:
+            sent.append(kwargs["IfMatch"])
+            return inner(**kwargs)
+
+        monkeypatch.setattr(boto, name, call)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "forms"),
+    [
+        pytest.param(bare_if_match_only, ["quoted", "bare"], id="bare-etag-only"),
+        pytest.param(quoted_if_match_only, ["quoted"], id="quoted-etag-only"),
+    ],
+)
+def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
+    forms: list[str],
+) -> None:
+    """A 412 on the quoted ``IfMatch`` is retried bare, as Ceph RGW needs; nothing else is."""
+    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    etag = storage._s3_client.object_head(storage.bucket, "a.txt")["ETag"]
+    sent = _if_match_endpoint(monkeypatch, storage, endpoint)
+
+    storage.add_metadata("a.txt", {"new": "2"})
+
+    assert sent == [{"quoted": etag, "bare": etag.strip('"')}[form] for form in forms]
+    assert storage.get_metadata("a.txt") == {"old": "1", "new": "2"}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param(lambda real: real, id="both-forms"),
+        pytest.param(bare_if_match_only, id="bare-etag-only"),
+    ],
+)
 @pytest.mark.parametrize(
     ("large", "write_before"),
     [
@@ -1245,8 +1308,12 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
     write_before: str,
     call: Callable[[StorageS3], object],
     message: str,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
 ) -> None:
-    """The copy and the multipart commit carry the HEAD's ETag, so a concurrent write is kept."""
+    """The copy and the multipart commit carry the HEAD's ETag, so a concurrent write is kept.
+
+    The retry with the bare ETag names the version the HEAD read, so it is refused too.
+    """
     if large:
         monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     storage.put("a.txt", b"x", metadata={"old": "1"})
@@ -1273,6 +1340,7 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
             return complete(**kwargs)
 
         monkeypatch.setattr(client._client, "complete_multipart_upload", write_then_complete)
+    _if_match_endpoint(monkeypatch, storage, endpoint)
 
     with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:
         call(storage)

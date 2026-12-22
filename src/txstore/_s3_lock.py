@@ -4,7 +4,7 @@
 `LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
 step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A
 precondition refused against the quoted ETag is retried once with the bare one, which some endpoints
-require → [STORAGE.md](STORAGE.md#locking).
+require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ from txstore._s3_errors import (
     found,
     is_s3_access_denied,
     is_s3_conditional_conflict,
-    is_s3_invalid_argument,
     is_s3_not_found,
     is_s3_precondition_failed,
+    retry_bare_etag,
     s3_error_summary,
     s3_errors,
 )
@@ -223,48 +223,6 @@ def _conditional_write_lost(exc: ClientError) -> bool:
     return is_s3_precondition_failed(exc) or is_s3_conditional_conflict(exc) or is_s3_not_found(exc)
 
 
-def _bare_etag(etag: str) -> str | None:
-    """Return *etag* without its surrounding double quotes, or ``None`` when it has none.
-
-    An empty or ``"*"`` quoted ETag has no bare form: an empty ``If-Match`` that an endpoint
-    ignores, or the wildcard ``If-Match: *``, would match any version and make the retry
-    unconditional.
-    """
-    if len(etag) > 2 and etag[0] == etag[-1] == '"' and etag != '"*"':
-        return etag[1:-1]
-    return None
-
-
-def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
-    """Run the conditional *call* against *etag*, retrying a 412 once with the bare ETag.
-
-    Ceph RGW matches ``If-Match`` only against the bare ETag, while ``GetObject`` returns it
-    quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
-    s3s-based servers such as RustFS rejected an unquoted ``If-Match`` at header parsing with 400
-    ``InvalidArgument`` (rustfs/rustfs#1458); the first 412 then stands, so a lost race stays a
-    lost race.
-
-    Raises:
-        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with
-            ``InvalidArgument``; else the failure of the retry.
-    """
-    bare = _bare_etag(etag)
-    try:
-        return call(etag)
-    except ClientError as exc:
-        if bare is None or not is_s3_precondition_failed(exc):
-            raise
-        refused = exc
-    # Outside the handlers, so neither failure carries the other as its context.
-    try:
-        return call(bare)
-    except ClientError as exc:
-        if not is_s3_invalid_argument(exc):
-            raise
-        logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
-    raise refused
-
-
 def _try_create(lock: _LockObject, owner: str) -> str | None:
     """Create the lock object if absent.
 
@@ -352,7 +310,7 @@ def _try_take_over(
     body = _lock_body(owner)
     with s3_errors("Failed to take over history lock"):
         try:
-            new_etag = _retry_bare_etag(
+            new_etag = retry_bare_etag(
                 lambda form: lock.client.object_put_if_match(
                     lock.bucket, lock.key, body, lock.acl, form
                 ),
@@ -418,7 +376,7 @@ def _delete(lock: _LockObject, etag: str) -> bool:
     """Delete the lock object while it still matches *etag*.
 
     A precondition refused against the quoted ETag is retried with the bare one →
-    `_retry_bare_etag`.
+    `retry_bare_etag`.
 
     Returns:
         True when our own version was deleted; False when the object is gone already or now
@@ -430,7 +388,7 @@ def _delete(lock: _LockObject, etag: str) -> bool:
     """
     with s3_errors("Failed to release history lock"):
         try:
-            _retry_bare_etag(
+            retry_bare_etag(
                 lambda form: lock.client.object_delete_if_match(lock.bucket, lock.key, form),
                 etag,
             )

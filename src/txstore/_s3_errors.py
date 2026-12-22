@@ -1,7 +1,8 @@
-"""Shared S3 ``ClientError`` classifiers and the translation to `StorageException`."""
+"""S3 ``ClientError`` classifiers, the ETag-form retry, and the `StorageException` translation."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -9,6 +10,9 @@ from botocore.exceptions import ClientError
 
 from txstore._s3_client import S3_BACKEND_ERRORS
 from txstore.base import StorageException, StorageNotFoundException
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 _S3_NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _S3_BUCKET_NOT_FOUND_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
@@ -127,6 +131,48 @@ def is_s3_metadata_too_large(exc: ClientError) -> bool:
     """Return True iff *exc* refuses a metadata write over the S3 size limit."""
     code, _ = _code_and_status(exc)
     return code in _S3_METADATA_TOO_LARGE_CODES
+
+
+def _bare_etag(etag: str) -> str | None:
+    """Return *etag* without its surrounding double quotes, or ``None`` when it has none.
+
+    An empty or ``"*"`` quoted ETag has no bare form: an empty ``If-Match`` that an endpoint
+    ignores, or the wildcard ``If-Match: *``, would match any version and make the retry
+    unconditional.
+    """
+    if len(etag) > 2 and etag[0] == etag[-1] == '"' and etag != '"*"':
+        return etag[1:-1]
+    return None
+
+
+def retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
+    """Run the conditional *call* against *etag*, retrying a 412 once with the bare ETag.
+
+    Ceph RGW matches ``If-Match`` only against the bare ETag, while S3 responses return it
+    quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
+    s3s-based servers such as RustFS rejected an unquoted ``If-Match`` at header parsing with 400
+    ``InvalidArgument`` (rustfs/rustfs#1458); the first 412 then stands, so a lost race stays a
+    lost race → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+
+    Raises:
+        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with
+            ``InvalidArgument``; else the failure of the retry.
+    """
+    bare = _bare_etag(etag)
+    try:
+        return call(etag)
+    except ClientError as exc:
+        if bare is None or not is_s3_precondition_failed(exc):
+            raise
+        refused = exc
+    # Outside the handlers, so neither failure carries the other as its context.
+    try:
+        return call(bare)
+    except ClientError as exc:
+        if not is_s3_invalid_argument(exc):
+            raise
+        logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
+    raise refused
 
 
 @contextmanager

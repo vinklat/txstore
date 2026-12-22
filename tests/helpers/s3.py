@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from botocore.exceptions import ClientError
 
@@ -34,6 +35,36 @@ def client_error(code: str | None = None, status: int | None = None, op: str = "
     if status is not None:
         response["ResponseMetadata"] = {"HTTPStatusCode": status}
     return ClientError(response, op)  # type: ignore[arg-type]
+
+
+def bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
+
+    A bare value is re-quoted before the real call, so the test does not depend on how the S3
+    server parses ``If-Match``.
+    """
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None:
+            if if_match.startswith('"'):
+                raise client_error("PreconditionFailed", 412)
+            kwargs["IfMatch"] = f'"{if_match}"'
+        return real(**kwargs)
+
+    return call
+
+
+def quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None and not if_match.startswith('"'):
+            raise client_error("InvalidArgument", 400)
+        return real(**kwargs)
+
+    return call
 
 
 def is_public(storage: StorageS3, path: str) -> bool:

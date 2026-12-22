@@ -387,8 +387,7 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
-| ETag form | A take-over or release refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
-| Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
@@ -418,6 +417,14 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
   still revertable by walking back, minus whatever [Retention](#retention) has expired.
 - History append after commit, `save` after revert, and the forget-then-rewrite of a prune are not
   atomic with the footmark lifecycle → [ROADMAP.md](ROADMAP.md#known-deviations).
+
+## S3 conditional writes
+
+| Rule | Behavior |
+| -- | -- |
+| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag they were read with as `IfMatch`. |
+| ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
+| Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
 
 ## S3 ACL rules
 
@@ -466,7 +473,7 @@ that supplies the ETag, size, user metadata, and kept headers.
 | KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | KMS policy | A key policy that requires the custom context refuses the copy → `StorageException`. |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion. |
+| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion → [S3 conditional writes](#s3-conditional-writes). |
 | Condition failure | A HEAD without an ETag or content length, or a refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |

@@ -19,9 +19,9 @@ copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
 
 import botocore.session
 from boto3.s3.transfer import TransferConfig
@@ -151,6 +151,20 @@ def _kept_headers(head: Mapping[str, Any]) -> dict[str, Any]:
     if storage_class and storage_class != _DEFAULT_STORAGE_CLASS:
         params["StorageClass"] = storage_class
     return params
+
+
+class IfMatchRunner(Protocol):
+    """Runs a request conditional on an ETag (``IfMatch``), given as `call(etag)`.
+
+    The caller picks the ETag forms to try → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+    """
+
+    def __call__[T](self, call: Callable[[str], T], etag: str, /) -> T: ...
+
+
+def _send_once[T](call: Callable[[str], T], etag: str, /) -> T:
+    """Send the conditional *call* once, with *etag* as given."""
+    return call(etag)
 
 
 def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
@@ -484,11 +498,18 @@ class S3Client:
             acl=acl,
         )
 
-    def object_rewrite_metadata(self, src: MetadataSource, metadata: Mapping[str, str]) -> None:
+    def object_rewrite_metadata(
+        self,
+        src: MetadataSource,
+        metadata: Mapping[str, str],
+        *,
+        if_match: IfMatchRunner = _send_once,
+    ) -> None:
         """Replace the user metadata of `src` with `metadata`, keys lowercased.
 
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
-        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
+        carry `src.etag` as ``IfMatch``.
         """
         params: dict[str, Any] = {
             "Metadata": _lower_keys(metadata),
@@ -505,9 +526,11 @@ class S3Client:
                 **params,
             )
             return
-        self._multipart_self_copy(src, params)
+        self._multipart_self_copy(src, params, if_match)
 
-    def _multipart_self_copy(self, src: MetadataSource, params: Mapping[str, Any]) -> None:
+    def _multipart_self_copy(
+        self, src: MetadataSource, params: Mapping[str, Any], if_match: IfMatchRunner
+    ) -> None:
         """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
 
         Every part is conditional on `src.etag`, so no part reads a newer version, and so is the
@@ -535,12 +558,15 @@ class S3Client:
                     # An OSError, so callers' boto3-failure handling wraps it like any other.
                     raise OSError(f"S3 part {number} of {bucket}/{key} returned no ETag")
                 parts.append({"PartNumber": number, "ETag": etag})
-            self._client.complete_multipart_upload(
-                Bucket=bucket,
-                Key=key,
-                UploadId=upload_id,
-                MultipartUpload={"Parts": parts},
-                IfMatch=src.etag,
+            if_match(
+                lambda etag: self._client.complete_multipart_upload(
+                    Bucket=bucket,
+                    Key=key,
+                    UploadId=upload_id,
+                    MultipartUpload={"Parts": parts},
+                    IfMatch=etag,
+                ),
+                src.etag,
             )
         except BaseException:
             try:

@@ -192,14 +192,22 @@ def test_add_metadata_keeps_the_acl_a_staged_put_recorded(storage: StorageS3) ->
     assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        pytest.param(lambda s: s.add_metadata("a.txt", {"k": "v"}), id="add"),
+        pytest.param(lambda s: s.delete_metadata("a.txt"), id="clear"),
+        pytest.param(lambda s: s.delete_metadata_fields("a.txt", ["old"]), id="fields"),
+    ],
+)
 @pytest.mark.parametrize("default", [None, "private"], ids=["no-default", "private-default"])
-def test_add_metadata_outside_a_transaction_keeps_a_public_acl(
-    moto_server: str, default: ObjectCannedACL | None
+def test_metadata_rewrite_outside_a_transaction_keeps_a_public_acl(
+    moto_server: str, default: ObjectCannedACL | None, rewrite: Callable[[StorageS3], object]
 ) -> None:
     """Outside a transaction no commit copy re-applies the ACL, so the rewrite must keep it."""
     with s3_bucket(moto_server, default_acl=default) as storage:
-        storage.put("a.txt", b"x", acl="public-read")
-        storage.add_metadata("a.txt", {"k": "v"})
+        storage.put("a.txt", b"x", metadata={"old": "1"}, acl="public-read")
+        rewrite(storage)
 
         assert is_public(storage, "a.txt")
 

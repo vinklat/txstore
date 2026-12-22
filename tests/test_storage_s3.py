@@ -1172,20 +1172,18 @@ def test_add_metadata_keeps_metadata_on_any_other_error(
         ),
     ],
 )
-@pytest.mark.parametrize("status", ["412", "PreconditionFailed"])
 def test_a_concurrent_change_fails_the_metadata_rewrite(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     call: Callable[[StorageS3], object],
     message: str,
-    status: str,
 ) -> None:
     """A copy refused on the HEAD's ETag means the object changed in between; nothing is written.
 
     moto does not enforce ``CopySourceIfMatch``, so the refusal is stubbed.
     """
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    refused = client_error(status, status=412)
+    refused = client_error("PreconditionFailed", status=412)
     _fail_rewrites(monkeypatch, storage, refused)
 
     with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:

@@ -1196,6 +1196,53 @@ def test_a_concurrent_change_fails_the_metadata_rewrite(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
+def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: StorageS3) -> None:
+    """Refuse a copy whose ``CopySourceIfMatch`` is not the source's current ETag, as S3 does.
+
+    moto ignores the condition, so without this a rewrite of a changed object would succeed.
+    """
+    boto = storage._s3_client._client
+    for name, op in (("copy_object", "CopyObject"), ("upload_part_copy", "UploadPartCopy")):
+        real = getattr(boto, name)
+
+        def guarded(real: Any = real, op: str = op, **kwargs: Any) -> Any:
+            source = kwargs["CopySource"]
+            current = boto.head_object(Bucket=source["Bucket"], Key=source["Key"])["ETag"]
+            if kwargs["CopySourceIfMatch"] != current:
+                raise client_error("PreconditionFailed", status=412, op=op)
+            return real(**kwargs)
+
+        monkeypatch.setattr(boto, name, guarded)
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["copy", "multipart"])
+def test_a_write_between_head_and_copy_fails_the_metadata_rewrite(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool
+) -> None:
+    """The copy carries the HEAD's ETag, so a concurrent write is neither lost nor spliced."""
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    _enforce_copy_source_if_match(monkeypatch, storage)
+    client = storage._s3_client
+    read_source = client.object_metadata_source
+
+    def read_then_concurrent_write(*args: Any, **kwargs: Any) -> Any:
+        src = read_source(*args, **kwargs)
+        client.object_put(storage.bucket, "a.txt", b"y", metadata={"other": "2"})
+        return src
+
+    monkeypatch.setattr(client, "object_metadata_source", read_then_concurrent_write)
+
+    with pytest.raises(StorageException, match="changed during") as exc_info:
+        storage.add_metadata("a.txt", {"new": "3"})
+
+    assert type(exc_info.value) is StorageException
+    assert storage.get_metadata("a.txt") == {"other": "2"}
+    assert storage.get("a.txt") == b"y"
+    assert client._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
+
+
 def test_add_metadata_merges_keys_case_insensitively(storage: StorageS3) -> None:
     storage.put("a.txt", b"x")
     storage.add_metadata("a.txt", {"foo": "1"})

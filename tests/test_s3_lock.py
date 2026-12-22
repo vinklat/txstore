@@ -794,44 +794,49 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
         assert if_matches[0] == f'"{if_matches[1]}"'
 
 
-@pytest.mark.parametrize("bare_status", [400, 503], ids=["bare-400-keeps-lock", "bare-503-retried"])
-def test_s3_lock_release_after_a_quoted_412(
-    storage: StorageS3,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    bare_status: int,
-) -> None:
-    """A release whose quoted ETag is refused: a 400 on the bare retry leaves the lock, a 503
-    retries the release, which then deletes it."""
-    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
+def _release_after_a_quoted_412(
+    storage: StorageS3, bare_error: ClientError
+) -> tuple[str, list[str]]:
+    """Release our own lock while ``DeleteObject`` refuses the quoted ETag with 412 and the bare one
+    with *bare_error*, then lets any later delete through; return the ETag and the forms sent."""
     etag = _try_create(_lock(storage), owner="me")
     assert etag is not None
     client = storage._s3_client._client
     real_delete = client.delete_object
     forms: list[str] = []
 
-    def refuse_once(**kwargs: Any) -> Any:
+    def refuse_twice(**kwargs: Any) -> Any:
         forms.append(kwargs["IfMatch"])
         if len(forms) == 1:
             raise client_error("PreconditionFailed", 412)
         if len(forms) == 2:
-            code = "InvalidArgument" if bare_status == 400 else "SlowDown"
-            raise client_error(code, bare_status)
+            raise bare_error
         return real_delete(**kwargs)
 
-    with (
-        patch.object(client, "delete_object", side_effect=refuse_once),
-        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
-    ):
+    with patch.object(client, "delete_object", side_effect=refuse_twice):
         _release(_lock(storage), etag, owner="me")
+    return etag, forms
 
-    if bare_status == 400:
-        assert forms == [etag, etag.strip('"')]
-        assert "changed version" in caplog.text
-        assert storage.exists(LOCK_FILENAME)
-    else:
-        assert forms == [etag, etag.strip('"'), etag]
-        assert not storage.exists(LOCK_FILENAME)
+
+def test_s3_lock_release_keeps_the_lock_on_a_400_bare_retry(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 400 on the bare retry keeps the quoted 412: the version changed, so the lock stays."""
+    with caplog.at_level(logging.WARNING, logger="txstore._s3_lock"):
+        etag, forms = _release_after_a_quoted_412(storage, client_error("InvalidArgument", 400))
+    assert forms == [etag, etag.strip('"')]
+    assert "changed version" in caplog.text
+    assert storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_release_retries_after_a_503_bare_retry(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 503 on the bare retry is a failed delete: the release tries again and deletes the lock."""
+    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
+    etag, forms = _release_after_a_quoted_412(storage, client_error("SlowDown", 503))
+    assert forms == [etag, etag.strip('"'), etag]
+    assert not storage.exists(LOCK_FILENAME)
 
 
 def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
@@ -873,8 +878,9 @@ def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None
 
 
 _FAKE_CLOCK_READS = 1000
-# Refused take-over passes a timeout test waits through before passing the deadline.
-_REFUSED_PASSES = 10
+# Refused IfMatch puts a timeout test lets through before it passes the acquire deadline; a 412
+# costs two per pass (quoted, then bare), a 409 one.
+_REFUSED_PUTS = 10
 
 
 def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
@@ -900,31 +906,43 @@ def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) ->
 
 
 def test_s3_lock_refused_takeovers_wait_for_the_timeout(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Take-overs refused on every pass leave the acquire to its timeout, which names them."""
+    """Take-overs refused on every pass leave the acquire to its timeout, which names them.
+
+    The refusal is logged as a warning once per acquire, then at debug.
+    """
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     real_put = client.put_object
     refused: list[ClientError] = []
+    if_matches: list[str] = []
 
     def refuse(**kwargs: Any) -> Any:
         if "IfMatch" not in kwargs:
             return real_put(**kwargs)
+        if_matches.append(kwargs["IfMatch"])
         refused.append(client_error("PreconditionFailed", 412))
         raise refused[-1]
 
-    _time_out_when(monkeypatch, lambda: len(refused) >= _REFUSED_PASSES)
+    _time_out_when(monkeypatch, lambda: len(refused) >= _REFUSED_PUTS)
     with (
         patch.object(client, "put_object", side_effect=refuse),
+        caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"),
         pytest.raises(StorageLockTimeoutException) as raised,
     ):
         with history_lock(storage):
             pass  # pragma: no cover - every take-over is refused
 
-    assert len(refused) >= _REFUSED_PASSES
-    assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
+    assert len(refused) >= _REFUSED_PUTS
+    # The timeout names the ETag as read, the quoted form, not the bare retry.
+    assert f"last take-over refused: 412 PreconditionFailed (If-Match {if_matches[0]} as read)" in (
+        str(raised.value)
+    )
     assert raised.value.__cause__ is refused[-1]
+    levels = [r.levelno for r in caplog.records if "Take-over of S3 history lock" in r.getMessage()]
+    assert levels.count(logging.WARNING) == 1
+    assert logging.DEBUG in levels
 
 
 def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
@@ -934,16 +952,15 @@ def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     conflict = client_error("ConditionalRequestConflict", 409)
-    passes = _REFUSED_PASSES
     with patch.object(
         client, "put_object", side_effect=_refuse_if_match(client.put_object, conflict)
     ) as put:
-        _time_out_when(monkeypatch, lambda: _take_over_puts(put) >= passes)
+        _time_out_when(monkeypatch, lambda: _take_over_puts(put) >= _REFUSED_PUTS)
         with pytest.raises(StorageLockTimeoutException) as raised, history_lock(storage):
             pass  # pragma: no cover - every take-over conflicts
 
     # One put per pass: a 409 is not retried with the bare ETag.
-    assert _take_over_puts(put) == passes
+    assert _take_over_puts(put) == _REFUSED_PUTS
     assert "last take-over refused: 409 ConditionalRequestConflict" in str(raised.value)
     assert raised.value.__cause__ is conflict
 
@@ -1044,19 +1061,19 @@ def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
 
 
 @pytest.mark.parametrize(
-    ("retry_error", "keeps_first"),
+    ("code", "status", "raised_error"),
     [
-        (client_error("InvalidArgument", 400), True),
-        (client_error("SlowDown", 503), False),
-        (client_error("NoSuchKey", 404), False),
+        ("InvalidArgument", 400, "first-412"),
+        ("SlowDown", 503, "retry"),
+        ("NoSuchKey", 404, "retry"),
     ],
     ids=["bare-400-keeps-412", "bare-503-raised", "bare-404-raised"],
 )
-def test_s3_lock_if_match_keeps_the_412_when_the_bare_form_is_malformed(
-    retry_error: ClientError, keeps_first: bool
-) -> None:
-    """A 400 on the bare retry means the endpoint wants the quoted form: the 412 stands."""
+def test_s3_lock_if_match_bare_retry_failure(code: str, status: int, raised_error: str) -> None:
+    """A 400 on the bare retry means the endpoint wants the quoted form, so the first 412 stands;
+    any other failure of the retry is raised."""
     refused = client_error("PreconditionFailed", 412)
+    retry_error = client_error(code, status)
     errors = [refused, retry_error]
     forms: list[str] = []
 
@@ -1066,12 +1083,9 @@ def test_s3_lock_if_match_keeps_the_412_when_the_bare_form_is_malformed(
 
     with pytest.raises(ClientError) as raised:
         _retry_bare_etag(refuse, '"abc"')
-    assert raised.value is (refused if keeps_first else retry_error)
+    assert raised.value is (refused if raised_error == "first-412" else retry_error)
     assert raised.value.__context__ is None
     assert forms == ['"abc"', "abc"]
-
-
-_PRECONDITION = client_error("PreconditionFailed", 412)
 
 
 def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixture) -> None:
@@ -1080,7 +1094,7 @@ def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.DEBUG, logger="txstore._s3_lock"):
         for _ in range(3):
             acquire_log.read_failed(read_error)
-            acquire_log.take_over_refused('"e1"', _PRECONDITION)
+            acquire_log.take_over_refused('"e1"', client_error("PreconditionFailed", 412))
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
     assert any("Cannot read" in m for m in warnings)

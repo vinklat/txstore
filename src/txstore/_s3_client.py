@@ -159,7 +159,10 @@ def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class MetadataSource:
-    """One HEAD of an object, everything a metadata rewrite of it carries over.
+    """An object's HEAD and the canned ACL to set: everything a metadata rewrite of it needs.
+
+    `S3Client.object_metadata_source` builds it only from a HEAD that carries an ETag and a
+    content length.
 
     Attributes:
         bucket: Bucket.
@@ -175,8 +178,8 @@ class MetadataSource:
     key: str
     etag: str
     size: int
-    metadata: dict[str, str]
-    headers: dict[str, Any]
+    metadata: Mapping[str, str]
+    headers: Mapping[str, Any]
     acl: ObjectCannedACL | None
 
 
@@ -308,8 +311,8 @@ class S3Client:
         return self._s3.Object(bucket, key).get()["Body"]
 
     def object_get_metadata(self, bucket: str, key: str) -> dict[str, str]:
-        """Return the user metadata of `key`."""
-        return dict(self._client.head_object(Bucket=bucket, Key=key).get("Metadata", {}))
+        """Return the user metadata of `key`, keys lowercase as a rewrite writes them."""
+        return _lower_keys(self._client.head_object(Bucket=bucket, Key=key).get("Metadata", {}))
 
     def object_get_acl(self, bucket: str, key: str) -> list[GrantTypeDef]:
         """Return the ACL grants of `key`."""
@@ -457,15 +460,24 @@ class S3Client:
             key: Object key.
             acl: Canned ACL the rewrite sets; None keeps the object's group canned ACL, read
                 with one more request.
+
+        Raises:
+            OSError: If the HEAD carries no ETag, which the copy is conditional on, or no
+                content length, which picks the single or multipart copy; before the ACL read.
         """
         head = self.object_head(bucket, key)
+        etag, size = head.get("ETag"), head.get("ContentLength")
+        if not etag or size is None:
+            # An OSError, so callers' boto3-failure handling wraps it like any other.
+            missing = "ETag" if not etag else "content length"
+            raise OSError(f"S3 HEAD of {bucket}/{key} returned no {missing}")
         if acl is None:
             acl = canned_acl_from_grants(self.object_get_acl(bucket, key))
         return MetadataSource(
             bucket=bucket,
             key=key,
-            etag=str(head.get("ETag") or ""),
-            size=head.get("ContentLength", 0),
+            etag=etag,
+            size=size,
             metadata=_lower_keys(head.get("Metadata", {})),
             headers=_kept_headers(head),
             acl=acl,
@@ -477,9 +489,6 @@ class S3Client:
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
         """
-        if not src.etag:
-            # An empty If-Match would be ignored or refused, never a precondition.
-            raise OSError(f"S3 HEAD of {src.bucket}/{src.key} returned no ETag")
         params: dict[str, Any] = {
             "Metadata": _lower_keys(metadata),
             **src.headers,
@@ -497,7 +506,7 @@ class S3Client:
             return
         self._multipart_self_copy(src, params)
 
-    def _multipart_self_copy(self, src: MetadataSource, params: dict[str, Any]) -> None:
+    def _multipart_self_copy(self, src: MetadataSource, params: Mapping[str, Any]) -> None:
         """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
 
         Every part is conditional on `src.etag`, so no part reads a newer version.

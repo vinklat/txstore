@@ -134,6 +134,7 @@ def s3_errors(
     *,
     on_error: Callable[[], None] | None = None,
     not_found: str | None = None,
+    precondition_failed: str | None = None,
 ) -> Iterator[None]:
     """Raise a boto3 failure inside the block as `StorageException`, chained.
 
@@ -141,6 +142,8 @@ def s3_errors(
         message: Prefix of the raised message; the backend error follows it.
         on_error: Called before raising, e.g. to count the failure in metrics.
         not_found: When set, a not-found `ClientError` raises `StorageNotFoundException`
+            with this message instead.
+        precondition_failed: When set, a refused precondition (412) raises `StorageException`
             with this message instead.
 
     Raises:
@@ -153,4 +156,10 @@ def s3_errors(
             on_error()
         if not_found is not None and is_s3_not_found(exc):
             raise StorageNotFoundException(not_found) from exc
+        if (
+            precondition_failed is not None
+            and isinstance(exc, ClientError)
+            and is_s3_precondition_failed(exc)
+        ):
+            raise StorageException(precondition_failed) from exc
         raise StorageException(f"{message}: {exc}") from exc

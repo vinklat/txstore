@@ -249,6 +249,32 @@ def test_s3_errors_keeps_not_found_generic_unless_asked() -> None:
     assert type(exc_info.value) is StorageException
 
 
+def test_s3_errors_maps_a_refused_precondition_when_asked() -> None:
+    refused = client_error("PreconditionFailed", 412)
+    with (
+        pytest.raises(StorageException, match="^k changed$") as exc_info,
+        s3_errors("Error writing k", precondition_failed="k changed"),
+    ):
+        raise refused
+    assert type(exc_info.value) is StorageException
+    assert exc_info.value.__cause__ is refused
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(client_error("SlowDown", 503), id="other-client-error"),
+        pytest.param(OSError("reset"), id="os-error"),
+    ],
+)
+def test_s3_errors_keeps_other_failures_generic_with_precondition_failed(error: Exception) -> None:
+    with (
+        pytest.raises(StorageException, match="^Error writing k: "),
+        s3_errors("Error writing k", precondition_failed="k changed"),
+    ):
+        raise error
+
+
 def test_s3_errors_lets_other_exceptions_through() -> None:
     with pytest.raises(KeyError), s3_errors("Error reading k"):
         raise KeyError("not a backend failure")

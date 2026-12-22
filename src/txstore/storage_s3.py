@@ -30,7 +30,6 @@ from txstore._s3_acl import is_public
 from txstore._s3_client import (
     S3_BACKEND_ERRORS,
     BucketCannedACL,
-    MetadataSource,
     ObjectCannedACL,
     S3Client,
 )
@@ -38,7 +37,6 @@ from txstore._s3_errors import (
     found,
     is_s3_bucket_not_found,
     is_s3_metadata_too_large,
-    is_s3_precondition_failed,
     s3_errors,
 )
 from txstore._s3_lock import s3_lock
@@ -65,6 +63,15 @@ logger.addHandler(logging.NullHandler())
 # Object canned ACLs that grant world-readable access. Post-PUT public
 # verification only runs when the effective ACL is one of these.
 _PUBLIC_OBJECT_ACLS = frozenset({"public-read", "public-read-write"})
+
+
+def _changed_during_rewrite(message: str) -> str:
+    """Return the message of a metadata rewrite whose ETag condition was refused.
+
+    → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+    """
+    return f"{message}: S3 object changed during metadata rewrite"
+
 
 # `DeleteObjects` accepts at most this many keys per request.
 _DELETE_BATCH_SIZE = 1000
@@ -613,26 +620,23 @@ class StorageS3(FootmarkMixin, Storage):
         acl = None if acl is None else parse_object_acl(acl)
         full_key = self._metadata_target(path)
 
-        new = {k.lower(): v for k, v in metadata.items()}
-
-        def merge_or_replace(src: MetadataSource) -> None:
+        logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(metadata), full_key, acl)
+        message = f"Error writing metadata {path}"
+        with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
+            src = self._s3_client.object_metadata_source(self.bucket, full_key, acl)
             try:
-                self._s3_client.object_rewrite_metadata(src, {**src.metadata, **new})
+                # The client lowercases the keys, so a new `Foo` replaces an existing `foo`.
+                self._s3_client.object_rewrite_metadata(src, {**src.metadata, **metadata})
             except ClientError as exc:
                 if not is_s3_metadata_too_large(exc):
                     raise
                 logger.warning(
                     "Merged metadata of %s exceeds the S3 limit; replacing it with keys %s",
                     path,
-                    sorted(new),
+                    sorted(metadata),
                 )
                 # The same source: no second HEAD or ACL read, and the same ETag condition.
-                self._s3_client.object_rewrite_metadata(src, new)
-
-        logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(new), full_key, acl)
-        self._rewrite_metadata(
-            f"Error writing metadata {path}", path, full_key, acl, merge_or_replace
-        )
+                self._s3_client.object_rewrite_metadata(src, metadata)
         # Recorded once the rewrite landed, and only an explicit ACL: unlike a content write, a
         # rewrite without `acl` keeps the key's sidecar entry, whichever write recorded it
         # → [STORAGE.md](STORAGE.md#s3-acl-rules).
@@ -659,64 +663,23 @@ class StorageS3(FootmarkMixin, Storage):
         """Remove every metadata field from `path`."""
         logger.debug("S3 delete all metadata in %s...", path)
         full_key = self._metadata_target(path)
-        self._rewrite_metadata(
-            f"Error deleting metadata {path}",
-            path,
-            full_key,
-            None,
-            lambda src: self._s3_client.object_rewrite_metadata(src, {}),
-        )
+        message = f"Error deleting metadata {path}"
+        with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
+            src = self._s3_client.object_metadata_source(self.bucket, full_key)
+            self._s3_client.object_rewrite_metadata(src, {})
 
     def delete_metadata_fields(self, path: str, keys: builtins.list[str]) -> None:
-        """Remove the named metadata `keys` from `path`; absent keys are ignored."""
+        """Remove the named metadata `keys` from `path`, in any case; absent keys are ignored."""
         logger.debug("S3 delete metadata %s in %s...", keys, path)
         if not keys:
             return
         full_key = self._metadata_target(path)
         drop = {key.lower() for key in keys}
-        self._rewrite_metadata(
-            f"Error deleting metadata {path}",
-            path,
-            full_key,
-            None,
-            lambda src: self._s3_client.object_rewrite_metadata(
-                src, {k: v for k, v in src.metadata.items() if k not in drop}
-            ),
-        )
-
-    def _rewrite_metadata(
-        self,
-        message: str,
-        path: str,
-        full_key: str,
-        acl: ObjectCannedACL | None,
-        rewrite: Callable[[MetadataSource], None],
-    ) -> None:
-        """Read `full_key` once and run `rewrite` on it.
-
-        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
-
-        Args:
-            message: Prefix of a raised `StorageException`.
-            path: Path the messages name.
-            full_key: Object key.
-            acl: Canned ACL to set; None keeps the object's group canned ACL.
-            rewrite: The rewrite of the source, conditional on its ETag.
-
-        Raises:
-            StorageException: If the object changed after it was read (412), or on any other
-                backend failure; the metadata is then unchanged.
-        """
-        with s3_errors(message):
-            src = self._s3_client.object_metadata_source(self.bucket, full_key, acl)
-            try:
-                rewrite(src)
-            except ClientError as exc:
-                if not is_s3_precondition_failed(exc):
-                    raise
-                raise StorageException(
-                    f"{message}: S3 object {path} changed during metadata rewrite"
-                ) from exc
+        message = f"Error deleting metadata {path}"
+        with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
+            src = self._s3_client.object_metadata_source(self.bucket, full_key)
+            kept = {k: v for k, v in src.metadata.items() if k not in drop}
+            self._s3_client.object_rewrite_metadata(src, kept)
 
     # =========================================================================
     # Object Operations - Copy/Move

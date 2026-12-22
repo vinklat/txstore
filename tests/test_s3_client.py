@@ -6,10 +6,10 @@ import io
 import logging
 import os
 import uuid
-from collections.abc import Callable, Iterator
-from dataclasses import replace
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -378,7 +378,7 @@ def _rewrite(
     client: S3Client,
     bucket: str,
     key: str,
-    transform: Callable[[dict[str, str]], dict[str, str]],
+    transform: Callable[[Mapping[str, str]], Mapping[str, str]],
     acl: ObjectCannedACL | None = None,
 ) -> None:
     src = client.object_metadata_source(bucket, key, acl)
@@ -500,12 +500,45 @@ def test_rewrite_is_conditional_on_the_head_etag(
     assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
 
 
-def test_rewrite_refuses_a_source_without_an_etag(client: S3Client, bucket: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "missing"),
+    [
+        pytest.param("ETag", "ETag", id="etag"),
+        pytest.param("ContentLength", "content length", id="size"),
+    ],
+)
+def test_metadata_source_refuses_a_head_without_etag_or_size(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, field: str, missing: str
+) -> None:
+    """The copy needs both, so the source fails before it spends an ACL read."""
     client.object_put(bucket, "k", b"x")
-    src = replace(client.object_metadata_source(bucket, "k"), etag="")
-    with pytest.raises(OSError, match="returned no ETag"):
-        client.object_rewrite_metadata(src, {"a": "1"})
-    assert client.object_get_metadata(bucket, "k") == {}
+    real_head = client._client.head_object
+
+    def head_without_field(**kwargs: Any) -> Any:
+        head = dict(real_head(**kwargs))
+        head.pop(field)
+        return head
+
+    monkeypatch.setattr(client._client, "head_object", head_without_field)
+    grants = _spy(monkeypatch, client, "get_object_acl")
+    with pytest.raises(OSError, match=f"returned no {missing}"):
+        client.object_metadata_source(bucket, "k")
+    assert grants == []
+
+
+def test_metadata_keys_read_lowercase_from_an_endpoint_that_keeps_their_case(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AWS lowercases keys; an endpoint that keeps their case reads and rewrites the same."""
+    client.object_put(bucket, "k", b"x")
+    real_head = client._client.head_object
+
+    def mixed_case_head(**kwargs: Any) -> Any:
+        return {**real_head(**kwargs), "Metadata": {"Mixed-Case": "1"}}
+
+    monkeypatch.setattr(client._client, "head_object", mixed_case_head)
+    assert client.object_get_metadata(bucket, "k") == {"mixed-case": "1"}
+    assert client.object_metadata_source(bucket, "k").metadata == {"mixed-case": "1"}
 
 
 def test_large_object_metadata_rewrite_uses_multipart_copy(

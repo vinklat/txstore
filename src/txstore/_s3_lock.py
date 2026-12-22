@@ -56,6 +56,13 @@ class _LockObject(NamedTuple):
     acl: ObjectCannedACL | None
 
 
+class _Refusal(NamedTuple):
+    """A refused take-over and its summary: status, code, and the ETag as read."""
+
+    exc: ClientError
+    summary: str
+
+
 class _AcquireLog:
     """Record the failed reads and refused take-overs that explain why one acquire still waits.
 
@@ -69,8 +76,7 @@ class _AcquireLog:
     def __init__(self, key: str) -> None:
         self._key = key
         self._read_failure: StorageException | None = None
-        # The refused write, and its status, code, and the ETag as read for the log and timeout.
-        self._refusal: tuple[ClientError, str] | None = None
+        self._refusal: _Refusal | None = None
         self._last_failure: Exception | None = None
         self._read_warned = False
         self._refusal_warned = False
@@ -87,19 +93,19 @@ class _AcquireLog:
         self._read_failure = self._last_failure = exc
         logger.log(level, "Cannot read S3 history lock %s (will retry): %s", self._key, exc)
 
-    def lock_read(self, *, breakable: bool) -> None:
+    def read_succeeded(self, *, breakable: bool) -> None:
         """Record a successful lock read; *breakable* is False for an absent or live lock."""
         self._read_failure = None
         if not breakable:
             self._refusal = None
-        self._last_failure = self._refusal[0] if self._refusal is not None else None
+        self._last_failure = self._refusal.exc if self._refusal is not None else None
 
     def take_over_refused(self, etag: str, exc: ClientError) -> None:
         """Record that the take-over against *etag*, the ETag as read, was refused with *exc*."""
         level = logging.DEBUG if self._refusal_warned else logging.WARNING
         self._refusal_warned = True
         summary = f"{s3_error_summary(exc)} (If-Match {etag} as read)"
-        self._refusal = (exc, summary)
+        self._refusal = _Refusal(exc, summary)
         self._last_failure = exc
         logger.log(
             level, "Take-over of S3 history lock %s refused (will retry): %s", self._key, summary
@@ -111,7 +117,7 @@ class _AcquireLog:
         if self._read_failure is not None:
             parts.append(f"last lock read failed: {self._read_failure}")
         if self._refusal is not None:
-            parts.append(f"last take-over refused: {self._refusal[1]}")
+            parts.append(f"last take-over refused: {self._refusal.summary}")
         return StorageLockTimeoutException("; ".join(parts), key=self._key)
 
 
@@ -393,14 +399,14 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
         acquire_log.read_failed(exc)
         return None
     if state is None:
-        acquire_log.lock_read(breakable=False)
+        acquire_log.read_succeeded(breakable=False)
         return None
     if state.body is not None and state.body.get("owner") == owner:
         # A retried write whose first attempt committed reads back as refused.
         logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
         return state.etag
     breakable = state.body is None or _body_is_breakable(state.body)
-    acquire_log.lock_read(breakable=breakable)
+    acquire_log.read_succeeded(breakable=breakable)
     if not breakable:
         return None
     taken = _try_take_over(

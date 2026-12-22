@@ -399,6 +399,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |
 | Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
+| Ignored bare ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
 
 ### Recording rules
 

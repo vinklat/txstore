@@ -393,7 +393,8 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
-| Timeout cause | The acquire timeout names the last failed read and the last refused take-over, and chains from the more recent of the two. |
+| Timeout cause | The acquire timeout names the last failed read and the last refused take-over that no later read retired, and chains from the more recent of the two. |
+| Retired failure | A successful read retires a failed read. A read finding the lock absent or live retires a refused take-over, which lost a race; a refusal the timeout names met a lock still breakable. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |

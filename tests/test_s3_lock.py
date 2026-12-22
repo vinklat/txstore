@@ -345,12 +345,17 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
     with (
         patched,
-        pytest.raises(StorageLockTimeoutException, match="Timed out acquiring history lock"),
+        pytest.raises(
+            StorageLockTimeoutException, match="Timed out acquiring history lock"
+        ) as raised,
     ):
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
 
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
+    # The next read found the peer's live lock, so the refusal was a lost race, not the reason.
+    assert "take-over refused" not in str(raised.value)
+    assert raised.value.__cause__ is None
 
 
 def test_s3_delete_lock_is_conditional(storage: StorageS3) -> None:
@@ -938,27 +943,31 @@ def test_s3_lock_conflicts_on_an_unchanged_etag_wait_for_the_timeout(
     assert raised.value.__cause__ is conflict
 
 
-@pytest.mark.parametrize("read_fails_first", [True, False], ids=["refusal-last", "read-last"])
-def test_s3_lock_timeout_chains_from_the_most_recent_failure(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, read_fails_first: bool
-) -> None:
-    """The timeout names both failures and chains from the later one."""
-    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
-    client = storage._s3_client._client
+def _fail_read(client: Any, failing: int) -> tuple[Callable[..., Any], dict[str, int]]:
+    """Wrap ``get_object`` to fail the *failing*-th lock read with a 503; also return the count."""
     real_get = client.get_object
-    refused = client_error("PreconditionFailed", 412)
-    failing_read = 1 if read_fails_first else 2
     reads = {"n": 0}
 
-    def get_failing_once(**kwargs: Any) -> Any:
+    def get(**kwargs: Any) -> Any:
         reads["n"] += 1
-        if reads["n"] == failing_read:
+        if reads["n"] == failing:
             raise client_error("SlowDown", 503)
         return real_get(**kwargs)
 
+    return get, reads
+
+
+def test_s3_lock_timeout_names_both_failures_and_chains_from_the_later(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take-over refused, then a failed read: the timeout names both and chains from the read."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    get, reads = _fail_read(client, failing=2)
     _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
     with (
-        patch.object(client, "get_object", side_effect=get_failing_once),
+        patch.object(client, "get_object", side_effect=get),
         patch.object(
             client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
         ),
@@ -969,11 +978,32 @@ def test_s3_lock_timeout_chains_from_the_most_recent_failure(
 
     assert "last lock read failed" in str(raised.value)
     assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
-    if read_fails_first:
-        assert raised.value.__cause__ is refused
-    else:
-        assert isinstance(raised.value.__cause__, StorageException)
-        assert "SlowDown" in str(raised.value.__cause__)
+    assert isinstance(raised.value.__cause__, StorageException)
+    assert "SlowDown" in str(raised.value.__cause__)
+
+
+def test_s3_lock_timeout_drops_a_read_failure_a_later_read_retired(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read followed by a successful one no longer explains the wait."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    get, reads = _fail_read(client, failing=1)
+    _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
+    with (
+        patch.object(client, "get_object", side_effect=get),
+        patch.object(
+            client, "put_object", side_effect=_refuse_if_match(client.put_object, refused)
+        ),
+        pytest.raises(StorageLockTimeoutException) as raised,
+    ):
+        with history_lock(storage):
+            pass  # pragma: no cover - every take-over is refused
+
+    assert "last lock read failed" not in str(raised.value)
+    assert "last take-over refused: 412 PreconditionFailed" in str(raised.value)
+    assert raised.value.__cause__ is refused
 
 
 @pytest.mark.parametrize(

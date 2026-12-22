@@ -5,8 +5,9 @@ passes before they reach this module.
 
 One `S3Client` per `StorageS3` instance holds a boto3 S3 service resource and exposes bucket and
 object calls by name. Errors surface as boto3 raises them (`ClientError`, `BotoCoreError`), plus
-an `OSError` for a malformed multipart response; callers catch `S3_BACKEND_ERRORS` and map them to
-`StorageException` → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
+an `OSError` for a HEAD without an ETag or content length or a malformed multipart response;
+callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
+→ [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
 Metadata rewrites copy an object onto itself with ``MetadataDirective="REPLACE"``, which resets
 system headers and the ACL unless they are passed again, so both are carried over from one HEAD

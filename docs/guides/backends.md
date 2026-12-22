@@ -63,8 +63,8 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   → [STORAGE.md](../../STORAGE.md#locking).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
-- Metadata keys are lowercase: keys passed in any case are lowercased, so `add_metadata` of `Foo`
-  replaces `foo` and `get_metadata` returns `foo` →
+- Metadata keys are lowercase: metadata rewrites lowercase keys passed in any case, so
+  `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns `foo` →
   [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics

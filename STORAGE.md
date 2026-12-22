@@ -28,7 +28,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
-| Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
+| Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS, with its case kept; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
 | `put(path, data, metadata=None, acl=None)` / `put_stream(...)` | Write bytes / stream with optional metadata and a backend ACL (`fs` octal mode → [VALIDATION.md](VALIDATION.md#filename-safety), `s3` canned ACL → [S3 ACL rules](#s3-acl-rules)). |
 | `put` metadata on `fs` | Best-effort: an xattr failure after the bytes are written is logged, not raised, and the object stays written. |
 | `put_stream` from a failing stream | → `StorageException` chained from the stream's error. |
@@ -454,7 +454,8 @@ that supplies the ETag, size, user metadata, and kept headers.
 
 | Rule | Behavior |
 | -- | -- |
-| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal, and `get_metadata` lowercases keys an endpoint returns in another case. |
+| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal. |
+| Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
@@ -462,10 +463,11 @@ that supplies the ETag, size, user metadata, and kept headers.
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. |
-| KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context, and a key policy that requires the custom one refuses the copy → `StorageException`. |
+| KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| KMS policy | A key policy that requires the custom context refuses the copy → `StorageException`. |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion. |
-| Condition failure | A HEAD without an ETag or content length, or a refused condition (412), → `StorageException` with the metadata unchanged. |
+| Condition failure | A HEAD without an ETag or content length, or a refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | That rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |

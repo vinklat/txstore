@@ -320,25 +320,29 @@ def _body_is_breakable(data: dict[str, object]) -> bool:
     return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
 
 
-def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str:
+def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str | ClientError:
     """Replace the lock body while it still matches *etag*.
 
     Returns:
-        The new ETag.
+        The new ETag, or the refusal when the write lost the race → `_conditional_write_lost`.
 
     Raises:
-        StorageException: On any failure, chained from it: a refused write the caller reads as a
-            lost race, or another failure, including the connection errors botocore reports as
-            ``BotoCoreError``.
+        StorageException: On any other failure, including the connection errors botocore reports
+            as ``BotoCoreError``.
     """
     body = _lock_body(owner)
     with s3_errors("Failed to take over history lock"):
-        new_etag = _retry_bare_etag(
-            lambda form: lock.client.object_put_if_match(
-                lock.bucket, lock.key, body, lock.acl, form
-            ),
-            etag,
-        )
+        try:
+            new_etag = _retry_bare_etag(
+                lambda form: lock.client.object_put_if_match(
+                    lock.bucket, lock.key, body, lock.acl, form
+                ),
+                etag,
+            )
+        except ClientError as exc:
+            if _conditional_write_lost(exc):
+                return exc
+            raise
     return _etag_or_drop(lock, new_etag)
 
 
@@ -379,13 +383,9 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
         return state.etag
     if state.body is not None and not _body_is_breakable(state.body):
         return None
-    try:
-        etag = _try_take_over(lock, owner, state.etag)
-    except StorageException as exc:
-        cause = exc.__cause__
-        if not (isinstance(cause, ClientError) and _conditional_write_lost(cause)):
-            raise
-        acquire_log.take_over_refused(state.etag, cause)
+    etag = _try_take_over(lock, owner, state.etag)
+    if isinstance(etag, ClientError):
+        acquire_log.take_over_refused(state.etag, etag)
         return None
     logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)
     return etag

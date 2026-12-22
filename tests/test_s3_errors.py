@@ -14,9 +14,9 @@ from helpers.s3 import client_error
 from txstore import StorageException, StorageNotFoundException
 from txstore._s3_errors import (
     is_s3_access_denied,
-    is_s3_bad_request,
     is_s3_bucket_not_found,
     is_s3_conditional_conflict,
+    is_s3_invalid_argument,
     is_s3_metadata_too_large,
     is_s3_not_found,
     is_s3_precondition_failed,
@@ -143,20 +143,20 @@ def test_access_denied_rejects_what_is_not_a_client_error() -> None:
     assert is_s3_access_denied(OSError("connection reset")) is False
 
 
-# --- bad request --------------------------------------------------------------------------------
+# --- invalid argument ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("code", ["400", "BadRequest", "InvalidArgument", "InvalidRequest"])
-def test_bad_request_accepts_every_malformed_request_code(code: str) -> None:
-    assert is_s3_bad_request(client_error(code)) is True
+def test_invalid_argument_accepts_its_code() -> None:
+    assert is_s3_invalid_argument(client_error("InvalidArgument", status=400)) is True
 
 
-def test_bad_request_accepts_a_400_status_whatever_the_code_says() -> None:
-    assert is_s3_bad_request(client_error("SomeVendorCode", status=400)) is True
-
-
-def test_bad_request_rejects_a_refused_precondition() -> None:
-    assert is_s3_bad_request(client_error("PreconditionFailed", status=412)) is False
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("RequestTimeout", 400), ("ExpiredToken", 400), ("", 400), ("PreconditionFailed", 412)],
+    ids=["request-timeout", "expired-token", "bare-400", "precondition"],
+)
+def test_invalid_argument_rejects_other_failures(code: str, status: int) -> None:
+    assert is_s3_invalid_argument(client_error(code, status=status)) is False
 
 
 @pytest.mark.parametrize(
@@ -176,7 +176,7 @@ def test_the_classifiers_are_mutually_exclusive_for_a_missing_key() -> None:
         is_s3_precondition_failed(missing),
         is_s3_conditional_conflict(missing),
         is_s3_access_denied(missing),
-        is_s3_bad_request(missing),
+        is_s3_invalid_argument(missing),
     ) == (True, False, False, False, False)
 
 

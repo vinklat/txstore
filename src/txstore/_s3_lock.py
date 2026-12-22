@@ -24,8 +24,8 @@ from botocore.exceptions import ClientError
 from txstore._s3_client import ObjectCannedACL, S3Client
 from txstore._s3_errors import (
     is_s3_access_denied,
-    is_s3_bad_request,
     is_s3_conditional_conflict,
+    is_s3_invalid_argument,
     is_s3_not_found,
     is_s3_precondition_failed,
     s3_error_summary,
@@ -244,8 +244,8 @@ def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     lost race.
 
     Raises:
-        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with a
-            400; else the failure of the retry.
+        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with
+            ``InvalidArgument``; else the failure of the retry.
     """
     bare = _bare_etag(etag)
     try:
@@ -258,7 +258,7 @@ def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     try:
         return call(bare)
     except ClientError as exc:
-        if not is_s3_bad_request(exc):
+        if not is_s3_invalid_argument(exc):
             raise
         logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
     raise refused

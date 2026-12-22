@@ -1088,14 +1088,15 @@ def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
     ("code", "status", "raised_error"),
     [
         ("InvalidArgument", 400, "first-412"),
+        ("RequestTimeout", 400, "retry"),
         ("SlowDown", 503, "retry"),
         ("NoSuchKey", 404, "retry"),
     ],
-    ids=["bare-400-keeps-412", "bare-503-raised", "bare-404-raised"],
+    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
 )
 def test_s3_lock_if_match_bare_retry_failure(code: str, status: int, raised_error: str) -> None:
-    """A 400 on the bare retry means the endpoint wants the quoted form, so the first 412 stands;
-    any other failure of the retry is raised."""
+    """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
+    412 stands; any other failure of the retry, another 400 included, is raised."""
     refused = client_error("PreconditionFailed", 412)
     retry_error = client_error(code, status)
     errors = [refused, retry_error]

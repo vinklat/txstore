@@ -667,8 +667,13 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
 
 
 def test_s3_lock_read_and_steal_of_an_absent_lock_return_none(storage: StorageS3) -> None:
+    """Finding the lock absent also retires an earlier refused take-over: it lost a race."""
+    acquire_log = _AcquireLog(LOCK_FILENAME)
+    acquire_log.take_over_refused('"e"', client_error("PreconditionFailed", 412))
     assert _read_state(_lock(storage)) is None
-    assert _try_steal_breakable(_lock(storage), "me", _AcquireLog(LOCK_FILENAME)) is None
+    assert _try_steal_breakable(_lock(storage), "me", acquire_log) is None
+    assert acquire_log.last_failure is None
+    assert "take-over refused" not in str(acquire_log.timeout_error(1))
 
 
 def test_s3_lock_read_without_an_etag_raises(storage: StorageS3) -> None:
@@ -878,6 +883,22 @@ def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None
         with history_lock(storage):
             assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
     assert vanished["done"]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("PreconditionFailed", 412), ("ConditionalRequestConflict", 409), ("NoSuchKey", 404)],
+)
+def test_s3_lock_takeover_reports_a_lost_race(storage: StorageS3, code: str, status: int) -> None:
+    """A take-over that lost the race hands its refusal to *on_lost* and returns ``None``."""
+    etag = _try_create(_lock(storage), owner="peer")
+    assert etag is not None
+    client = storage._s3_client._client
+    lost = client_error(code, status)
+    seen: list[ClientError] = []
+    with patch.object(client, "put_object", side_effect=_refuse_if_match(client.put_object, lost)):
+        assert _try_take_over(_lock(storage), "me", etag, seen.append) is None
+    assert seen == [lost]
 
 
 _FAKE_CLOCK_READS = 1000

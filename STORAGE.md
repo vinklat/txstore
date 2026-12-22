@@ -387,7 +387,8 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | A take-over or release refused with 412 against a quoted, non-empty ETag is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Refused take-over | Logged as a warning once per acquire. |
-| Take-over limit | 5 consecutive refusals with 412 or 404 against one unchanged ETag → `StorageException`, chained from the last; a lost race changes the ETag, so contention never reaches it. |
+| Take-over limit | 5 consecutive refusals with 412 or 404 against one unchanged ETag, still read on the next pass → `StorageException`, chained from the last; a lost race changes the ETag, so contention never reaches it. |
+| Limit order | The limit is judged after that read's own-body check, so a last refused write that committed is held, not abandoned. |
 | Take-over conflict | A 409 is a concurrent write: it neither counts toward nor resets the take-over limit. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |

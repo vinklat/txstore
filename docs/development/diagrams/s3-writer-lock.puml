@@ -15,15 +15,14 @@ loop until acquired, the acquire timeout, or the take-over limit
       Lock -> StorageS3 : StorageException (acquire aborted)
     else body carries this acquire's owner id
       Lock -> Lock : held: a replayed write whose first attempt committed
+    else breakable, and the take-over limit reached on this ETag
+      Lock -> StorageS3 : StorageException (take-over refused)
     else body missing, corrupt, or past TTL
       Lock -> S3Client : object_put_if_match(etag)
       S3Client -> Backend : PutObject IfMatch=<ETag>
       opt 412 on the quoted ETag
         Lock -> S3Client : object_put_if_match(bare etag)
         S3Client -> Backend : PutObject IfMatch=<bare ETag>
-      end
-      opt take-over limit reached (unchanged ETag)
-        Lock -> StorageS3 : StorageException (take-over refused)
       end
     end
   end

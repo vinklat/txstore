@@ -796,6 +796,39 @@ def test_s3_lock_endpoint_refusing_if_match_fails_fast(
     assert sum("Take-over of S3 history lock" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_s3_lock_adopts_a_last_refused_takeover_that_committed(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take-over that reaches the refusal limit but committed is held, not abandoned.
+
+    botocore replays a write whose response was lost, and the replay of a committed take-over
+    answers 412. Failing fast on that refusal left our own live body to block every writer for
+    the TTL.
+    """
+    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    quoted = {"puts": 0}
+
+    def commit_on_the_last_refusal(**kwargs: Any) -> Any:
+        if "IfMatch" not in kwargs:
+            return real_put(**kwargs)
+        if kwargs["IfMatch"].startswith('"'):
+            quoted["puts"] += 1
+            if quoted["puts"] == lock_mod.LOCK_TAKEOVER_REFUSALS:
+                real_put(**kwargs)  # commits; the response is lost and the replay refused
+        raise client_error("PreconditionFailed", 412)
+
+    with patch.object(client, "put_object", side_effect=commit_on_the_last_refusal):
+        with history_lock(storage):
+            assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+
+    assert quoted["puts"] == lock_mod.LOCK_TAKEOVER_REFUSALS
+    assert not storage.exists(LOCK_FILENAME)
+
+
 def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
     """A 403 on the take-over is no lost race: the acquire raises at once."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
@@ -1010,10 +1043,13 @@ def test_s3_lock_acquire_log_counts_refusals_of_one_unchanged_etag(
     acquire_log = _AcquireLog("k")
     for etag, exc in refusals:
         acquire_log.take_over_refused(etag, exc)
+    etag = refusals[-1][0]
     for _ in range(lock_mod.LOCK_TAKEOVER_REFUSALS - streak):
-        assert not acquire_log.refusals_exhausted()
-        acquire_log.take_over_refused(refusals[-1][0], _PRECONDITION)
-    assert acquire_log.refusals_exhausted()
+        assert not acquire_log.refusals_exhausted(etag)
+        acquire_log.take_over_refused(etag, _PRECONDITION)
+    assert acquire_log.refusals_exhausted(etag)
+    # A peer's write in between changes the ETag the next read sees.
+    assert not acquire_log.refusals_exhausted('"other"')
     assert f"{lock_mod.LOCK_TAKEOVER_REFUSALS} times" in str(acquire_log.refused_error())
 
 

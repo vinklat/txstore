@@ -108,15 +108,24 @@ class _AcquireLog:
             self._refusal_summary,
         )
 
-    def refusals_exhausted(self) -> bool:
-        """Return True once `LOCK_TAKEOVER_REFUSALS` refusals hit one unchanged ETag."""
-        return self._streak >= LOCK_TAKEOVER_REFUSALS
+    @property
+    def last_refusal(self) -> ClientError | None:
+        """The last refused take-over, which `refused_error` is raised from."""
+        return self._last_refusal
+
+    def refusals_exhausted(self, etag: str) -> bool:
+        """Return True once `LOCK_TAKEOVER_REFUSALS` refusals hit *etag*, the ETag as read now.
+
+        Judged on the read after the last refusal, so a refused write that committed is adopted
+        first, and a peer's write in between never trips the limit.
+        """
+        return self._streak >= LOCK_TAKEOVER_REFUSALS and etag == self._streak_etag
 
     def refused_error(self) -> StorageException:
         """The error that ends an acquire whose take-over the endpoint keeps refusing.
 
-        Raise it from `last_failure`: the limit is checked after every pass, so the refusal
-        that reached it is the most recent failure.
+        Raise it from `last_refusal`: a failed read may have come after the refusal that
+        reached the limit.
         """
         return StorageException(
             f"S3 endpoint refused the take-over of breakable history lock {self._key} "
@@ -180,8 +189,6 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
         etag = _try_steal_breakable(lock, owner, acquire_log)
         if etag is not None:
             break
-        if acquire_log.refusals_exhausted():
-            raise acquire_log.refused_error() from acquire_log.last_failure
         if time.monotonic() >= deadline:
             message = (
                 f"Timed out acquiring history lock {key} after {LOCK_ACQUIRE_TIMEOUT_S:.0f}s"
@@ -384,7 +391,8 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     Raises:
         StorageException: If the read is refused with a 403: no retry within the acquire timeout
             can clear it, as for a refused write. Also if the take-over fails for a reason other
-            than a lost race.
+            than a lost race, or if a breakable lock still carries the ETag that
+            `LOCK_TAKEOVER_REFUSALS` take-overs were refused against, chained from the last.
     """
     try:
         state = _read_state(lock)
@@ -402,6 +410,8 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
         return state.etag
     if state.body is not None and not _body_is_breakable(state.body):
         return None
+    if acquire_log.refusals_exhausted(state.etag):
+        raise acquire_log.refused_error() from acquire_log.last_refusal
     try:
         etag = _try_take_over(lock, owner, state.etag)
     except StorageException as exc:

@@ -12,7 +12,6 @@ import pickle
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, tzinfo
 from types import SimpleNamespace
 from typing import Any, Self
@@ -308,9 +307,48 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     assert not storage.exists(LOCK_FILENAME)
 
 
-@pytest.mark.parametrize("endpoint", ["both-forms", "bare-etag-only", "quoted-etag-only"])
+def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
+
+    A bare value is re-quoted before the real call, so the test does not depend on how the S3
+    server parses ``If-Match``.
+    """
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None:
+            if if_match.startswith('"'):
+                raise client_error("PreconditionFailed", 412)
+            kwargs["IfMatch"] = f'"{if_match}"'
+        return real(**kwargs)
+
+    return call
+
+
+def _quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None and not if_match.startswith('"'):
+            raise client_error("InvalidArgument", 400)
+        return real(**kwargs)
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param(lambda real: real, id="both-forms"),
+        pytest.param(_bare_if_match_only, id="bare-etag-only"),
+        pytest.param(_quoted_if_match_only, id="quoted-etag-only"),
+    ],
+)
 def test_s3_lock_takeover_is_atomic_against_peer_breaker(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, endpoint: str
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
 ) -> None:
     """A peer that acquires between our read and our write keeps its lock.
 
@@ -324,32 +362,26 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
     Before the conditional take-over this path deleted the peer's live lock and
     granted us the section, leaving two holders.
     """
-    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     real_read = lock_mod._read_state
-    injected = {"done": False}
+    reads = {"n": 0}
 
     def read_then_peer_takes_over(st: lock_mod._LockObject) -> object:
         state = real_read(st)
-        if state is not None and not injected["done"]:
-            injected["done"] = True
+        reads["n"] += 1
+        if state is not None and reads["n"] == 1:
             assert lock_mod._try_take_over(st, "peer", state.etag, _no_lost_race) is not None
-        return state  # deliberately stale ETag
+        return state  # deliberately stale ETag on the first read
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
+    # Time out right after the second read, whatever the runner's speed: that read finds the
+    # peer's live lock and retires our refused take-over.
+    _time_out_when(monkeypatch, lambda: reads["n"] >= 2)
     client = storage._s3_client._client
-    wrappers = {"bare-etag-only": _bare_if_match_only, "quoted-etag-only": _quoted_if_match_only}
-    wrap = wrappers.get(endpoint)
-    patched = (
-        patch.object(client, "put_object", side_effect=wrap(client.put_object))
-        if wrap is not None
-        else nullcontext()
-    )
 
     with (
-        patched,
+        patch.object(client, "put_object", side_effect=endpoint(client.put_object)),
         pytest.raises(
             StorageLockTimeoutException, match="Timed out acquiring history lock"
         ) as raised,
@@ -357,6 +389,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
         with history_lock(storage):
             pass  # pragma: no cover - the peer holds the lock
 
+    assert reads["n"] == 2
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
     # The next read found the peer's live lock, so the refusal was a lost race, not the reason.
     assert "take-over refused" not in str(raised.value)
@@ -711,36 +744,6 @@ def test_s3_lock_untaggable_create_raises_even_when_the_drop_fails(
 # --------------------------------------------------------------------------- #
 # ETag forms and refused take-overs (#31)
 # --------------------------------------------------------------------------- #
-
-
-def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
-
-    A bare value is re-quoted before the real call, so the test does not depend on how the S3
-    server parses ``If-Match``.
-    """
-
-    def call(**kwargs: Any) -> Any:
-        if_match = kwargs.get("IfMatch")
-        if if_match is not None:
-            if if_match.startswith('"'):
-                raise client_error("PreconditionFailed", 412)
-            kwargs["IfMatch"] = f'"{if_match}"'
-        return real(**kwargs)
-
-    return call
-
-
-def _quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
-
-    def call(**kwargs: Any) -> Any:
-        if_match = kwargs.get("IfMatch")
-        if if_match is not None and not if_match.startswith('"'):
-            raise client_error("InvalidArgument", 400)
-        return real(**kwargs)
-
-    return call
 
 
 def _take_over_puts(put: Any) -> int:

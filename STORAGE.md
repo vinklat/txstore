@@ -422,7 +422,7 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 
 | Rule | Behavior |
 | -- | -- |
-| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag they were read with as `IfMatch`. |
+| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's single copy and multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag they were read with as `IfMatch`. |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
 
@@ -473,7 +473,7 @@ that supplies the ETag, size, user metadata, and kept headers.
 | KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | KMS policy | A key policy that requires the custom context refuses the copy → `StorageException`. |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion → [S3 conditional writes](#s3-conditional-writes). |
+| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part guards the read, and `IfMatch` on the single copy and on the multipart completion guards the write → [S3 conditional writes](#s3-conditional-writes). |
 | Condition failure | A HEAD without an ETag or content length, or a refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |

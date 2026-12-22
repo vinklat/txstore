@@ -1205,11 +1205,16 @@ def test_a_head_without_etag_fails_the_metadata_rewrite(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
-def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: StorageS3) -> None:
+def _enforce_etag_conditions(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageS3,
+    during_copy: Callable[[], None] | None = None,
+) -> None:
     """Refuse a copy or completion whose ETag condition no longer holds, as S3 does.
 
-    moto ignores ``CopySourceIfMatch`` and ``IfMatch`` on completion, so without this a rewrite
-    of a changed object would succeed.
+    moto ignores ``CopySourceIfMatch`` and ``IfMatch``, so without this a rewrite of a changed
+    object would succeed. `during_copy` runs inside the single copy, after its source check and
+    before its destination check, as a write landing while S3 copies would.
     """
     boto = storage._s3_client._client
 
@@ -1224,6 +1229,11 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
             assert "CopySourceIfMatch" in kwargs, f"{op} sent no CopySourceIfMatch"
             source = kwargs["CopySource"]
             refuse_unless(kwargs["CopySourceIfMatch"], source["Bucket"], source["Key"], op)
+            if op == "CopyObject":
+                assert "IfMatch" in kwargs, "CopyObject sent no IfMatch"
+                if during_copy is not None:
+                    during_copy()
+                refuse_unless(kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], op)
             return real(**kwargs)
 
         monkeypatch.setattr(boto, name, guarded)
@@ -1238,7 +1248,7 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
 
 
 # Only `IfMatch` requests change: moto ignores the header, so the wrapper decides the 412.
-_IF_MATCH_REQUESTS = ("complete_multipart_upload",)
+_IF_MATCH_REQUESTS = ("copy_object", "complete_multipart_upload")
 
 
 def _if_match_endpoint(
@@ -1267,14 +1277,19 @@ def _if_match_endpoint(
         pytest.param(quoted_if_match_only, ["quoted"], id="quoted-etag-only"),
     ],
 )
+@pytest.mark.parametrize(
+    "large", [pytest.param(False, id="copy"), pytest.param(True, id="multipart")]
+)
 def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
     forms: list[str],
+    large: bool,
 ) -> None:
     """A 412 on the quoted ``IfMatch`` is retried bare, as Ceph RGW needs; nothing else is."""
-    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     storage.put("a.txt", b"x", metadata={"old": "1"})
     etag = storage._s3_client.object_head(storage.bucket, "a.txt")["ETag"]
     sent = _if_match_endpoint(monkeypatch, storage, endpoint)
@@ -1296,6 +1311,7 @@ def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
     ("large", "write_before"),
     [
         pytest.param(False, "copy", id="copy"),
+        pytest.param(False, "during", id="copy-commit"),
         pytest.param(True, "copy", id="multipart"),
         pytest.param(True, "complete", id="multipart-commit"),
     ],
@@ -1310,19 +1326,23 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
     message: str,
     endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
 ) -> None:
-    """The copy and the multipart commit carry the HEAD's ETag, so a concurrent write is kept.
+    """The copy's read and write and the multipart commit carry the HEAD's ETag.
+
+    So a write before the copy, while it runs, or before the commit is kept.
 
     The retry with the bare ETag names the version the HEAD read, so it is refused too.
     """
     if large:
         monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    _enforce_copy_source_if_match(monkeypatch, storage)
     client = storage._s3_client
 
     def concurrent_write() -> None:
         client.object_put(storage.bucket, "a.txt", b"y", metadata={"other": "2"})
 
+    _enforce_etag_conditions(
+        monkeypatch, storage, during_copy=concurrent_write if write_before == "during" else None
+    )
     if write_before == "copy":
         read_source = client.object_metadata_source
 
@@ -1332,7 +1352,7 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
             return src
 
         monkeypatch.setattr(client, "object_metadata_source", read_then_write)
-    else:
+    elif write_before == "complete":
         complete = client._client.complete_multipart_upload
 
         def write_then_complete(**kwargs: Any) -> Any:

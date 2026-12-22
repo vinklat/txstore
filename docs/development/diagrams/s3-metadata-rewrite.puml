@@ -9,7 +9,7 @@ S3Client -> Backend : GET ACL (when no explicit acl)
 S3Client --> StorageS3 : MetadataSource
 StorageS3 -> S3Client : object_rewrite_metadata(source, transformed)
 alt size < 5 GiB
-  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag
+  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
 else size >= 5 GiB
   S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
   loop 256 MiB ranges

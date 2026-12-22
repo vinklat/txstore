@@ -517,13 +517,19 @@ class S3Client:
             **_acl_args(src.acl),
         }
         if src.size < LARGE_OBJECT_THRESHOLD:
-            self._client.copy_object(
-                Bucket=src.bucket,
-                Key=src.key,
-                CopySource={"Bucket": src.bucket, "Key": src.key},
-                CopySourceIfMatch=src.etag,
-                MetadataDirective="REPLACE",
-                **params,
+            # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
+            # lands while the copy runs is not overwritten.
+            if_match(
+                lambda etag: self._client.copy_object(
+                    Bucket=src.bucket,
+                    Key=src.key,
+                    CopySource={"Bucket": src.bucket, "Key": src.key},
+                    CopySourceIfMatch=src.etag,
+                    IfMatch=etag,
+                    MetadataDirective="REPLACE",
+                    **params,
+                ),
+                src.etag,
             )
             return
         self._multipart_self_copy(src, params, if_match)

@@ -466,6 +466,7 @@ that supplies the ETag, size, user metadata, and kept headers.
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
+| In a transaction | The rewrite reads these from the staged copy, and S3 copies keep only content headers and the ACL, so the storage class, SSE-KMS key, and website redirect are lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |

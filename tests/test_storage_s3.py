@@ -1172,25 +1172,28 @@ _METADATA_VERBS = [
 
 
 @pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)
-def test_a_concurrent_change_fails_the_metadata_rewrite(
+def test_a_head_without_etag_fails_the_metadata_rewrite(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     call: Callable[[StorageS3], object],
     message: str,
 ) -> None:
-    """A copy refused on the HEAD's ETag means the object changed in between; nothing is written.
-
-    moto does not enforce ``CopySourceIfMatch``, so the refusal is stubbed.
-    """
+    """Without an ETag the copy cannot be conditional, so every verb refuses and writes nothing."""
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    refused = client_error("PreconditionFailed", status=412)
-    _fail_rewrites(monkeypatch, storage, refused)
+    boto = storage._s3_client._client
+    real_head = boto.head_object
 
-    with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:
+    def head_without_etag(**kwargs: Any) -> Any:
+        head = dict(real_head(**kwargs))
+        head.pop("ETag")
+        return head
+
+    monkeypatch.setattr(boto, "head_object", head_without_etag)
+
+    with pytest.raises(StorageException, match=f"{message} a.txt: .*returned no ETag") as exc_info:
         call(storage)
 
-    assert type(exc_info.value) is StorageException
-    assert exc_info.value.__cause__ is refused
+    assert isinstance(exc_info.value.__cause__, OSError)
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
@@ -1210,6 +1213,7 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
         real = getattr(boto, name)
 
         def guarded(real: Any = real, op: str = op, **kwargs: Any) -> Any:
+            assert "CopySourceIfMatch" in kwargs, f"{op} sent no CopySourceIfMatch"
             source = kwargs["CopySource"]
             refuse_unless(kwargs["CopySourceIfMatch"], source["Bucket"], source["Key"], op)
             return real(**kwargs)
@@ -1218,10 +1222,8 @@ def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: Stor
     complete = boto.complete_multipart_upload
 
     def guarded_complete(**kwargs: Any) -> Any:
-        if "IfMatch" in kwargs:
-            refuse_unless(
-                kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], "CompleteMultipartUpload"
-            )
+        assert "IfMatch" in kwargs, "CompleteMultipartUpload sent no IfMatch"
+        refuse_unless(kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], "CompleteMultipartUpload")
         return complete(**kwargs)
 
     monkeypatch.setattr(boto, "complete_multipart_upload", guarded_complete)
@@ -1276,6 +1278,9 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
         call(storage)
 
     assert type(exc_info.value) is StorageException
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, ClientError)
+    assert cause.response["ResponseMetadata"]["HTTPStatusCode"] == 412
     assert storage.get_metadata("a.txt") == {"other": "2"}
     assert storage.get("a.txt") == b"y"
     assert client._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []

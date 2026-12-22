@@ -509,7 +509,8 @@ class S3Client:
     def _multipart_self_copy(self, src: MetadataSource, params: Mapping[str, Any]) -> None:
         """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
 
-        Every part is conditional on `src.etag`, so no part reads a newer version.
+        Every part is conditional on `src.etag`, so no part reads a newer version, and so is the
+        completing request (``IfMatch``), so a write after the last part is not overwritten.
         """
         bucket, key, size = src.bucket, src.key, src.size
         upload_id = self._client.create_multipart_upload(Bucket=bucket, Key=key, **params)[
@@ -534,7 +535,11 @@ class S3Client:
                     raise OSError(f"S3 part {number} of {bucket}/{key} returned no ETag")
                 parts.append({"PartNumber": number, "ETag": etag})
             self._client.complete_multipart_upload(
-                Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
+                Bucket=bucket,
+                Key=key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+                IfMatch=src.etag,
             )
         except BaseException:
             try:

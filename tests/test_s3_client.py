@@ -558,6 +558,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     )
     src = client.object_metadata_source(bucket, "big")
     calls = _spy(monkeypatch, client, "upload_part_copy")
+    completes = _spy(monkeypatch, client, "complete_multipart_upload")
     client.object_rewrite_metadata(src, {**src.metadata, "b": "2"})
     assert [call["CopySourceRange"] for call in calls] == [
         f"bytes=0-{part - 1}",
@@ -565,6 +566,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
         f"bytes={2 * part}-{len(body) - 1}",
     ]
     assert {call["CopySourceIfMatch"] for call in calls} == {src.etag}
+    assert [call["IfMatch"] for call in completes] == [src.etag]
     assert client.object_get_metadata(bucket, "big") == {"a": "1", "b": "2"}
     assert client.object_get_stream(bucket, "big").read() == body
     head = _head(client, bucket, "big")

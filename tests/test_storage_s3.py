@@ -1195,42 +1195,76 @@ def test_a_concurrent_change_fails_the_metadata_rewrite(
 
 
 def _enforce_copy_source_if_match(monkeypatch: pytest.MonkeyPatch, storage: StorageS3) -> None:
-    """Refuse a copy whose ``CopySourceIfMatch`` is not the source's current ETag, as S3 does.
+    """Refuse a copy or completion whose ETag condition no longer holds, as S3 does.
 
-    moto ignores the condition, so without this a rewrite of a changed object would succeed.
+    moto ignores ``CopySourceIfMatch`` and ``IfMatch`` on completion, so without this a rewrite
+    of a changed object would succeed.
     """
     boto = storage._s3_client._client
+
+    def refuse_unless(etag: str | None, bucket: str, key: str, op: str) -> None:
+        if etag != boto.head_object(Bucket=bucket, Key=key)["ETag"]:
+            raise client_error("PreconditionFailed", status=412, op=op)
+
     for name, op in (("copy_object", "CopyObject"), ("upload_part_copy", "UploadPartCopy")):
         real = getattr(boto, name)
 
         def guarded(real: Any = real, op: str = op, **kwargs: Any) -> Any:
             source = kwargs["CopySource"]
-            current = boto.head_object(Bucket=source["Bucket"], Key=source["Key"])["ETag"]
-            if kwargs["CopySourceIfMatch"] != current:
-                raise client_error("PreconditionFailed", status=412, op=op)
+            refuse_unless(kwargs["CopySourceIfMatch"], source["Bucket"], source["Key"], op)
             return real(**kwargs)
 
         monkeypatch.setattr(boto, name, guarded)
+    complete = boto.complete_multipart_upload
+
+    def guarded_complete(**kwargs: Any) -> Any:
+        if "IfMatch" in kwargs:
+            refuse_unless(
+                kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], "CompleteMultipartUpload"
+            )
+        return complete(**kwargs)
+
+    monkeypatch.setattr(boto, "complete_multipart_upload", guarded_complete)
 
 
-@pytest.mark.parametrize("large", [False, True], ids=["copy", "multipart"])
-def test_a_write_between_head_and_copy_fails_the_metadata_rewrite(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool
+@pytest.mark.parametrize(
+    ("large", "write_before"),
+    [
+        pytest.param(False, "copy", id="copy"),
+        pytest.param(True, "copy", id="multipart"),
+        pytest.param(True, "complete", id="multipart-commit"),
+    ],
+)
+def test_a_concurrent_write_fails_the_metadata_rewrite(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool, write_before: str
 ) -> None:
-    """The copy carries the HEAD's ETag, so a concurrent write is neither lost nor spliced."""
+    """The copy and the multipart commit carry the HEAD's ETag, so a concurrent write is kept."""
     if large:
         monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     storage.put("a.txt", b"x", metadata={"old": "1"})
     _enforce_copy_source_if_match(monkeypatch, storage)
     client = storage._s3_client
-    read_source = client.object_metadata_source
 
-    def read_then_concurrent_write(*args: Any, **kwargs: Any) -> Any:
-        src = read_source(*args, **kwargs)
+    def concurrent_write() -> None:
         client.object_put(storage.bucket, "a.txt", b"y", metadata={"other": "2"})
-        return src
 
-    monkeypatch.setattr(client, "object_metadata_source", read_then_concurrent_write)
+    if write_before == "copy":
+        read_source = client.object_metadata_source
+
+        def read_then_write(*args: Any, **kwargs: Any) -> Any:
+            src = read_source(*args, **kwargs)
+            concurrent_write()
+            return src
+
+        monkeypatch.setattr(client, "object_metadata_source", read_then_write)
+    else:
+        complete = client._client.complete_multipart_upload
+
+        def write_then_complete(**kwargs: Any) -> Any:
+            concurrent_write()
+            return complete(**kwargs)
+
+        monkeypatch.setattr(client._client, "complete_multipart_upload", write_then_complete)
 
     with pytest.raises(StorageException, match="changed during") as exc_info:
         storage.add_metadata("a.txt", {"new": "3"})

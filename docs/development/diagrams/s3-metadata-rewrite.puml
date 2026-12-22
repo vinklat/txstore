@@ -15,7 +15,7 @@ else size >= 5 GiB
   loop 256 MiB ranges
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
-  S3Client -> Backend : CompleteMultipartUpload
+  S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
 end
 alt 412 PreconditionFailed
   S3Client --> StorageS3 : ClientError

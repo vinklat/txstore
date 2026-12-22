@@ -65,6 +65,11 @@ def _lock(storage: StorageS3) -> _LockObject:
     )
 
 
+def _no_lost_race(exc: ClientError) -> None:
+    """`_try_take_over`'s *on_lost* for a write that must not lose a race."""
+    pytest.fail(f"take-over unexpectedly lost the race: {exc}")
+
+
 def test_lock_constants_match_the_contract() -> None:
     """Behaviour tests override these to run fast, so only this pins the STORAGE.md values."""
     assert lock_mod.LOCK_TTL == timedelta(hours=12)
@@ -330,7 +335,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
         state = real_read(st)
         if state is not None and not injected["done"]:
             injected["done"] = True
-            lock_mod._try_take_over(st, "peer", state.etag)
+            assert lock_mod._try_take_over(st, "peer", state.etag, _no_lost_race) is not None
         return state  # deliberately stale ETag
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
@@ -518,7 +523,7 @@ def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: Storag
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
 
     with (
         patch.object(client, "delete_object", side_effect=down),
@@ -661,7 +666,7 @@ def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3)
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
             _try_create(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"')
+            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
     with (
         patch.object(client, "delete_object", side_effect=denied),
         pytest.raises(StorageException, match="Failed to release history lock"),

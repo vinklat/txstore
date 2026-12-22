@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import NamedTuple
 
 from botocore.exceptions import ClientError
@@ -327,11 +328,19 @@ def _body_is_breakable(data: dict[str, object]) -> bool:
     return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
 
 
-def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str | ClientError:
+def _try_take_over(
+    lock: _LockObject, owner: str, etag: str, on_lost: Callable[[ClientError], None]
+) -> str | None:
     """Replace the lock body while it still matches *etag*.
 
+    Args:
+        lock: The lock object.
+        owner: Owner id of this acquire.
+        etag: ETag the breakable body was read with.
+        on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
+
     Returns:
-        The new ETag, or the refusal when the write lost the race → `_conditional_write_lost`.
+        The new ETag, or ``None`` when the write lost the race.
 
     Raises:
         StorageException: On any other failure, including the connection errors botocore reports
@@ -348,7 +357,8 @@ def _try_take_over(lock: _LockObject, owner: str, etag: str) -> str | ClientErro
             )
         except ClientError as exc:
             if _conditional_write_lost(exc):
-                return exc
+                on_lost(exc)
+                return None
             raise
     return _etag_or_drop(lock, new_etag)
 
@@ -393,12 +403,12 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     acquire_log.lock_read(breakable=breakable)
     if not breakable:
         return None
-    etag = _try_take_over(lock, owner, state.etag)
-    if isinstance(etag, ClientError):
-        acquire_log.take_over_refused(state.etag, etag)
-        return None
-    logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)
-    return etag
+    taken = _try_take_over(
+        lock, owner, state.etag, partial(acquire_log.take_over_refused, state.etag)
+    )
+    if taken is not None:
+        logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)
+    return taken
 
 
 def _delete(lock: _LockObject, etag: str) -> bool:

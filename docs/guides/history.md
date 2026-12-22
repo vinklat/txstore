@@ -78,7 +78,8 @@ delete the object a waiter's `StorageLockTimeoutException.key` names (`.transact
 storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
 reserved names. A `StorageLockTimeoutException` naming a refused take-over usually means the lock
 stayed expired or corrupt while your S3 endpoint refused the conditional overwrite txstore uses to
-take it over; clear it as above. This repeats after every crash until the endpoint supports it.
+take it over; clear it as above. This recurs whenever a lock expires, until the endpoint enforces
+that conditional overwrite.
 
 ## Further reading
 

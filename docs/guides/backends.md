@@ -59,7 +59,8 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
-  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking).
+  on writes, `If-Match` on deletes) and matches or rejects an unquoted `If-Match`, never ignoring it
+  → [STORAGE.md](../../STORAGE.md#locking).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 

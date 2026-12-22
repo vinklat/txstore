@@ -9,6 +9,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | -- | -- |
 | Lock take-over on Ceph RGW | An expired S3 history lock is taken over, and released, on an endpoint that matches `IfMatch` only against the unquoted ETag; a 412 against the quoted ETag is retried once unquoted → [STORAGE.md](STORAGE.md#locking). |
 | Refused take-over | A refused take-over is logged as a warning once per acquire and named in the acquire timeout unless a later read found the lock absent or live → [STORAGE.md](STORAGE.md#locking). |
+| Lock timeout cause | The acquire timeout names, and chains from, only a failed read or refused take-over that no later read retired, so a failed read followed by a successful one is no longer named → [STORAGE.md](STORAGE.md#locking). |
 
 ## 0.1.6 - 2026-12-20
 

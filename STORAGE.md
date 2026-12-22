@@ -364,7 +364,8 @@ run (listing through the last footmark delete). `append` and `save` take no lock
 those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
 includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
 [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`.
+conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`,
+each matching or rejecting an unquoted ETag as well; a non-conforming endpoint → the table below.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -386,7 +387,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | A take-over or release refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
-| Malformed bare ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
@@ -394,7 +395,8 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
-| Timeout cause | The acquire timeout names the last failed read and the last refused take-over that no later read retired, and chains from the more recent of the two. |
+| Timeout cause | The acquire timeout names the last failed read and the last refused take-over that no later read retired. |
+| Timeout chain | The acquire timeout chains from the more recent of the failures it names. |
 | Retired read failure | A successful read retires a failed read. |
 | Retired refusal | A read finding the lock absent or live retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -404,7 +406,7 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 | Non-conforming endpoint | Effect |
 | -- | -- |
 | Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
-| Ignored bare ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
+| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
 
 ### Recording rules
 

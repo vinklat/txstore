@@ -85,6 +85,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
+| `s3` bucket features | Versioned and Object Lock buckets are outside txstore's design. |
 | `s3` consistency | Use an endpoint with strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
@@ -454,17 +455,18 @@ that supplies the ETag, size, user metadata, and kept headers.
 | Rule | Behavior |
 | -- | -- |
 | Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal, and `get_metadata` lowercases keys an endpoint returns in another case. |
-| Merge | `add_metadata` merges the new entries over the existing user metadata. |
-| Removal | `delete_metadata_fields` drops the named keys, ignoring absent ones and an empty list; `delete_metadata` drops every key. |
+| Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi); on S3 each is one HEAD and one conditional rewrite of the merged or reduced key set. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Not kept | Object Lock retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. Versioned and Object Lock buckets are outside txstore's design. |
+| Not kept | Object Lock retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. |
 | KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context, and a key policy that requires the custom one refuses the copy → `StorageException`. |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion; a HEAD without an ETag or content length, or a refused condition (412), → `StorageException` with the metadata unchanged. A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part, and `IfMatch` on the multipart completion. |
+| Condition failure | A HEAD without an ETag or content length, or a refused condition (412), → `StorageException` with the metadata unchanged. |
+| Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning; it reuses the HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the rewrite is a multipart copy in 256 MiB ranges; any failure aborts the upload → `StorageException`. |

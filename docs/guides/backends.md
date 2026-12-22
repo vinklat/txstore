@@ -63,13 +63,16 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   → [STORAGE.md](../../STORAGE.md#locking).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
+- Metadata keys are lowercase: keys passed in any case are lowercased, so `add_metadata` of `Foo`
+  replaces `foo` and `get_metadata` returns `foo` →
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics
 
 - Paths are confined to the root; `..` and symlinks out of the root are refused.
-- Metadata is stored in extended attributes, key `k` as `user.k`, so the keys you pass are the same
-  as on S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes
-  and removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
+- Metadata is stored in extended attributes, key `k` as `user.k`; keys keep their case, unlike on
+  S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes and
+  removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
 - `format()` is refused: remove the directory yourself.
 - `exists()` answers `False` for anything but a regular file, the root included, and reading a
   directory raises `StorageNotFoundException` → [STORAGE.md](../../STORAGE.md#backend-specifics).

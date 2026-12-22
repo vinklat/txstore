@@ -771,16 +771,57 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
         ) as put,
         patch.object(
             client, "delete_object", side_effect=_bare_if_match_only(client.delete_object)
-        ),
+        ) as delete,
     ):
         with history_lock(storage):
             assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
         # Release refused the quoted ETag too, and deleted our version with the bare one.
         assert not storage.exists(LOCK_FILENAME)
 
-    if_matches = [c.kwargs["IfMatch"] for c in put.call_args_list if "IfMatch" in c.kwargs]
-    assert len(if_matches) == 2
-    assert if_matches[0] == f'"{if_matches[1]}"'
+    for call in (put, delete):
+        if_matches = [c.kwargs["IfMatch"] for c in call.call_args_list if "IfMatch" in c.kwargs]
+        assert len(if_matches) == 2
+        assert if_matches[0] == f'"{if_matches[1]}"'
+
+
+@pytest.mark.parametrize("bare_status", [400, 503], ids=["bare-400-keeps-lock", "bare-503-retried"])
+def test_s3_lock_release_after_a_quoted_412(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    bare_status: int,
+) -> None:
+    """A release whose quoted ETag is refused: a 400 on the bare retry leaves the lock, a 503
+    retries the release, which then deletes it."""
+    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
+    etag = _try_create(_lock(storage), owner="me")
+    assert etag is not None
+    client = storage._s3_client._client
+    real_delete = client.delete_object
+    forms: list[str] = []
+
+    def refuse_once(**kwargs: Any) -> Any:
+        forms.append(kwargs["IfMatch"])
+        if len(forms) == 1:
+            raise client_error("PreconditionFailed", 412)
+        if len(forms) == 2:
+            code = "InvalidArgument" if bare_status == 400 else "SlowDown"
+            raise client_error(code, bare_status)
+        return real_delete(**kwargs)
+
+    with (
+        patch.object(client, "delete_object", side_effect=refuse_once),
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+    ):
+        _release(_lock(storage), etag, owner="me")
+
+    if bare_status == 400:
+        assert forms == [etag, etag.strip('"')]
+        assert "changed version" in caplog.text
+        assert storage.exists(LOCK_FILENAME)
+    else:
+        assert forms == [etag, etag.strip('"'), etag]
+        assert not storage.exists(LOCK_FILENAME)
 
 
 def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
@@ -828,6 +869,9 @@ _REFUSED_PASSES = 10
 
 def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
     """Pass the acquire deadline as soon as *done* holds, whatever the runner's speed.
+
+    It swaps the lock module's own ``time`` binding, not the global module: moto serves from
+    threads of this process, and a patched ``time.monotonic`` would stop their clock too.
 
     The clock fails the test after `_FAKE_CLOCK_READS` reads, so a *done* that never holds
     cannot spin the acquire forever.

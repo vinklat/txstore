@@ -737,8 +737,8 @@ def _refuse_if_match(real: Callable[..., Any], error: ClientError) -> Callable[.
 
 @pytest.mark.parametrize(
     ("etag", "bare"),
-    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None)],
-    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted"],
+    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None), ('"*"', None)],
+    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted", "wildcard"],
 )
 def test_s3_lock_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
     assert _bare_etag(etag) == bare

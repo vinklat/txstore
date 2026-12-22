@@ -5,7 +5,7 @@ participant S3Client
 database Backend
 
 StorageS3 -> Lock : _obj_lock() → s3_lock(client, bucket, key, _reserved_acl())
-loop until acquired, the acquire timeout, or the take-over limit
+loop until acquired or the acquire timeout
   Lock -> S3Client : object_put_if_absent(body {owner, expires_at})
   S3Client -> Backend : PutObject IfNoneMatch=*
   alt 412 / 409
@@ -15,8 +15,6 @@ loop until acquired, the acquire timeout, or the take-over limit
       Lock -> StorageS3 : StorageException (acquire aborted)
     else body carries this acquire's owner id
       Lock -> Lock : held: a replayed write whose first attempt committed
-    else breakable, and the take-over limit reached on this ETag
-      Lock -> StorageS3 : StorageException (take-over refused)
     else body missing, corrupt, or past TTL
       Lock -> S3Client : object_put_if_match(etag)
       S3Client -> Backend : PutObject IfMatch=<ETag>

@@ -382,14 +382,11 @@ conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout or the take-over limit. Any other error code, or a connection failure → `StorageException`. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | A take-over or release refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. A 400 on that retry keeps the 412, since the endpoint wants the quoted form. |
 | Refused take-over | Logged as a warning once per acquire. |
-| Take-over limit | 5 consecutive refusals with 412 or 404 against one unchanged ETag, still read on the next pass → `StorageException`, chained from the last; a lost race changes the ETag, so contention never reaches it. |
-| Limit order | The limit is judged after that read's own-body check, so a last refused write that committed is held, not abandoned. |
-| Take-over conflict | A 409 is a concurrent write: it neither counts toward nor resets the take-over limit. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |

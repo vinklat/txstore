@@ -304,14 +304,15 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
     assert not storage.exists(LOCK_FILENAME)
 
 
-@pytest.mark.parametrize("bare_only", [False, True], ids=["quoted-etag", "bare-etag-only"])
+@pytest.mark.parametrize("endpoint", ["both-forms", "bare-etag-only", "quoted-etag-only"])
 def test_s3_lock_takeover_is_atomic_against_peer_breaker(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, bare_only: bool
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
     """A peer that acquires between our read and our write keeps its lock.
 
     On an endpoint that refuses the quoted ETag, the bare-ETag retry still names our stale
-    version, so it is refused too (#31).
+    version, so it is refused too (#31). On one that rejects the bare form as malformed, the
+    lost race still waits instead of aborting the acquire.
 
     Deterministic stand-in for two waiters breaking the same stale lock. The
     injected peer takes the lock over after we have read it, so our own
@@ -335,14 +336,16 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
     client = storage._s3_client._client
-    endpoint = (
-        patch.object(client, "put_object", side_effect=_bare_if_match_only(client.put_object))
-        if bare_only
+    wrappers = {"bare-etag-only": _bare_if_match_only, "quoted-etag-only": _quoted_if_match_only}
+    wrap = wrappers.get(endpoint)
+    patched = (
+        patch.object(client, "put_object", side_effect=wrap(client.put_object))
+        if wrap is not None
         else nullcontext()
     )
 
     with (
-        endpoint,
+        patched,
         pytest.raises(StorageLockTimeoutException, match="Timed out acquiring history lock"),
     ):
         with history_lock(storage):
@@ -719,6 +722,18 @@ def _bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
     return call
 
 
+def _quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a boto3 call to reject an unquoted ``IfMatch`` as malformed with 400."""
+
+    def call(**kwargs: Any) -> Any:
+        if_match = kwargs.get("IfMatch")
+        if if_match is not None and not if_match.startswith('"'):
+            raise client_error("InvalidArgument", 400)
+        return real(**kwargs)
+
+    return call
+
+
 def _take_over_puts(put: Any) -> int:
     """Count the ``IfMatch`` puts a patched ``put_object`` received."""
     return sum("IfMatch" in c.kwargs for c in put.call_args_list)
@@ -1019,6 +1034,34 @@ def test_s3_lock_if_match_retries_only_a_412_on_a_quoted_etag(
         _retry_bare_etag(refuse, etag)
     assert raised.value is error
     assert forms == sent
+
+
+@pytest.mark.parametrize(
+    ("retry_error", "keeps_first"),
+    [
+        (client_error("InvalidArgument", 400), True),
+        (client_error("SlowDown", 503), False),
+        (client_error("NoSuchKey", 404), False),
+    ],
+    ids=["bare-400-keeps-412", "bare-503-raised", "bare-404-raised"],
+)
+def test_s3_lock_if_match_keeps_the_412_when_the_bare_form_is_malformed(
+    retry_error: ClientError, keeps_first: bool
+) -> None:
+    """A 400 on the bare retry means the endpoint wants the quoted form: the 412 stands."""
+    refused = client_error("PreconditionFailed", 412)
+    errors = [refused, retry_error]
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise errors[len(forms) - 1]
+
+    with pytest.raises(ClientError) as raised:
+        _retry_bare_etag(refuse, '"abc"')
+    assert raised.value is (refused if keeps_first else retry_error)
+    assert raised.value.__context__ is None
+    assert forms == ['"abc"', "abc"]
 
 
 _PRECONDITION = client_error("PreconditionFailed", 412)

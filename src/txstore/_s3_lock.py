@@ -23,6 +23,7 @@ from botocore.exceptions import ClientError
 from txstore._s3_client import ObjectCannedACL, S3Client
 from txstore._s3_errors import (
     is_s3_access_denied,
+    is_s3_bad_request,
     is_s3_conditional_conflict,
     is_s3_not_found,
     is_s3_precondition_failed,
@@ -269,9 +270,12 @@ def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
 
     Ceph RGW matches ``If-Match`` only against the bare ETag, while ``GetObject`` returns it
     quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
+    An endpoint that accepts only the quoted form may refuse the bare one with a 400; the first
+    412 then stands, so a lost race stays a lost race.
 
     Raises:
-        ClientError: Any non-412 failure at once, else the failure of the last attempt.
+        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with a
+            400; else the failure of the retry.
     """
     bare = _bare_etag(etag)
     try:
@@ -279,8 +283,15 @@ def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     except ClientError as exc:
         if bare is None or not is_s3_precondition_failed(exc):
             raise
-    # Outside the handler, so a failed retry does not carry the first 412 as its context.
-    return call(bare)
+        refused = exc
+    # Outside the handlers, so neither failure carries the other as its context.
+    try:
+        return call(bare)
+    except ClientError as exc:
+        if not is_s3_bad_request(exc):
+            raise
+        logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
+    raise refused
 
 
 def _try_create(lock: _LockObject, owner: str) -> str | None:

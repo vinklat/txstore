@@ -16,6 +16,7 @@ _S3_PRECONDITION_CODES = frozenset({"412", "PreconditionFailed"})
 _S3_CONFLICT_CODES = frozenset({"409", "ConditionalRequestConflict"})
 _S3_METADATA_TOO_LARGE_CODES = frozenset({"MetadataTooLarge"})
 _S3_ACCESS_DENIED_CODES = frozenset({"403", "AccessDenied", "Forbidden"})
+_S3_BAD_REQUEST_CODES = frozenset({"400", "BadRequest", "InvalidArgument", "InvalidRequest"})
 
 
 def _code_and_status(exc: ClientError) -> tuple[str, int | None]:
@@ -96,6 +97,16 @@ def is_s3_access_denied(exc: BaseException | None) -> bool:
         return False
     code, http = _code_and_status(exc)
     return code in _S3_ACCESS_DENIED_CODES or http == 403
+
+
+def is_s3_bad_request(exc: ClientError) -> bool:
+    """Return True iff *exc* refuses the request itself as malformed (HTTP 400).
+
+    Accepts the status whatever ``Code`` says, like the conditional-write classifiers: endpoints
+    name a header they cannot parse with differing codes.
+    """
+    code, http = _code_and_status(exc)
+    return code in _S3_BAD_REQUEST_CODES or http == 400
 
 
 def is_s3_metadata_too_large(exc: ClientError) -> bool:

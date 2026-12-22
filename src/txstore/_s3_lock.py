@@ -228,8 +228,9 @@ def _retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
 
     Ceph RGW matches ``If-Match`` only against the bare ETag, while ``GetObject`` returns it
     quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
-    An endpoint that accepts only the quoted form may refuse the bare one with a 400; the first
-    412 then stands, so a lost race stays a lost race.
+    s3s-based servers such as RustFS rejected an unquoted ``If-Match`` at header parsing with 400
+    ``InvalidArgument`` (rustfs/rustfs#1458); the first 412 then stands, so a lost race stays a
+    lost race.
 
     Raises:
         ClientError: Any non-412 failure at once; the first 412 when the retry is refused with a

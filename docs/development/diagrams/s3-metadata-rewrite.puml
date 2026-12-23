@@ -29,6 +29,9 @@ else size >= 5 GiB
 end
 alt rewrite succeeds
   S3Client --> StorageS3 : done
+else tag read or CreateMultipartUpload fails (multipart only)
+  S3Client --> StorageS3 : error, nothing written, no upload to abort
+  StorageS3 -> StorageS3 : StorageException
 else the copy, a part, or the completion fails, a 412 left standing included
   S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)
   S3Client --> StorageS3 : error

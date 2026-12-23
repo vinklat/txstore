@@ -21,7 +21,7 @@ else size >= 5 GiB
 end
 alt copy succeeds
   S3Client --> StorageS3 : canned ACL the copy set
-else HEAD (no ETag or size → OSError), ACL read, or tag read fails
+else HEAD (no ETag or size → OSError), ACL read, tag read, or CreateMultipartUpload fails
   S3Client --> StorageS3 : error, nothing written, no upload to abort
 else the copy, a part, or the completion fails
   S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)

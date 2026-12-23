@@ -58,18 +58,18 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 - `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket; `format()` and
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
-- Transaction copies are the copies a transaction makes: the backup a `put`, `delete`, `copy`,
-  `move`, or metadata call takes of an existing object, the staged copy a metadata call then
-  changes, and the copies of commit and revert. They, `copy`, and `move` keep the metadata, content
-  headers, website redirect, server-side encryption (SSE-S3, or SSE-KMS with its key but not a
-  custom encryption context), tags, and a storage class other than `STANDARD`, `GLACIER`, or
-  `DEEP_ARCHIVE`; a copy of an object encrypted with a customer-provided key (SSE-C) fails with
-  `StorageException`, and so does any copy of a `GLACIER` or `DEEP_ARCHIVE` object not yet restored,
-  those of commit and revert included. A restored `GLACIER` or `DEEP_ARCHIVE` object, copied or
-  given new metadata by `add_metadata`, `delete_metadata`, or `delete_metadata_fields`, lands in the
-  bucket's default class. At or above 5 GiB they, and the three metadata calls, also need
-  `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags →
-  [STORAGE.md](../../STORAGE.md#s3-copies).
+- Transaction copies are the copies a transaction makes: the backup a `put`, `put_stream`,
+  `transfer`, `delete`, `copy`, `move`, or metadata call takes of an existing object, the staged
+  copy a metadata call then changes, and the copies of commit and revert. They, `copy`, and `move`
+  keep the metadata, content headers, website redirect, server-side encryption (SSE-S3, or SSE-KMS
+  with its key but not a custom encryption context), tags, and a storage class other than
+  `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`; a copy of an object encrypted with a customer-provided
+  key (SSE-C) fails with `StorageException`, and so does any copy of a `GLACIER` or `DEEP_ARCHIVE`
+  object not yet restored, those of commit and revert included. A restored `GLACIER` or
+  `DEEP_ARCHIVE` object, copied or given new metadata by `add_metadata`, `delete_metadata`, or
+  `delete_metadata_fields`, lands in the bucket's default class. At or above 5 GiB they, and the
+  three metadata calls, also need `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source
+  has tags → [STORAGE.md](../../STORAGE.md#s3-copies).
 - At or above 5 GiB, tags that encode to more than 2 KiB are written in a second request once a copy
   or metadata call has copied the object, so it is briefly untagged; mind bucket policies, lifecycle
   rules, or replication filtered by tags. If that request fails, for example without

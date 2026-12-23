@@ -73,10 +73,11 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   - an ignored part-copy source check can mix two versions of an object of 5 GiB or more into a
     copy, move, or transaction copy, and, with an ignored completion condition, into a metadata
     call.
-- `copy`, `move`, and transaction copies keep the metadata, content and storage headers, tags, and a
-  storage class other than `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`; an object in one of those three
-  lands in the bucket's default class. At or above 5 GiB they, and `add_metadata`,
-  `delete_metadata`, and `delete_metadata_fields`, also need `s3:GetObjectTagging`, and
+- `copy`, `move`, and transaction copies keep the metadata, content headers, website redirect,
+  server-side encryption settings, tags, and a storage class other than `STANDARD`, `GLACIER`, or
+  `DEEP_ARCHIVE`. A restored `GLACIER` or `DEEP_ARCHIVE` object, copied or given new metadata by
+  `add_metadata`, `delete_metadata`, or `delete_metadata_fields`, lands in the bucket's default
+  class. At or above 5 GiB they, and the three metadata calls, also need `s3:GetObjectTagging`, and
   `s3:PutObjectTagging` when the source has tags → [STORAGE.md](../../STORAGE.md#s3-copies).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
@@ -85,10 +86,11 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
   another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
-  changes the source; that call's metadata or destination is unchanged, so retry it. A failed commit
-  may already have applied other objects → [STORAGE.md](../../STORAGE.md#failure-semantics). An
-  endpoint that ignores the conditions above can miss such a change →
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
+  changes the source while they read it; that call's metadata or destination is unchanged, so retry
+  it. A failed commit may already have applied other objects →
+  [STORAGE.md](../../STORAGE.md#failure-semantics). An endpoint that ignores the conditions above
+  can miss such a change → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites),
+  [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics
 

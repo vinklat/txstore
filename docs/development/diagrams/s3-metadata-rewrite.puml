@@ -16,7 +16,7 @@ alt size < 5 GiB
 else size >= 5 GiB
   S3Client -> Backend : GET tagging
   S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL, tags)
-  loop 256 MiB ranges
+  loop ranges of 256 MiB or more
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
@@ -25,6 +25,7 @@ else size >= 5 GiB
   end
 end
 opt 412 left standing, a part copy's included
+  S3Client -> Backend : AbortMultipartUpload (multipart only)
   S3Client --> StorageS3 : 412
   StorageS3 -> StorageS3 : StorageException (changed during rewrite)
 end

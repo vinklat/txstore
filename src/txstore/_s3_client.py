@@ -69,6 +69,8 @@ GIB = MIB * KIB
 LARGE_OBJECT_THRESHOLD = 5 * GIB
 # Part size of a multipart copy; small enough to finish within the read timeout.
 MULTIPART_COPY_PART_SIZE = 256 * MIB
+# Most parts S3 accepts in one multipart upload.
+MULTIPART_MAX_PARTS = 10_000
 
 _TIMEOUT_S = 60
 _POOL_SIZE = 10
@@ -245,6 +247,15 @@ def _write_params(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any
     and `S3Client._multipart_copy` adds them.
     """
     return {"Metadata": dict(metadata), **src.content_headers, **_copy_params(src)}
+
+
+def _copy_part_size(size: int) -> int:
+    """Return the range size of a multipart copy of `size` bytes.
+
+    `MULTIPART_COPY_PART_SIZE`, grown when the source would need more than
+    `MULTIPART_MAX_PARTS` parts → [STORAGE.md](STORAGE.md#s3-copies).
+    """
+    return max(MULTIPART_COPY_PART_SIZE, -(-size // MULTIPART_MAX_PARTS))
 
 
 class _IfMatchArgs(TypedDict, total=False):
@@ -621,7 +632,7 @@ class S3Client:
         *,
         if_match: IfMatchRunner | None,
     ) -> None:
-        """Copy large `src` to `dst_key` in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
+        """Copy large `src` to `dst_key` in `_copy_part_size` ranges; abort on any failure.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a
         single copy keeps, the source's tags included, read with one more request. Every part
@@ -638,8 +649,9 @@ class S3Client:
         ]
         try:
             parts: list[CompletedPartTypeDef] = []
-            for number, start in enumerate(range(0, src.size, MULTIPART_COPY_PART_SIZE), start=1):
-                end = min(start + MULTIPART_COPY_PART_SIZE, src.size) - 1
+            part_size = _copy_part_size(src.size)
+            for number, start in enumerate(range(0, src.size, part_size), start=1):
+                end = min(start + part_size, src.size) - 1
                 response = self._client.upload_part_copy(
                     Bucket=dst_bucket,
                     Key=dst_key,

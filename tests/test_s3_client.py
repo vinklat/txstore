@@ -567,6 +567,41 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     assert canned_acl_from_grants(client.object_get_acl(bucket, "big")) == "public-read"
 
 
+@pytest.mark.parametrize(
+    ("size", "part_size"),
+    [
+        pytest.param(5 * _s3_client.GIB, 256 * _s3_client.MIB, id="threshold"),
+        pytest.param(10_000 * 256 * _s3_client.MIB, 256 * _s3_client.MIB, id="at-part-limit"),
+        pytest.param(10_000 * 256 * _s3_client.MIB + 1, 256 * _s3_client.MIB + 1, id="over"),
+        pytest.param(5 * 1024 * _s3_client.GIB, 549_755_814, id="5-tib"),
+    ],
+)
+def test_multipart_copy_ranges_grow_to_fit_the_part_limit(size: int, part_size: int) -> None:
+    """S3 refuses part 10,001, so a source above 10,000 default ranges gets larger ones."""
+    assert _s3_client._copy_part_size(size) == part_size
+    assert -(-size // part_size) <= _s3_client.MULTIPART_MAX_PARTS
+
+
+def test_multipart_copy_over_the_part_limit_copies_larger_ranges(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the limit patched to two parts, a three-range source is copied in two."""
+    part = 5 * _s3_client.MIB
+    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+    monkeypatch.setattr(_s3_client, "MULTIPART_COPY_PART_SIZE", part)
+    monkeypatch.setattr(_s3_client, "MULTIPART_MAX_PARTS", 2)
+    body = b"x" * (part * 2) + b"tail"
+    client.object_put(bucket, "big", body)
+    calls = _spy(monkeypatch, client, "upload_part_copy")
+    client.object_copy(bucket, "big", bucket, "dst")
+    half = (len(body) + 1) // 2
+    assert [call["CopySourceRange"] for call in calls] == [
+        f"bytes=0-{half - 1}",
+        f"bytes={half}-{len(body) - 1}",
+    ]
+    assert client.object_get_stream(bucket, "dst").read() == body
+
+
 # Both large-object operations share one multipart routine; a copy completes unconditionally.
 _LARGE_OPS = [
     pytest.param(

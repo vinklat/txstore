@@ -471,13 +471,14 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the bucket default. |
 | Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed: a copy in its class would be archived, failing every later copy of it, a commit or revert included. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
-| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it; a later change leaves the copy with the version the HEAD read → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
 | Condition failure | A refused condition (412) → `StorageException` naming the changed source, with the destination unchanged. |
 | Copy failure | Any other error → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
+| Large-object ranges | A source that would need more than S3's 10,000 parts is copied in equal larger ranges that fit them. |
 | Large-object metadata | The multipart copy passes the user metadata and content headers again. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm`, so an additional checksum may be lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |

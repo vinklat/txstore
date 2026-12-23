@@ -1236,18 +1236,25 @@ _COPY_VERBS = [
 
 
 @pytest.mark.parametrize("call", _COPY_VERBS)
-def test_a_head_without_etag_fails_the_copy_before_any_write(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: Callable[[StorageS3], object]
+@pytest.mark.parametrize(
+    ("field", "missing"), [("ETag", "ETag"), ("ContentLength", "content length")]
+)
+def test_an_incomplete_head_fails_the_copy_before_any_write(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    field: str,
+    missing: str,
 ) -> None:
     """A move's delete leg never runs, so its source survives."""
     storage.put("a.txt", b"x")
     patch_head(
         monkeypatch,
         storage._s3_client._client,
-        lambda head: {k: v for k, v in head.items() if k != "ETag"},
+        lambda head: {k: v for k, v in head.items() if k != field},
     )
 
-    with pytest.raises(StorageException, match="a.txt -> b.txt: .*returned no ETag"):
+    with pytest.raises(StorageException, match=f"a.txt -> b.txt: .*returned no {missing}"):
         call(storage)
 
     monkeypatch.undo()

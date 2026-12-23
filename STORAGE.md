@@ -474,13 +474,14 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
+| Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
-| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
+| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before the copy writes anything; staging steps already taken → [Lifecycle](#lifecycle). |
 | Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
 | Copy failure | Any other error → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
-| Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
-| Large-object ranges | A source that would need more than S3's 10,000 parts of 256 MiB is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
+| Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
+| Large-object ranges | 256 MiB; a source that would need more than S3's 10,000 parts of that size is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
 | Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |

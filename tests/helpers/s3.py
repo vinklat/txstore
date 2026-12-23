@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from botocore.exceptions import ClientError
 
 from txstore import BucketCannedACL, ObjectCannedACL, StorageS3
@@ -65,6 +66,14 @@ def quoted_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
         return real(**kwargs)
 
     return call
+
+
+def patch_head(
+    monkeypatch: pytest.MonkeyPatch, boto: Any, edit: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    """Make `boto.head_object` return `edit` of a copy of the real HEAD, as another endpoint's."""
+    real = boto.head_object
+    monkeypatch.setattr(boto, "head_object", lambda **kwargs: edit(dict(real(**kwargs))))
 
 
 def is_public(storage: StorageS3, path: str) -> bool:

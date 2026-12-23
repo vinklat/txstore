@@ -31,6 +31,7 @@ from helpers.s3 import (
     client_error,
     expired_lock_body,
     is_public,
+    patch_head,
     quoted_if_match_only,
     s3_bucket,
     s3_storage,
@@ -1215,15 +1216,11 @@ def test_a_head_without_etag_fails_the_metadata_rewrite(
 ) -> None:
     """Without an ETag the copy cannot be conditional, so every verb refuses and writes nothing."""
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    boto = storage._s3_client._client
-    real_head = boto.head_object
-
-    def head_without_etag(**kwargs: Any) -> Any:
-        head = dict(real_head(**kwargs))
-        head.pop("ETag")
-        return head
-
-    monkeypatch.setattr(boto, "head_object", head_without_etag)
+    patch_head(
+        monkeypatch,
+        storage._s3_client._client,
+        lambda head: {k: v for k, v in head.items() if k != "ETag"},
+    )
 
     with pytest.raises(StorageException, match=f"{message} a.txt: .*returned no ETag") as exc_info:
         call(storage)
@@ -1360,9 +1357,8 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
 ) -> None:
     """The copy's read and write and the multipart commit carry the HEAD's ETag.
 
-    So a write before the copy, while it runs, or before the commit is kept.
-
-    The retry with the bare ETag names the version the HEAD read, so it is refused too.
+    A write before the copy, while it runs, or before the commit is kept; the retry with the bare
+    ETag names the version the HEAD read, so it is refused too.
     """
     if large:
         monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)

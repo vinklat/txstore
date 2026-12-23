@@ -9,13 +9,12 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
 from botocore.loaders import create_loader
-from helpers.s3 import client_error
+from helpers.s3 import client_error, patch_head
 
 from txstore import ObjectCannedACL, _s3_client
 from txstore._s3_client import (
@@ -469,12 +468,7 @@ def test_rewrite_sends_no_standard_storage_class(
 ) -> None:
     """An endpoint naming the default class in its HEAD gets none back; moto names none."""
     client.object_put(bucket, "k", b"x")
-    real_head = client._client.head_object
-
-    def head_with_standard_class(**kwargs: Any) -> Any:
-        return {**real_head(**kwargs), "StorageClass": "STANDARD"}
-
-    monkeypatch.setattr(client._client, "head_object", head_with_standard_class)
+    patch_head(monkeypatch, client._client, lambda head: {**head, "StorageClass": "STANDARD"})
     copies = _spy(monkeypatch, client, "copy_object")
     _rewrite(client, bucket, "k", lambda _: {"a": "1"})
     assert "StorageClass" not in copies[0]
@@ -519,14 +513,9 @@ def test_metadata_source_refuses_a_head_without_etag_or_size(
 ) -> None:
     """The copy needs both, so the source fails before it spends an ACL read."""
     client.object_put(bucket, "k", b"x")
-    real_head = client._client.head_object
-
-    def head_without_field(**kwargs: Any) -> Any:
-        head = dict(real_head(**kwargs))
-        head.pop(field)
-        return head
-
-    monkeypatch.setattr(client._client, "head_object", head_without_field)
+    patch_head(
+        monkeypatch, client._client, lambda head: {k: v for k, v in head.items() if k != field}
+    )
     grants = _spy(monkeypatch, client, "get_object_acl")
     with pytest.raises(OSError, match=f"returned no {missing}"):
         client.object_metadata_source(bucket, "k")
@@ -538,12 +527,7 @@ def test_metadata_keys_read_lowercase_from_an_endpoint_that_keeps_their_case(
 ) -> None:
     """AWS lowercases keys; an endpoint that keeps their case reads and rewrites the same."""
     client.object_put(bucket, "k", b"x")
-    real_head = client._client.head_object
-
-    def mixed_case_head(**kwargs: Any) -> Any:
-        return {**real_head(**kwargs), "Metadata": {"Mixed-Case": "1"}}
-
-    monkeypatch.setattr(client._client, "head_object", mixed_case_head)
+    patch_head(monkeypatch, client._client, lambda head: {**head, "Metadata": {"Mixed-Case": "1"}})
     assert client.object_get_metadata(bucket, "k") == {"mixed-case": "1"}
     assert client.object_metadata_source(bucket, "k").metadata == {"mixed-case": "1"}
 

@@ -327,16 +327,16 @@ def test_retry_bare_etag_retries_only_a_412_on_a_quoted_etag(
 
 
 @pytest.mark.parametrize(
-    ("code", "status", "raised_error"),
+    ("code", "status", "keeps_first"),
     [
-        ("InvalidArgument", 400, "first-412"),
-        ("RequestTimeout", 400, "retry"),
-        ("SlowDown", 503, "retry"),
-        ("NoSuchKey", 404, "retry"),
+        ("InvalidArgument", 400, True),
+        ("RequestTimeout", 400, False),
+        ("SlowDown", 503, False),
+        ("NoSuchKey", 404, False),
     ],
     ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
 )
-def test_retry_bare_etag_failure(code: str, status: int, raised_error: str) -> None:
+def test_retry_bare_etag_failure(code: str, status: int, keeps_first: bool) -> None:
     """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
     412 stands; any other failure of the retry, another 400 included, is raised."""
     refused = client_error("PreconditionFailed", 412)
@@ -350,6 +350,6 @@ def test_retry_bare_etag_failure(code: str, status: int, raised_error: str) -> N
 
     with pytest.raises(ClientError) as raised:
         retry_bare_etag(refuse, '"abc"')
-    assert raised.value is (refused if raised_error == "first-412" else retry_error)
+    assert raised.value is (refused if keeps_first else retry_error)
     assert raised.value.__context__ is None
     assert forms == ['"abc"', "abc"]

@@ -988,7 +988,7 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     boto = storage._s3_client._client
     with (
         patch.object(boto, "put_object", wraps=boto.put_object) as put,
-        patch.object(boto, "copy", wraps=boto.copy) as copy,
+        patch.object(boto, "copy_object", wraps=boto.copy_object) as copy,
         maybe_transaction(storage),
     ):
         storage.put("a.txt", b"x")
@@ -1005,8 +1005,8 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     ]
     assert take_overs, "the expired lock was never taken over"
     assert set(put_acls(lock_key)) == {reserved_acl}
-    commits = [c for c in copy.call_args_list if c.args[2] == storage._obj_full("a.txt")]
-    assert [c.kwargs["ExtraArgs"].get("ACL") for c in commits] == [default_acl]
+    commits = [c for c in copy.call_args_list if c.kwargs["Key"] == storage._obj_full("a.txt")]
+    assert [c.kwargs.get("ACL") for c in commits] == [default_acl]
 
 
 # --- parse_bucket_acl
@@ -1376,14 +1376,14 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
         monkeypatch, storage, during_copy=concurrent_write if write_before == "during" else None
     )
     if write_before == "copy":
-        read_source = client.object_metadata_source
+        read_source = client.object_copy_source
 
         def read_then_write(*args: Any, **kwargs: Any) -> Any:
             src = read_source(*args, **kwargs)
             concurrent_write()
             return src
 
-        monkeypatch.setattr(client, "object_metadata_source", read_then_write)
+        monkeypatch.setattr(client, "object_copy_source", read_then_write)
     elif write_before == "complete":
         complete = client._client.complete_multipart_upload
 
@@ -1471,7 +1471,7 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="delete_metadata",
         ),
         pytest.param(
-            "object_metadata_source",
+            "object_copy_source",
             lambda s: s.add_metadata("a.txt", {"k": "v"}),
             "Error writing metadata",
             None,

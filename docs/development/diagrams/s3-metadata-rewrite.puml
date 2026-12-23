@@ -3,18 +3,19 @@ participant StorageS3
 participant S3Client
 database Backend
 
-StorageS3 -> S3Client : object_metadata_source(key, acl)
+StorageS3 -> S3Client : object_copy_source(key, acl)
 S3Client -> Backend : HEAD key (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
-S3Client --> StorageS3 : MetadataSource
+S3Client --> StorageS3 : CopySource
 StorageS3 -> S3Client : object_rewrite_metadata(source, transformed, if_match=retry_bare_etag)
 alt size < 5 GiB
-  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
+  S3Client -> Backend : CopyObject key → key, REPLACE, content and storage headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
   opt 412 on the quoted ETag
     S3Client -> Backend : CopyObject, CopySourceIfMatch=ETag, IfMatch=<bare ETag>
   end
 else size >= 5 GiB
-  S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
+  S3Client -> Backend : GET tagging
+  S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL, tags)
   loop 256 MiB ranges
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end

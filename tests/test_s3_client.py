@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 import pytest
 from botocore.exceptions import ClientError
@@ -380,7 +381,7 @@ def _rewrite(
     transform: Callable[[Mapping[str, str]], Mapping[str, str]],
     acl: ObjectCannedACL | None = None,
 ) -> None:
-    src = client.object_metadata_source(bucket, key, acl)
+    src = client.object_copy_source(bucket, key, acl)
     client.object_rewrite_metadata(src, transform(src.metadata), if_match=_once)
 
 
@@ -441,7 +442,7 @@ def test_metadata_source_reads_the_acl_only_to_keep_it(
     _put_with_headers(client, bucket, "k")
     heads = _spy(monkeypatch, client, "head_object")
     grants = _spy(monkeypatch, client, "get_object_acl")
-    src = client.object_metadata_source(bucket, "k", acl)
+    src = client.object_copy_source(bucket, "k", acl)
     assert (len(heads), len(grants)) == (1, acl_reads)
     assert src.write_acl == (acl or "public-read")
 
@@ -494,7 +495,7 @@ def test_rewrite_is_conditional_on_the_head_etag(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client.object_put(bucket, "k", b"x")
-    src = client.object_metadata_source(bucket, "k")
+    src = client.object_copy_source(bucket, "k")
     copies = _spy(monkeypatch, client, "copy_object")
     client.object_rewrite_metadata(src, {"a": "1"}, if_match=_once)
     assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
@@ -518,7 +519,7 @@ def test_metadata_source_refuses_a_head_without_etag_or_size(
     )
     grants = _spy(monkeypatch, client, "get_object_acl")
     with pytest.raises(OSError, match=f"returned no {missing}"):
-        client.object_metadata_source(bucket, "k")
+        client.object_copy_source(bucket, "k")
     assert grants == []
 
 
@@ -529,7 +530,7 @@ def test_metadata_keys_read_lowercase_from_an_endpoint_that_keeps_their_case(
     client.object_put(bucket, "k", b"x")
     patch_head(monkeypatch, client._client, lambda head: {**head, "Metadata": {"Mixed-Case": "1"}})
     assert client.object_get_metadata(bucket, "k") == {"mixed-case": "1"}
-    assert client.object_metadata_source(bucket, "k").metadata == {"mixed-case": "1"}
+    assert client.object_copy_source(bucket, "k").metadata == {"mixed-case": "1"}
 
 
 def test_large_object_metadata_rewrite_uses_multipart_copy(
@@ -547,7 +548,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
         ACL="public-read",
         StorageClass="STANDARD_IA",
     )
-    src = client.object_metadata_source(bucket, "big")
+    src = client.object_copy_source(bucket, "big")
     calls = _spy(monkeypatch, client, "upload_part_copy")
     completes = _spy(monkeypatch, client, "complete_multipart_upload")
     client.object_rewrite_metadata(src, {**src.metadata, "b": "2"}, if_match=_once)
@@ -617,4 +618,148 @@ def test_large_object_rewrite_raises_the_part_failure_when_the_abort_fails(
     with caplog.at_level(logging.WARNING), pytest.raises(ClientError) as info:
         _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
     assert info.value is boom
-    assert "Abort of multipart rewrite" in caplog.text
+    assert "Abort of multipart copy" in caplog.text
+
+
+def _tags(client: S3Client, bucket: str, key: str) -> list[tuple[str, str]]:
+    tag_set = client._client.get_object_tagging(Bucket=bucket, Key=key)["TagSet"]
+    return sorted((tag["Key"], tag["Value"]) for tag in tag_set)
+
+
+# Tag characters a ``Tagging`` value has to encode: space, `=`, `/`, `+`.
+_TAGS = [("a b", "x=y"), ("path", "/c+d")]
+
+
+@pytest.mark.parametrize(
+    "tagged", [pytest.param(True, id="tagged"), pytest.param(False, id="none")]
+)
+def test_large_object_rewrite_keeps_tags(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, tagged: bool
+) -> None:
+    """A multipart upload starts untagged, so the tags are read and passed again."""
+    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+    client._client.put_object(
+        Bucket=bucket, Key="big", Body=b"x" * 10, Tagging=urlencode(_TAGS if tagged else [])
+    )
+    creates = _spy(monkeypatch, client, "create_multipart_upload")
+    _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+    assert _tags(client, bucket, "big") == (_TAGS if tagged else [])
+    assert ("Tagging" in creates[0]) is tagged
+
+
+# Copies
+
+_COPY_PATHS = [pytest.param(False, id="single"), pytest.param(True, id="multipart")]
+
+
+def _copy_path(monkeypatch: pytest.MonkeyPatch, multipart: bool) -> None:
+    """Route a small object through the multipart copy; one part may be under 5 MiB."""
+    if multipart:
+        monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+
+
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+def test_object_copy_keeps_tags(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    _copy_path(monkeypatch, multipart)
+    client._client.put_object(Bucket=bucket, Key="src", Body=b"x" * 10, Tagging=urlencode(_TAGS))
+    client.object_copy(bucket, "src", bucket, "dst")
+    assert _tags(client, bucket, "dst") == _TAGS
+
+
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+def test_object_copy_keeps_metadata_and_content_headers(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    """The multipart case is what boto3's managed copy dropped on s3transfer before 0.18."""
+    _copy_path(monkeypatch, multipart)
+    expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    client._client.put_object(
+        Bucket=bucket,
+        Key="src",
+        Body=b"body",
+        Metadata={"a": "1"},
+        ContentType="text/plain",
+        ContentDisposition="attachment",
+        CacheControl="max-age=60",
+        Expires=expires,
+    )
+    client.object_copy(bucket, "src", bucket, "dst")
+    assert client.object_get_metadata(bucket, "dst") == {"a": "1"}
+    assert client.object_get_stream(bucket, "dst").read() == b"body"
+    head = _head(client, bucket, "dst")
+    assert head["ContentType"] == "text/plain"
+    assert head["ContentDisposition"] == "attachment"
+    assert head["CacheControl"] == "max-age=60"
+    assert head["Expires"] == expires
+
+
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+def test_object_copy_keeps_storage_headers(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    """moto keeps no bucket-key flag from a multipart upload, so the request is checked."""
+    _copy_path(monkeypatch, multipart)
+    writes = _spy(monkeypatch, client, "create_multipart_upload" if multipart else "copy_object")
+    client._client.put_object(
+        Bucket=bucket,
+        Key="src",
+        Body=b"x",
+        StorageClass="STANDARD_IA",
+        WebsiteRedirectLocation="/elsewhere",
+        ServerSideEncryption="aws:kms",
+        SSEKMSKeyId="own-key",
+        BucketKeyEnabled=True,
+    )
+    client.object_copy(bucket, "src", bucket, "dst")
+    head = _head(client, bucket, "dst")
+    assert head["StorageClass"] == "STANDARD_IA"
+    assert head["WebsiteRedirectLocation"] == "/elsewhere"
+    assert head["ServerSideEncryption"] == "aws:kms"
+    assert str(head["SSEKMSKeyId"]).endswith("own-key")
+    assert [call["BucketKeyEnabled"] for call in writes] == [True]
+
+
+def test_object_copy_is_conditional_on_the_head_etag(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.object_put(bucket, "src", b"x")
+    etag = _head(client, bucket, "src")["ETag"]
+    copies = _spy(monkeypatch, client, "copy_object")
+    client.object_copy(bucket, "src", bucket, "dst")
+    assert [call["CopySourceIfMatch"] for call in copies] == [etag]
+    assert "IfMatch" not in copies[0]
+
+
+def test_large_object_copy_parts_are_conditional_and_its_completion_is_not(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the source is guarded: the copy may overwrite its destination."""
+    _copy_path(monkeypatch, multipart=True)
+    client.object_put(bucket, "src", b"x" * 10)
+    etag = _head(client, bucket, "src")["ETag"]
+    parts = _spy(monkeypatch, client, "upload_part_copy")
+    completes = _spy(monkeypatch, client, "complete_multipart_upload")
+    client.object_copy(bucket, "src", bucket, "dst")
+    assert [call["CopySourceIfMatch"] for call in parts] == [etag]
+    assert [call["Key"] for call in completes] == ["dst"]
+    assert "IfMatch" not in completes[0]
+    assert client.object_get_stream(bucket, "dst").read() == b"x" * 10
+
+
+def test_object_copy_below_the_threshold_sends_one_head_and_one_copy(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HEAD replaces the one boto3's managed copy sent; the tags travel with `CopyObject`."""
+    client.object_put(bucket, "src", b"x")
+    calls = {
+        name: _spy(monkeypatch, client, name)
+        for name in ("head_object", "copy_object", "get_object_tagging")
+    }
+    client.object_copy(bucket, "src", bucket, "dst", acl="private")
+    assert {name: len(made) for name, made in calls.items()} == {
+        "head_object": 1,
+        "copy_object": 1,
+        "get_object_tagging": 0,
+    }

@@ -9,12 +9,12 @@ an `OSError` for a HEAD without an ETag or content length or a malformed multipa
 callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
 → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
-Metadata rewrites copy an object onto itself with ``MetadataDirective="REPLACE"``, which resets
-system headers and the ACL unless they are passed again. `MetadataSource` carries the headers from
-one HEAD, whose ETag the copy is conditional on, and the ACL to set, which a separate read the ETag
-does not cover supplies when no ACL is given. Objects at or above
-`LARGE_OBJECT_THRESHOLD` exceed the single-request copy limit and are rewritten with a multipart
-copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+Copies and metadata rewrites start from one HEAD of the source (`CopySource`), whose ETag every
+copy request is conditional on, and from the canned ACL to set, which a separate read the ETag does
+not cover supplies when no ACL is given. Every copy resets the storage headers unless they are
+passed again; a metadata rewrite, a copy onto itself with ``MetadataDirective="REPLACE"``, also
+resets the content headers. Objects at or above `LARGE_OBJECT_THRESHOLD` exceed the single-request
+copy limit and are copied with a multipart copy → [STORAGE.md](STORAGE.md#s3-copies).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
+from urllib.parse import quote, urlencode
 
 import botocore.session
 from boto3.s3.transfer import TransferConfig
@@ -66,7 +67,7 @@ GIB = MIB * KIB
 
 # Single-request CopyObject accepts objects below 5 GiB.
 LARGE_OBJECT_THRESHOLD = 5 * GIB
-# Part size of a multipart metadata rewrite; small enough to finish within the read timeout.
+# Part size of a multipart copy; small enough to finish within the read timeout.
 MULTIPART_COPY_PART_SIZE = 256 * MIB
 
 _TIMEOUT_S = 60
@@ -127,15 +128,18 @@ def _acl_args(acl: ObjectCannedACL | None) -> _AclArgs:
     return {} if acl is None else {"ACL": acl}
 
 
-# HEAD response fields a REPLACE copy would reset, each passed again under the same name
-# → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
-_KEPT_HEADERS: tuple[str, ...] = (
+# HEAD response fields passed again under the same name → [STORAGE.md](STORAGE.md#s3-copies).
+# Content headers: a `REPLACE` copy resets them; a `COPY` one keeps them.
+_CONTENT_HEADERS: tuple[str, ...] = (
     "ContentType",
     "ContentEncoding",
     "ContentDisposition",
     "ContentLanguage",
     "CacheControl",
     "Expires",
+)
+# Storage headers: every copy resets them.
+_STORAGE_HEADERS: tuple[str, ...] = (
     "WebsiteRedirectLocation",
     "ServerSideEncryption",
     "SSEKMSKeyId",
@@ -145,9 +149,19 @@ _KEPT_HEADERS: tuple[str, ...] = (
 _DEFAULT_STORAGE_CLASS = "STANDARD"
 
 
-def _kept_headers(head: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the copy parameters that keep the system headers of a HEAD response."""
-    params = {name: head[name] for name in _KEPT_HEADERS if head.get(name) is not None}
+def _picked(head: Mapping[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+    """Return the fields `names` of a HEAD response that it carries."""
+    return {name: head[name] for name in names if head.get(name) is not None}
+
+
+def _content_headers(head: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the copy parameters that keep the content headers of a HEAD response."""
+    return _picked(head, _CONTENT_HEADERS)
+
+
+def _storage_headers(head: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the copy parameters that keep the storage headers and class of a HEAD response."""
+    params = _picked(head, _STORAGE_HEADERS)
     storage_class = head.get("StorageClass")
     if storage_class and storage_class != _DEFAULT_STORAGE_CLASS:
         params["StorageClass"] = storage_class
@@ -171,22 +185,24 @@ def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
-class MetadataSource:
-    """An object's HEAD and the canned ACL to set: everything a metadata rewrite of it needs.
+class CopySource:
+    """An object's HEAD and the canned ACL to set: everything a copy or metadata rewrite needs.
 
-    `S3Client.object_metadata_source` builds it only from a HEAD that carries an ETag and a
-    content length.
+    `S3Client.object_copy_source` builds it only from a HEAD that carries an ETag and a content
+    length.
 
     Attributes:
         bucket: Bucket.
         key: Object key.
-        etag: ETag the rewrite is conditional on.
+        etag: ETag every copy request is conditional on.
         size: Content length; decides between a single and a multipart copy.
         metadata: User metadata, keys lowercase.
-        headers: Copy parameters that keep the system headers → `_KEPT_HEADERS`.
-        write_acl: Canned ACL the rewrite sets, or None for none: the explicit one, else the
-            group canned ACL read by a separate `GetObjectAcl` when the source is built, which
-            the ETag condition does not cover.
+        content_headers: Copy parameters that keep the content headers → `_CONTENT_HEADERS`.
+        storage_headers: Copy parameters that keep the storage headers and a non-default
+            storage class → `_STORAGE_HEADERS`.
+        write_acl: Canned ACL the copy sets, or None for none: the explicit one, else the group
+            canned ACL read by a separate `GetObjectAcl` when the source is built, which the
+            ETag condition does not cover.
     """
 
     bucket: str
@@ -194,7 +210,8 @@ class MetadataSource:
     etag: str
     size: int
     metadata: Mapping[str, str]
-    headers: Mapping[str, Any]
+    content_headers: Mapping[str, Any]
+    storage_headers: Mapping[str, Any]
     write_acl: ObjectCannedACL | None
 
 
@@ -395,17 +412,30 @@ class S3Client:
     ) -> ObjectCannedACL | None:
         """Copy an object server-side with canned `acl`, else the source's group canned ACL.
 
+        Keeps the user metadata, content and storage headers, and tags, copying only the
+        version its HEAD read → [STORAGE.md](STORAGE.md#s3-copies). Not boto3's managed copy,
+        whose multipart copy drops some of them on older s3transfer
+        → [ROADMAP.md](ROADMAP.md#internal-design).
+
         Returns:
             The canned ACL the copy was made with, or None when it carries none.
         """
-        effective = self._acl_or_group(src_bucket, src_key, acl)
-        self._client.copy(
-            {"Bucket": src_bucket, "Key": src_key},
-            dst_bucket,
-            dst_key,
-            ExtraArgs=dict(_acl_args(effective)),
-        )
-        return effective
+        src = self.object_copy_source(src_bucket, src_key, acl)
+        params: dict[str, Any] = {**src.storage_headers, **_acl_args(src.write_acl)}
+        if src.size < LARGE_OBJECT_THRESHOLD:
+            # The default `COPY` directives keep the metadata, content headers, and tags.
+            self._client.copy_object(
+                Bucket=dst_bucket,
+                Key=dst_key,
+                CopySource={"Bucket": src.bucket, "Key": src.key},
+                CopySourceIfMatch=src.etag,
+                **params,
+            )
+        else:
+            # A multipart upload starts empty, so it is given everything a single copy keeps.
+            params.update(Metadata=dict(src.metadata), **src.content_headers)
+            self._multipart_copy(src, dst_bucket, dst_key, params, if_match=None)
+        return src.write_acl
 
     def object_delete(self, bucket: str, key: str) -> None:
         """Delete `key`; deleting an absent key succeeds."""
@@ -473,17 +503,17 @@ class S3Client:
         """Delete `key` only while its ETag is still `etag` (``IfMatch``)."""
         self._client.delete_object(Bucket=bucket, Key=key, IfMatch=etag)
 
-    # Objects: metadata rewrites
+    # Objects: copies and metadata rewrites
 
-    def object_metadata_source(
+    def object_copy_source(
         self, bucket: str, key: str, acl: ObjectCannedACL | None = None
-    ) -> MetadataSource:
-        """Read what a metadata rewrite of `key` carries over, in one HEAD.
+    ) -> CopySource:
+        """Read what a copy or metadata rewrite of `key` carries over, in one HEAD.
 
         Args:
             bucket: Bucket.
             key: Object key.
-            acl: Canned ACL the rewrite sets; None keeps the object's group canned ACL, read
+            acl: Canned ACL the copy sets; None keeps the object's group canned ACL, read
                 with one more request.
 
         Raises:
@@ -496,19 +526,20 @@ class S3Client:
             # An OSError, so callers' boto3-failure handling wraps it like any other.
             missing = "ETag" if not etag else "content length"
             raise OSError(f"S3 HEAD of {bucket}/{key} returned no {missing}")
-        return MetadataSource(
+        return CopySource(
             bucket=bucket,
             key=key,
             etag=etag,
             size=size,
             metadata=_lower_keys(head.get("Metadata", {})),
-            headers=_kept_headers(head),
+            content_headers=_content_headers(head),
+            storage_headers=_storage_headers(head),
             write_acl=self._acl_or_group(bucket, key, acl),
         )
 
     def object_rewrite_metadata(
         self,
-        src: MetadataSource,
+        src: CopySource,
         metadata: Mapping[str, str],
         *,
         if_match: IfMatchRunner,
@@ -524,7 +555,8 @@ class S3Client:
         """
         params: dict[str, Any] = {
             "Metadata": dict(metadata),
-            **src.headers,
+            **src.content_headers,
+            **src.storage_headers,
             **_acl_args(src.write_acl),
         }
         if src.size < LARGE_OBJECT_THRESHOLD:
@@ -546,28 +578,47 @@ class S3Client:
                 src.etag,
             )
             return
-        self._multipart_self_copy(src, params, if_match)
+        self._multipart_copy(src, src.bucket, src.key, params, if_match=if_match)
 
-    def _multipart_self_copy(
-        self, src: MetadataSource, params: Mapping[str, Any], if_match: IfMatchRunner
+    def _tagging(self, src: CopySource) -> str | None:
+        """Return the tags of `src` as a ``Tagging`` value, or None when it has none."""
+        tags = self._client.get_object_tagging(Bucket=src.bucket, Key=src.key).get("TagSet", [])
+        if not tags:
+            return None
+        return urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
+
+    def _multipart_copy(
+        self,
+        src: CopySource,
+        bucket: str,
+        key: str,
+        params: Mapping[str, Any],
+        *,
+        if_match: IfMatchRunner | None,
     ) -> None:
-        """Rewrite a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
+        """Copy a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
 
-        Every part is conditional on `src.etag`, so no part reads a newer version, and so is the
-        completing request (``IfMatch``), so a write after the last part is not overwritten.
+        Every part is conditional on `src.etag`, so no part reads a newer version. The
+        source's tags, read with one more request, are passed again, since a multipart upload
+        starts without them. With `if_match` the completing request is conditional on
+        `src.etag` (``IfMatch``), so a write onto the source after the last part is not
+        overwritten; a copy onto another key passes None.
         """
-        bucket, key, size = src.bucket, src.key, src.size
-        upload_id = self._client.create_multipart_upload(Bucket=bucket, Key=key, **params)[
+        create: dict[str, Any] = dict(params)
+        tagging = self._tagging(src)
+        if tagging is not None:
+            create["Tagging"] = tagging
+        upload_id = self._client.create_multipart_upload(Bucket=bucket, Key=key, **create)[
             "UploadId"
         ]
         try:
             parts: list[CompletedPartTypeDef] = []
-            for number, start in enumerate(range(0, size, MULTIPART_COPY_PART_SIZE), start=1):
-                end = min(start + MULTIPART_COPY_PART_SIZE, size) - 1
+            for number, start in enumerate(range(0, src.size, MULTIPART_COPY_PART_SIZE), start=1):
+                end = min(start + MULTIPART_COPY_PART_SIZE, src.size) - 1
                 response = self._client.upload_part_copy(
                     Bucket=bucket,
                     Key=key,
-                    CopySource={"Bucket": bucket, "Key": key},
+                    CopySource={"Bucket": src.bucket, "Key": src.key},
                     CopySourceIfMatch=src.etag,
                     CopySourceRange=f"bytes={start}-{end}",
                     PartNumber=number,
@@ -578,21 +629,23 @@ class S3Client:
                     # An OSError, so callers' boto3-failure handling wraps it like any other.
                     raise OSError(f"S3 part {number} of {bucket}/{key} returned no ETag")
                 parts.append({"PartNumber": number, "ETag": etag})
-            if_match(
-                lambda etag: self._client.complete_multipart_upload(
+
+            def complete(**condition: Any) -> None:
+                self._client.complete_multipart_upload(
                     Bucket=bucket,
                     Key=key,
                     UploadId=upload_id,
                     MultipartUpload={"Parts": parts},
-                    IfMatch=etag,
-                ),
-                src.etag,
-            )
+                    **condition,
+                )
+
+            if if_match is None:
+                complete()
+            else:
+                if_match(lambda etag: complete(IfMatch=etag), src.etag)
         except BaseException:
             try:
                 self._client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
             except S3_BACKEND_ERRORS as abort_exc:
-                logger.warning(
-                    "Abort of multipart rewrite %s/%s failed: %s", bucket, key, abort_exc
-                )
+                logger.warning("Abort of multipart copy %s/%s failed: %s", bucket, key, abort_exc)
             raise

@@ -192,6 +192,30 @@ def test_add_metadata_keeps_the_acl_a_staged_put_recorded(storage: StorageS3) ->
     assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
+def test_add_metadata_in_a_transaction_keeps_the_storage_headers(storage: StorageS3) -> None:
+    """The backup, staged, and commit copies each pass the storage headers on again."""
+    client = storage._s3_client._client
+    full = storage._obj_full("a.txt")
+    client.put_object(
+        Bucket=storage.bucket,
+        Key=full,
+        Body=b"x",
+        StorageClass="STANDARD_IA",
+        WebsiteRedirectLocation="/elsewhere",
+    )
+
+    storage.transaction_begin()
+    storage.add_metadata("a.txt", {"k": "v"})
+    storage.transaction_commit()
+
+    head = client.head_object(Bucket=storage.bucket, Key=full)
+    assert (head.get("StorageClass"), head.get("WebsiteRedirectLocation")) == (
+        "STANDARD_IA",
+        "/elsewhere",
+    )
+    assert storage.get_metadata("a.txt") == {"k": "v"}
+
+
 @pytest.mark.parametrize(
     "rewrite",
     [
@@ -555,7 +579,7 @@ def test_commit_maps_a_client_error_and_stays_retryable(storage: StorageS3) -> N
     client = storage._s3_client._client
 
     with (
-        patch.object(client, "copy", side_effect=client_error("AccessDenied", 403)),
+        patch.object(client, "copy_object", side_effect=client_error("AccessDenied", 403)),
         pytest.raises(StorageException, match="Failed to commit PUT") as raised,
     ):
         storage.transaction_commit()
@@ -630,7 +654,12 @@ def _staged(s: StorageS3, _result: object) -> bool:
             id="commit-delete",
         ),
         pytest.param(
-            _revert_restore, ["copy"], "Failed to restore", False, _restored, id="revert-restore"
+            _revert_restore,
+            ["copy_object"],
+            "Failed to restore",
+            False,
+            _restored,
+            id="revert-restore",
         ),
         pytest.param(
             _revert_created,
@@ -649,7 +678,12 @@ def _staged(s: StorageS3, _result: object) -> bool:
             id="discard",
         ),
         pytest.param(
-            _stage_backup, ["copy"], "Failed to create backup", True, _staged, id="stage-backup"
+            _stage_backup,
+            ["copy_object"],
+            "Failed to create backup",
+            True,
+            _staged,
+            id="stage-backup",
         ),
     ],
 )

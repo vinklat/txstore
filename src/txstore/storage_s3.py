@@ -30,7 +30,7 @@ from txstore._s3_acl import is_public
 from txstore._s3_client import (
     S3_BACKEND_ERRORS,
     BucketCannedACL,
-    MetadataSource,
+    CopySource,
     ObjectCannedACL,
     S3Client,
 )
@@ -598,7 +598,7 @@ class StorageS3(FootmarkMixin, Storage):
             raise StorageException(f"Error reading the stream for S3 object {path}: {exc}") from exc
         return counter.count if size is None else size
 
-    def _rewrite_metadata(self, src: MetadataSource, metadata: dict[str, str]) -> None:
+    def _rewrite_metadata(self, src: CopySource, metadata: dict[str, str]) -> None:
         """Rewrite `src` with `metadata`, retrying its ``IfMatch`` with the bare ETag on a 412.
 
         → [STORAGE.md](STORAGE.md#s3-conditional-writes).
@@ -630,7 +630,7 @@ class StorageS3(FootmarkMixin, Storage):
         logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(metadata), full_key, acl)
         message = f"Error writing metadata {path}"
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
-            src = self._s3_client.object_metadata_source(self.bucket, full_key, acl)
+            src = self._s3_client.object_copy_source(self.bucket, full_key, acl)
             # Lowercased before the merge, as `src.metadata` is: the last entry for a key wins.
             new = {key.lower(): value for key, value in metadata.items()}
             try:
@@ -673,7 +673,7 @@ class StorageS3(FootmarkMixin, Storage):
         full_key = self._metadata_target(path)
         message = f"Error deleting metadata {path}"
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
-            src = self._s3_client.object_metadata_source(self.bucket, full_key)
+            src = self._s3_client.object_copy_source(self.bucket, full_key)
             self._rewrite_metadata(src, {})
 
     def delete_metadata_fields(self, path: str, keys: builtins.list[str]) -> None:
@@ -685,7 +685,7 @@ class StorageS3(FootmarkMixin, Storage):
         drop = {key.lower() for key in keys}
         message = f"Error deleting metadata {path}"
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
-            src = self._s3_client.object_metadata_source(self.bucket, full_key)
+            src = self._s3_client.object_copy_source(self.bucket, full_key)
             kept = {k: v for k, v in src.metadata.items() if k not in drop}
             self._rewrite_metadata(src, kept)
 

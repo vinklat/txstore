@@ -456,11 +456,30 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | `verify_public` in a transaction | Probes the staged PUT footmark when `path` has one, else the original, as every read does → [Footmarks](#footmarks); a path marked for deletion → `StorageException`. |
 | `fs` | No canned ACLs; how `acl` is applied → [VALIDATION.md](VALIDATION.md#filename-safety). |
 
+## S3 copies
+
+`copy`, `move`, and every transaction copy (backup, staged metadata change, commit, revert) go
+through `S3Client.object_copy` in `txstore/_s3_client.py`, after one HEAD of the source that
+supplies the ETag, size, user metadata, and headers; a metadata rewrite starts from the same HEAD.
+
+| Rule | Behavior |
+| -- | -- |
+| Single copy | Below 5 GiB, one `CopyObject` keeps the user metadata, content headers, and tags. |
+| Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
+| Storage class | A `StorageClass` other than `STANDARD` is passed again; otherwise none is sent. |
+| ACL | → [S3 ACL rules](#s3-acl-rules). |
+| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
+| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
+| Copy failure | A refused condition (412) or any other error → `StorageException`; the destination is unchanged. |
+| SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
+| Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy in 256 MiB ranges that also passes the user metadata and content headers again; any failure aborts the upload. |
+| Large-object tags | A multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload`, needing `s3:GetObjectTagging` and `s3:PutObjectTagging` → [ROADMAP.md](ROADMAP.md#known-deviations). |
+
 ## S3 metadata rewrites
 
 S3 metadata is immutable, so `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy
-the object onto itself with `MetadataDirective="REPLACE"` in `txstore/_s3_client.py`, after one HEAD
-that supplies the ETag, size, user metadata, and kept headers.
+the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 copies](#s3-copies).
 
 | Rule | Behavior |
 | -- | -- |
@@ -469,25 +488,21 @@ that supplies the ETag, size, user metadata, and kept headers.
 | Case collision | Of keys differing only in case, the last wins. |
 | Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
-| System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
-| Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
-| In a transaction | The rewrite reads the kept headers and storage class from the staged copy, from which S3 copies already strip some → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| SSE-C | A metadata rewrite on an SSE-C object → `StorageException`; the HEAD carries no customer key. |
+| Content headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, and `Expires` are passed again with the storage headers and class of [S3 copies](#s3-copies); `REPLACE` would otherwise reset them. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
 | KMS key policy | A key policy that refuses the rewrite → `StorageException`. |
 | KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Read guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the object changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Tags | Kept as on [S3 copies](#s3-copies). |
+| Read guard | The source guard of [S3 copies](#s3-copies). |
 | Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
-| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` with the metadata unchanged. |
 | Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
-| Large objects | At or above 5 GiB, the single-request copy limit, the rewrite is a multipart copy in 256 MiB ranges; any failure aborts the upload → `StorageException`. |
+| Large objects | At or above 5 GiB, the rewrite is the multipart copy of [S3 copies](#s3-copies), its completion guarded as the write guard row says. |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 
 ## Digests

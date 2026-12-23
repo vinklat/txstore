@@ -7,6 +7,10 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
+| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a non-`STANDARD` storage class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a metadata rewrite in a transaction keeps them too → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copies at 8 MiB and above | No longer boto3's managed copy: below 5 GiB one `CopyObject` keeps tags, and on s3transfer before 0.18 (Debian) the user metadata and content headers, which a copy at or above 8 MiB used to drop → [STORAGE.md](STORAGE.md#s3-copies). |
+| Large S3 copies and rewrites keep tags | At or above 5 GiB, a copy or metadata rewrite reads the source's tags and passes them again; grant `s3:GetObjectTagging` and `s3:PutObjectTagging` → [STORAGE.md](STORAGE.md#s3-copies). |
+| Guarded S3 copy source | A copy is conditional on the ETag its HEAD read, so a source changed during the copy raises `StorageException` instead of being copied → [STORAGE.md](STORAGE.md#s3-copies). |
 | Lock take-over on Ceph RGW | An expired S3 history lock is taken over, and released, on an endpoint that matches `IfMatch` only against the unquoted ETag; a 412 against the quoted ETag is retried once unquoted → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | Refused take-over | A refused take-over is logged as a warning once per acquire and named in the acquire timeout unless a later read found the lock absent or live → [STORAGE.md](STORAGE.md#locking). |
 | Lock timeout cause | The acquire timeout names, and chains from, only a failed read or refused take-over that no later read retired, so a failed read followed by a successful one is no longer named → [STORAGE.md](STORAGE.md#locking). |

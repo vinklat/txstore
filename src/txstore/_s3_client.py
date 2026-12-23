@@ -197,10 +197,11 @@ def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class CopySource:
-    """An object's HEAD and the canned ACL to set: everything a copy or metadata rewrite needs.
+    """An object's HEAD and the canned ACL to set: what a copy or metadata rewrite carries over.
 
     `S3Client.object_copy_source` builds it only from a HEAD that carries an ETag and a content
-    length.
+    length. Tags are not in it: `S3Client._multipart_copy` reads them with one more request,
+    which the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations).
 
     Attributes:
         bucket: Bucket.
@@ -510,7 +511,7 @@ class S3Client:
     def object_copy_source(
         self, bucket: str, key: str, acl: ObjectCannedACL | None = None
     ) -> CopySource:
-        """Read what a copy or metadata rewrite of `key` carries over, in one HEAD.
+        """Read what a copy or metadata rewrite of `key` carries over: its HEAD, then its ACL.
 
         Args:
             bucket: Bucket.

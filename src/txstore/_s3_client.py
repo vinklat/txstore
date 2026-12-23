@@ -505,14 +505,17 @@ class S3Client:
         *,
         if_match: IfMatchRunner = _send_once,
     ) -> None:
-        """Replace the user metadata of `src` with `metadata`, keys lowercased.
+        """Replace the user metadata of `src` with `metadata`, keys as given.
+
+        Callers lowercase the keys before any merge, as `src.metadata` already is
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
         carry `src.etag` as ``IfMatch``.
         """
         params: dict[str, Any] = {
-            "Metadata": _lower_keys(metadata),
+            "Metadata": dict(metadata),
             **src.headers,
             **_acl_args(src.acl),
         }

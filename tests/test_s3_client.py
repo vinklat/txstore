@@ -442,12 +442,6 @@ def test_metadata_source_reads_the_acl_only_to_keep_it(
     assert src.acl == (acl or "public-read")
 
 
-def test_rewrite_lowercases_metadata_keys(client: S3Client, bucket: str) -> None:
-    client.object_put(bucket, "k", b"x", metadata={"a": "1"})
-    _rewrite(client, bucket, "k", lambda meta: {**meta, "Mixed-Case": "2"})
-    assert client.object_get_metadata(bucket, "k") == {"a": "1", "mixed-case": "2"}
-
-
 def test_rewrite_keeps_expires_storage_class_and_redirect(client: S3Client, bucket: str) -> None:
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
     client._client.put_object(

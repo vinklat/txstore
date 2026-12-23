@@ -63,18 +63,19 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
   rejects an unquoted `If-Match`, never ignoring it →
   [STORAGE.md](../../STORAGE.md#s3-conditional-writes). Some Ceph RGW deployments ignore `If-Match`
-  on copies, multipart completions, and deletes, which the lock release and the metadata calls send.
-  There the writer lock does not exclude writers, and a write landing during a metadata call can be
-  lost. Use an endpoint that enforces them, or let one writer at a time write the root, serialised
-  outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations).
+  on copies, multipart completions, and deletes, and `CopySourceIfMatch` on part copies, which the
+  lock release and the metadata calls send. There the writer lock can fail to exclude writers, a
+  write landing during a metadata call can be lost, and a metadata call on an object of 5 GiB or
+  more can mix two versions. Use an endpoint that enforces them, or let one writer at a time write
+  the root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
   lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
   lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
-- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
-  another writer changes the object meanwhile; the metadata is unchanged, so retry the call →
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException`, on
+  an endpoint that enforces `If-Match` (above), if another writer changes the object meanwhile; the
+  metadata is unchanged, so retry the call → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics
 

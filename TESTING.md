@@ -73,8 +73,10 @@ not copied here.
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
 | S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, header, storage-class, SSE-KMS, and ACL preservation; the multipart rewrite and its abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata keys | `add_metadata` and `delete_metadata_fields` matching keys case-insensitively and keys differing only in case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| S3 metadata rewrite condition | The HEAD's ETag on the copy, every multipart part, and the multipart completion; a write before the copy, during the single copy, or before the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures; a metadata rewrite's single copy and multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
+| S3 metadata rewrite condition | The HEAD's ETag on the copy, every multipart part, and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 metadata rewrite race | A write before the copy, during the single copy, or before the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
+| S3 rewrite on unquoted-only endpoint | A metadata rewrite's single copy and multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | Environment | Variable grammar, refusal messages naming the variable, unprefixed names ignored, secrets absent from logs. |
 | Digests | Streamed and in-memory digests, `get_digests` on every backend and in a transaction, normalization, and the comparison rules → [STORAGE.md](STORAGE.md#digests). |
 

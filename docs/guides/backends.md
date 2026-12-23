@@ -59,13 +59,17 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
-  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock and metadata
-  rewrites also need one that matches or rejects an unquoted `If-Match`, never ignoring it →
+  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
+  `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
+  rejects an unquoted `If-Match`, never ignoring it →
   [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
-- Metadata keys are lowercase: metadata rewrites lowercase keys passed in any case, so
-  `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns `foo` →
+- Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
+  lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
+  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
+  another writer changes the object meanwhile; the metadata is unchanged, so retry the call →
   [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics

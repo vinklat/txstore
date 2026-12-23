@@ -48,11 +48,12 @@ def is_s3_not_found(exc: BaseException) -> bool:
 
     The two conditional-write classifiers below deliberately relax that rule
     and accept the status whatever ``Code`` says. Not-found is a terminal
-    verdict that makes a missing object look benign, so it stays conservative;
-    a refused conditional write only decides whether the lock acquire retries,
-    and no other S3 condition answers 412 or 409 on a single-key write. Biasing
-    those two towards "retry" costs a wait, whereas missing a vendor-specific
-    412 would abort a writer that merely lost a race.
+    verdict that makes a missing object look benign, so it stays conservative.
+    A 412 or 409 means a refused conditional request: for the lock, biasing
+    towards "refused" costs a retry, whereas missing a vendor-specific 412 would
+    abort a writer that merely lost a race; for a metadata rewrite it raises
+    ``StorageException`` with the metadata unchanged
+    → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 
     Anything that is not a ``ClientError`` is not a not-found answer.
     """

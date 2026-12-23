@@ -85,7 +85,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
-| `s3` bucket features | Versioned and Object Lock buckets are outside txstore's design. |
+| `s3` bucket features | Use a bucket without versioning or Object Lock; txstore is not designed for either. |
 | `s3` consistency | Use an endpoint with strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
@@ -436,7 +436,8 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Situation | ACL / behavior |
 | -- | -- |
 | `put`, `put_stream` with `acl=None` | `default_acl` from construction is applied; `None` sends no ACL. |
-| `add_metadata` with `acl=None` | The object keeps its group canned ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); other grants → [ROADMAP.md](ROADMAP.md#known-deviations); `default_acl` is not applied. |
+| `add_metadata` with `acl=None` | The object keeps its group canned ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); `default_acl` is not applied. |
+| Metadata rewrite other grants | Not carried → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Bucket creation | `bucket_acl` from construction. |
 | History and lock objects | `private` when a `default_acl` is set; no ACL under `NO_ACL`, and `bucket-owner-full-control` under that default, since a bucket that enforces bucket-owner ownership refuses every other ACL. |
 | Copy in a transaction | The ACL the sidecar recorded for the source wins and is recorded for the destination; covers `_backup`, the staged metadata copy, commit of a PUT footmark, and `copy`. |
@@ -470,11 +471,12 @@ that supplies the ETag, size, user metadata, and kept headers.
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
 | In a transaction | The rewrite reads the kept headers and storage class from the staged copy, from which S3 copies already strip some → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
+| SSE-C | A metadata rewrite on an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
-| KMS context | A key policy that refuses the rewrite → `StorageException`; the dropped encryption context → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| KMS key policy | A key policy that refuses the rewrite → `StorageException`. |
+| KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Read guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy if the object changed since the HEAD. |
 | Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |

@@ -7,18 +7,24 @@ StorageS3 -> S3Client : object_metadata_source(key, acl)
 S3Client -> Backend : HEAD key (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
 S3Client --> StorageS3 : MetadataSource
-StorageS3 -> S3Client : object_rewrite_metadata(source, transformed)
+StorageS3 -> S3Client : object_rewrite_metadata(source, transformed, if_match=retry_bare_etag)
 alt size < 5 GiB
   S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
+  opt 412 on the quoted ETag
+    S3Client -> Backend : CopyObject, CopySourceIfMatch=ETag, IfMatch=<bare ETag>
+  end
 else size >= 5 GiB
   S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
   loop 256 MiB ranges
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
+  opt 412 on the quoted ETag
+    S3Client -> Backend : CompleteMultipartUpload, IfMatch=<bare ETag>
+  end
 end
-note over S3Client, Backend
-  CopyObject and CompleteMultipartUpload retry a 412 once (ETag form, see STORAGE.md);
-  any 412 left standing, a part copy's included → StorageException (changed during rewrite)
-end note
+opt 412 left standing, a part copy's included
+  S3Client --> StorageS3 : 412
+  StorageS3 -> StorageS3 : StorageException (changed during rewrite)
+end
 @enduml

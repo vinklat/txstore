@@ -1800,6 +1800,44 @@ def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
     assert storage.get_metadata("a.txt")[KEY] == "new"
 
 
+def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
+    storage: TxnStorage,
+) -> None:
+    """A PUT footmark the failed copy created would be applied by commit."""
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+    copy = storage._obj_copy
+
+    def written_then_failing(src_full: str, dst_full: str) -> None:
+        copy(src_full, dst_full)
+        raise OSError("late failure")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=written_then_failing),
+        pytest.raises(StorageException, match="Failed to copy"),
+    ):
+        storage.copy("a.txt", "b.txt")
+
+    assert not storage._obj_exists(_footmark(storage, "b.txt", ObjectOperation.PUT))
+    storage.transaction_commit()
+    assert not storage.exists("b.txt")
+
+
+def test_a_failed_copy_keeps_the_destination_already_staged(storage: TxnStorage) -> None:
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+    storage.put("b.txt", b"staged")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=OSError("disk gone")),
+        pytest.raises(StorageException, match="Failed to copy"),
+    ):
+        storage.copy("a.txt", "b.txt")
+
+    storage.transaction_commit()
+    assert storage.get("b.txt") == b"staged"
+
+
 def test_a_footmark_that_resists_removal_after_a_failed_copy_is_logged(
     storage: TxnStorage, caplog: pytest.LogCaptureFixture
 ) -> None:

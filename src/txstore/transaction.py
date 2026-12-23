@@ -676,11 +676,19 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._copy_existing(src_rel, src_full, dst_rel)
 
     def _copy_existing(self, src_rel: str, src_full: str, dst_rel: str) -> None:
-        """Stage a copy of `src_rel` to `dst_rel`; `_existing_source` resolved it to `src_full`."""
+        """Stage a copy of `src_rel` to `dst_rel`; `_existing_source` resolved it to `src_full`.
+
+        Inside a transaction a PUT footmark the copy creates is removed if the copy fails; one
+        already staged may still hold the staged write, so it is kept
+        → [STORAGE.md](STORAGE.md#lifecycle).
+        """
         with self._stage_write(dst_rel) as dst_full:
             logger.debug("Copying: %s -> %s", src_full, dst_full)
             message = f"Failed to copy {src_rel} -> {dst_rel}"
-            self._wrap(message, self._obj_copy, src_full, dst_full)
+            if self.in_transaction() and not self._obj_exists(dst_full):
+                self._copy_to_new_footmark(message, src_full, dst_full)
+            else:
+                self._wrap(message, self._obj_copy, src_full, dst_full)
 
     def _move_object(self, src_rel: str, dst_rel: str) -> None:
         """Move `src_rel` to `dst_rel`, both as the active transaction sees them.
@@ -814,18 +822,18 @@ class FootmarkMixin(ReclaimMixin, ABC):
         )
         self._staged_footmarks.add(backup_full)
 
-    def _copy_to_new_footmark(self, message: str, original_full: str, footmark_full: str) -> None:
-        """Copy `original_full` to the footmark `footmark_full`, which the caller found absent.
+    def _copy_to_new_footmark(self, message: str, src_full: str, footmark_full: str) -> None:
+        """Copy `src_full` to the footmark `footmark_full`, which the caller found absent.
 
         A copy can fail after it wrote, as an S3 copy whose late tag write fails does; the
-        footmark it left is removed, so a retry copies the original again instead of keeping it
+        footmark it left is removed, so a retry copies the source again instead of keeping it
         → [STORAGE.md](STORAGE.md#lifecycle).
 
         Raises:
             StorageException: If the copy fails.
         """
         try:
-            self._wrap(message, self._obj_copy, original_full, footmark_full)
+            self._wrap(message, self._obj_copy, src_full, footmark_full)
         except StorageException:
             try:
                 self._obj_delete(footmark_full)

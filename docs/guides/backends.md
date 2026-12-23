@@ -64,19 +64,20 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   rejects an unquoted `If-Match`, never ignoring it →
   [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
 - Some Ceph RGW deployments ignore some of these conditions, and the source check
-  (`CopySourceIfMatch`) on the part copies of a copy, move, or metadata call on an object of 5 GiB
-  or more; txstore does not detect it. Use an endpoint that enforces them, or let one writer at a
-  time write the root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations).
-  There:
+  (`CopySourceIfMatch`) on the part copies of a copy, move, transaction copy, or metadata call on an
+  object of 5 GiB or more; txstore does not detect it. Use an endpoint that enforces them, or let
+  one writer at a time write the root, serialized outside txstore →
+  [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
   - an ignored delete condition can let the writer lock fail to exclude writers;
   - an ignored copy or completion condition can lose a write landing during a metadata call;
-  - an ignored part-copy source check can mix two versions of an object of 5 GiB or more into a copy
-    or move, and, with an ignored completion condition, into a metadata call.
+  - an ignored part-copy source check can mix two versions of an object of 5 GiB or more into a
+    copy, move, or transaction copy, and, with an ignored completion condition, into a metadata
+    call.
 - `copy`, `move`, and transaction copies keep the metadata, content and storage headers, tags, and a
-  storage class other than `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`, which land in the bucket's
-  default class. At or above 5 GiB they, and `add_metadata`, `delete_metadata`, and
-  `delete_metadata_fields`, also need `s3:GetObjectTagging` and `s3:PutObjectTagging` →
-  [STORAGE.md](../../STORAGE.md#s3-copies).
+  storage class other than `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`; an object in one of those three
+  lands in the bucket's default class. At or above 5 GiB they, and `add_metadata`,
+  `delete_metadata`, and `delete_metadata_fields`, also need `s3:GetObjectTagging`, and
+  `s3:PutObjectTagging` when the source has tags → [STORAGE.md](../../STORAGE.md#s3-copies).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
@@ -84,8 +85,9 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
   another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
-  changes the source; the metadata and destination are unchanged, so retry the call. An endpoint
-  that ignores the conditions above can miss such a change →
+  changes the source; that call's metadata or destination is unchanged, so retry it. A failed commit
+  may already have applied other objects → [STORAGE.md](../../STORAGE.md#failure-semantics). An
+  endpoint that ignores the conditions above can miss such a change →
   [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics

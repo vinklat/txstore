@@ -468,8 +468,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
 | KMS key policy | A key policy that refuses the copy → `StorageException`. |
 | KMS encryption context | Not carried over: a HEAD does not return it, so a key policy that requires it refuses the copy → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Storage class | A `StorageClass` other than `STANDARD`, `GLACIER`, and `DEEP_ARCHIVE` is passed again; otherwise none is sent and the copy takes the bucket default. |
-| Archive classes | A restored `GLACIER` or `DEEP_ARCHIVE` source is not copied into its class, which would archive the copy and fail every later copy of it, a commit or revert included. |
+| Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the bucket default. |
+| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed: a copy in its class would be archived, failing every later copy of it, a commit or revert included. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
@@ -479,8 +479,9 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
 | Large-object metadata | The multipart copy passes the user metadata and content headers again. |
+| Large-object checksum | The multipart copy sends no `ChecksumAlgorithm`, so an additional checksum may be lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Large-object permissions | A multipart copy needs `s3:GetObjectTagging` and `s3:PutObjectTagging`. |
+| Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags. |
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
 
 ## S3 metadata rewrites
@@ -508,7 +509,7 @@ the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
-| Large objects | At or above 5 GiB, the rewrite is a multipart copy → [S3 copies](#s3-copies), its completion guarded as the write guard row says. |
+| Large objects | At or above 5 GiB, the rewrite is a multipart copy → [S3 copies](#s3-copies). |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 
 ## Digests

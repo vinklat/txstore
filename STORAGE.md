@@ -479,7 +479,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before the copy writes anything; staging steps already taken → [Lifecycle](#lifecycle). |
 | Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
-| Copy failure | Any other error → `StorageException` with the destination unchanged. |
+| Copy failure | Any other error → `StorageException` with the destination unchanged, except a failed late tag write (below). |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
 | Large-object ranges | 256 MiB; a source that would need more than S3's 10,000 parts of that size is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
@@ -491,6 +491,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
 | Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags; a `move` keeps its source. |
 | Retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags; a retried `copy` or `move` reads its source again. |
+| Untagged backup | A BACKUP left untagged by a late tag failure stays: a retry in the same transaction keeps it, so a revert restores the original without tags; a discard removes it → [Lifecycle](#lifecycle). |
 
 ## S3 metadata rewrites
 
@@ -516,7 +517,7 @@ the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
-| Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
+| Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged, except a failed late tag write → [S3 copies](#s3-copies). |
 | Large objects | The rewrite's single or multipart copy, and the threshold between them → [S3 copies](#s3-copies). |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 

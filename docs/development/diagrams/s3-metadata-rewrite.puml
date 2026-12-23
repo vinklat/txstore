@@ -15,13 +15,16 @@ alt size < 5 GiB
   end
 else size >= 5 GiB
   S3Client -> Backend : GET tagging
-  S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL, tags)
+  S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL, tags up to 2 KiB)
   loop ranges of 256 MiB or more
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
   opt 412 on the quoted ETag
     S3Client -> Backend : CompleteMultipartUpload, IfMatch=<bare ETag>
+  end
+  opt tags over 2 KiB encoded
+    S3Client -> Backend : PutObjectTagging key
   end
 end
 opt 412 left standing, a part copy's included

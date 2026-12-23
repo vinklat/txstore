@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         GrantTypeDef,
         HeadObjectOutputTypeDef,
         ObjectIdentifierTypeDef,
+        TagTypeDef,
     )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,9 @@ LARGE_OBJECT_THRESHOLD = 5 * GIB
 MULTIPART_COPY_PART_SIZE = 256 * MIB
 # Most parts S3 accepts in one multipart upload.
 MULTIPART_MAX_PARTS = 10_000
+# Longest encoded tag set a multipart copy sends as the `Tagging` header: S3 caps the request
+# headers at 8 KB, 2 KB of it user metadata, so a longer set is written after the completion.
+MULTIPART_TAGGING_HEADER_MAX = 2 * KIB
 
 _TIMEOUT_S = 60
 _POOL_SIZE = 10
@@ -616,12 +620,11 @@ class S3Client:
             return
         self._multipart_copy(src, src.bucket, src.key, metadata, if_match=if_match)
 
-    def _tagging(self, src: CopySource) -> str | None:
-        """Return the tags of `src` as a ``Tagging`` value, or None when it has none."""
-        tags = self._client.get_object_tagging(Bucket=src.bucket, Key=src.key).get("TagSet", [])
-        if not tags:
-            return None
-        return urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
+    def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
+        """Return the tags of `src`, read with one request; empty when it has none."""
+        return list(
+            self._client.get_object_tagging(Bucket=src.bucket, Key=src.key).get("TagSet", [])
+        )
 
     def _multipart_copy(
         self,
@@ -635,14 +638,18 @@ class S3Client:
         """Copy large `src` to `dst_key` in `_copy_part_size` ranges; abort on any failure.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a
-        single copy keeps, the source's tags included, read with one more request. Every part
-        is conditional on `src.etag`, so no part reads a newer version. With `if_match` the
-        completing request is conditional on `src.etag` (``IfMatch``), so a write onto the
-        source after the last part is not overwritten; a copy onto another key passes None.
+        single copy keeps, the source's tags included, read with one more request. Tags that
+        encode to more than `MULTIPART_TAGGING_HEADER_MAX` are written after the completion
+        instead → [STORAGE.md](STORAGE.md#s3-copies). Every part is conditional on `src.etag`,
+        so no part reads a newer version. With `if_match` the completing request is conditional
+        on `src.etag` (``IfMatch``), so a write onto the source after the last part is not
+        overwritten; a copy onto another key passes None.
         """
         create = _write_params(src, metadata)
-        tagging = self._tagging(src)
-        if tagging is not None:
+        tags = self._tag_set(src)
+        tagging = urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
+        tags_in_header = len(tagging) <= MULTIPART_TAGGING_HEADER_MAX
+        if tags and tags_in_header:
             create["Tagging"] = tagging
         upload_id = self._client.create_multipart_upload(Bucket=dst_bucket, Key=dst_key, **create)[
             "UploadId"
@@ -689,3 +696,8 @@ class S3Client:
                     "Abort of multipart copy %s/%s failed: %s", dst_bucket, dst_key, abort_exc
                 )
             raise
+        if tags and not tags_in_header:
+            # After the completion, so nothing is left to abort if it fails.
+            self._client.put_object_tagging(
+                Bucket=dst_bucket, Key=dst_key, Tagging={"TagSet": tags}
+            )

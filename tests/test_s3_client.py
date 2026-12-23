@@ -740,6 +740,64 @@ def test_large_object_rewrite_keeps_tags(
     assert ("Tagging" in creates[0]) is tagged
 
 
+# Ten tags of 256 two-byte characters: 15,399 bytes encoded, over S3's 8 KB request headers.
+_LONG_TAGS = [(f"k{i}", "é" * 256) for i in range(10)]
+# Each large-object operation with the key it writes.
+_LARGE_TARGETS = [
+    pytest.param(*op.values, key, id=op.id)
+    for op, key in zip(_LARGE_OPS, ("big", "dst"), strict=True)
+]
+
+
+def _tag(client: S3Client, bucket: str, key: str, tags: list[tuple[str, str]]) -> None:
+    client._client.put_object_tagging(
+        Bucket=bucket,
+        Key=key,
+        Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags]},
+    )
+
+
+@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
+@pytest.mark.parametrize(
+    ("tags", "in_header"),
+    [pytest.param(_TAGS, True, id="short"), pytest.param(_LONG_TAGS, False, id="long")],
+)
+def test_multipart_copy_writes_tags_over_the_header_budget_after_the_completion(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    key: str,
+    tags: list[tuple[str, str]],
+    in_header: bool,
+) -> None:
+    """moto takes any header size, so the request that carried the tags is checked."""
+    _large_object(client, bucket, monkeypatch)
+    _tag(client, bucket, "big", tags)
+    creates = _spy(monkeypatch, client, "create_multipart_upload")
+    tag_writes = _spy(monkeypatch, client, "put_object_tagging")
+    op(client, bucket)
+    assert _tags(client, bucket, key) == tags
+    assert ("Tagging" in creates[0]) is in_header
+    assert [call["Key"] for call in tag_writes] == ([] if in_header else [key])
+
+
+@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
+def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp, key: str
+) -> None:
+    """The completed copy or rewrite stays, without the tags; nothing is left to abort."""
+    _large_object(client, bucket, monkeypatch)
+    _tag(client, bucket, "big", _LONG_TAGS)
+    denied = client_error("AccessDenied", 403, op="PutObjectTagging")
+    monkeypatch.setattr(client._client, "put_object_tagging", _raising(denied))
+    with pytest.raises(ClientError) as info:
+        op(client, bucket)
+    assert info.value is denied
+    assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
+    assert _tags(client, bucket, key) == []
+
+
 # Copies
 
 _COPY_PATHS = [pytest.param(False, id="single"), pytest.param(True, id="multipart")]

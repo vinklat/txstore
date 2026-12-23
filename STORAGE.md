@@ -485,9 +485,11 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Large-object ranges | 256 MiB; a source that would need more than S3's 10,000 parts of that size is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
 | Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` when they encode to 2 KiB or less → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Long tag sets | Tags that encode to more than 2 KiB, which with the user metadata could pass S3's 8 KB of request headers, are written with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
+| Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags; a `move` keeps its source. |
 
 ## S3 metadata rewrites
 

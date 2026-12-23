@@ -10,11 +10,14 @@ alt size < 5 GiB
   S3Client -> Backend : CopyObject src → dst, storage headers, ACL, CopySourceIfMatch=ETag
 else size >= 5 GiB
   S3Client -> Backend : GET tagging
-  S3Client -> Backend : CreateMultipartUpload dst (metadata, headers, ACL, tags)
+  S3Client -> Backend : CreateMultipartUpload dst (metadata, headers, ACL, tags up to 2 KiB)
   loop ranges of 256 MiB or more
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload, no IfMatch
+  opt tags over 2 KiB encoded
+    S3Client -> Backend : PutObjectTagging dst
+  end
 end
 alt copy succeeds
   S3Client --> StorageS3 : canned ACL the copy set

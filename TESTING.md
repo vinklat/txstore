@@ -74,6 +74,7 @@ not copied here.
 | S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 rewrite tags | Tags kept by the multipart metadata rewrite → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, and tags kept → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 long tag sets | On the multipart copy and rewrite: tags within the header budget sent on `CreateMultipartUpload`, longer ones written after the completion, and a failed late tag write raised with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy archive class | An archive class not passed on → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart ranges | The default range size up to the part limit and larger ranges above it, copied in no more parts than the limit → [STORAGE.md](STORAGE.md#s3-copies). |

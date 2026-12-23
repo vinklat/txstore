@@ -63,12 +63,14 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
   rejects an unquoted `If-Match`, never ignoring it →
   [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
-- Some Ceph RGW deployments ignore some of these conditions, and txstore does not detect it; use an
-  endpoint that enforces them, or let one writer at a time write the root, serialized outside
-  txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
+- Some Ceph RGW deployments ignore some of these conditions, and the source check
+  (`CopySourceIfMatch`) on the part copies of a metadata call on an object of 5 GiB or more; txstore
+  does not detect it. Use an endpoint that enforces them, or let one writer at a time write the
+  root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
   - an ignored delete condition can let the writer lock fail to exclude writers;
   - an ignored copy or completion condition can lose a write landing during a metadata call;
-  - an ignored source check on part copies can mix two versions of an object of 5 GiB or more.
+  - an ignored part-copy source check, with an ignored completion condition, can mix two versions of
+    an object of 5 GiB or more.
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`

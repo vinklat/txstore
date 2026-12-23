@@ -7,7 +7,7 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a non-`STANDARD` storage class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a metadata rewrite in a transaction keeps them too → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a storage class other than `STANDARD` or an archive class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a metadata rewrite in a transaction keeps them too → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copies at 8 MiB and above | No longer boto3's managed copy: below 5 GiB one `CopyObject` keeps tags, and on s3transfer before 0.18 (Debian) the user metadata and content headers, which a copy at or above 8 MiB used to drop → [STORAGE.md](STORAGE.md#s3-copies). |
 | Large S3 copies and rewrites keep tags | At or above 5 GiB, a copy or metadata rewrite reads the source's tags and passes them again; grant `s3:GetObjectTagging` and `s3:PutObjectTagging` → [STORAGE.md](STORAGE.md#s3-copies). |
 | Guarded S3 copy source | A copy is conditional on the ETag its HEAD read, so a source changed during the copy raises `StorageException` instead of being copied → [STORAGE.md](STORAGE.md#s3-copies). |

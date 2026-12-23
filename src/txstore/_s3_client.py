@@ -147,6 +147,9 @@ _STORAGE_HEADERS: tuple[str, ...] = (
 )
 # A HEAD omits the default class; one passed explicitly would only repeat it.
 _DEFAULT_STORAGE_CLASS = "STANDARD"
+# A copy in an archive class is archived again, so the next copy of it, a commit or revert
+# included, fails until it is restored; such a copy takes the bucket default instead.
+_ARCHIVE_STORAGE_CLASSES: frozenset[str] = frozenset({"GLACIER", "DEEP_ARCHIVE"})
 
 
 def _picked(head: Mapping[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
@@ -160,10 +163,18 @@ def _content_headers(head: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _storage_headers(head: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the copy parameters that keep the storage headers and class of a HEAD response."""
+    """Return the copy parameters that keep the storage headers and class of a HEAD response.
+
+    Neither the default class nor an archive class is passed on
+    → [STORAGE.md](STORAGE.md#s3-copies).
+    """
     params = _picked(head, _STORAGE_HEADERS)
     storage_class = head.get("StorageClass")
-    if storage_class and storage_class != _DEFAULT_STORAGE_CLASS:
+    if (
+        storage_class
+        and storage_class != _DEFAULT_STORAGE_CLASS
+        and storage_class not in _ARCHIVE_STORAGE_CLASSES
+    ):
         params["StorageClass"] = storage_class
     return params
 

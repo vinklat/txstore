@@ -12,7 +12,7 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
@@ -38,6 +38,9 @@ from txstore import (
     TransactionHistory,
     maybe_transaction,
 )
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3.literals import StorageClassType
 
 
 @pytest.fixture
@@ -190,6 +193,24 @@ def test_add_metadata_keeps_the_acl_a_staged_put_recorded(storage: StorageS3) ->
         storage.transaction_commit()
 
     assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+
+
+@pytest.mark.parametrize("storage_class", ["GLACIER", "DEEP_ARCHIVE"])
+def test_a_restored_archive_object_reverts_from_its_backup(
+    storage: StorageS3, storage_class: StorageClassType
+) -> None:
+    """A backup copied into the archive class could not be copied back until restored."""
+    client = storage._s3_client._client
+    full = storage._obj_full("a.txt")
+    client.put_object(Bucket=storage.bucket, Key=full, Body=b"orig", StorageClass=storage_class)
+    client.restore_object(Bucket=storage.bucket, Key=full, RestoreRequest={"Days": 1})
+
+    txn = storage.transaction_begin()
+    storage.put("a.txt", b"new")
+    storage.transaction_commit()
+    storage.transaction_revert(txn)
+
+    assert storage.get("a.txt") == b"orig"
 
 
 def test_add_metadata_in_a_transaction_keeps_the_storage_headers(storage: StorageS3) -> None:

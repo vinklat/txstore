@@ -466,7 +466,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | -- | -- |
 | Single copy | Below 5 GiB, one `CopyObject` keeps the user metadata, content headers, and tags. |
 | Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
-| Storage class | A `StorageClass` other than `STANDARD` is passed again; otherwise none is sent. |
+| Storage class | A `StorageClass` other than `STANDARD`, `GLACIER`, and `DEEP_ARCHIVE` is passed again; otherwise none is sent and the copy takes the bucket default. |
+| Archive classes | A restored `GLACIER` or `DEEP_ARCHIVE` source is not copied into its class, which would archive the copy and fail every later copy of it, a commit or revert included. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |

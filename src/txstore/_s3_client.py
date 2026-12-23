@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3.type_defs import (
         CompletedMultipartUploadTypeDef,
         CompletedPartTypeDef,
+        CopySourceTypeDef,
         GrantTypeDef,
         HeadObjectOutputTypeDef,
         ObjectIdentifierTypeDef,
@@ -237,24 +238,31 @@ class CopySource:
     write_acl: ObjectCannedACL | None
 
 
-def _source_args(src: CopySource) -> dict[str, Any]:
+class _SourceArgs(TypedDict):
+    """The source of a copy request and its ETag condition."""
+
+    CopySource: CopySourceTypeDef
+    CopySourceIfMatch: str
+
+
+def _source_args(src: CopySource) -> _SourceArgs:
     """Return the source of a copy request, conditional on the ETag its HEAD read."""
     return {"CopySource": {"Bucket": src.bucket, "Key": src.key}, "CopySourceIfMatch": src.etag}
 
 
-def _copy_params(src: CopySource) -> dict[str, Any]:
+def _resent_args(src: CopySource) -> dict[str, Any]:
     """Return what every copy resets and so passes again from `src`: storage headers and ACL."""
     return {**src.storage_headers, **_acl_args(src.write_acl)}
 
 
-def _write_params(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
+def _replace_args(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
     """Return `metadata` and the `src` fields a ``REPLACE`` copy or multipart upload resends.
 
-    Neither keeps the content headers either, so they are passed again on top of `_copy_params`
+    Neither keeps the content headers either, so they are passed again on top of `_resent_args`
     → [STORAGE.md](STORAGE.md#s3-copies). Tags are not included: a ``REPLACE`` copy keeps them
     and `S3Client._multipart_copy` adds them.
     """
-    return {"Metadata": dict(metadata), **src.content_headers, **_copy_params(src)}
+    return {"Metadata": dict(metadata), **src.content_headers, **_resent_args(src)}
 
 
 def _copy_part_size(size: int) -> int:
@@ -583,7 +591,7 @@ class S3Client:
         if src.size < LARGE_OBJECT_THRESHOLD:
             # The default `COPY` directives keep the metadata, content headers, and tags.
             self._client.copy_object(
-                Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_params(src)
+                Bucket=bucket, Key=dst_key, **_source_args(src), **_resent_args(src)
             )
         else:
             with self._multipart_copy(src, dst_key, src.metadata) as complete:
@@ -608,7 +616,7 @@ class S3Client:
         carry `src.etag` as ``IfMatch``.
         """
         if src.size < LARGE_OBJECT_THRESHOLD:
-            params = _write_params(src, metadata)
+            replace = _replace_args(src, metadata)
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
             # lands while the copy runs is not overwritten. Only `IfMatch` goes through
             # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
@@ -621,7 +629,7 @@ class S3Client:
                     **_source_args(src),
                     IfMatch=etag,
                     MetadataDirective="REPLACE",
-                    **params,
+                    **replace,
                 ),
                 src.etag,
             )
@@ -651,7 +659,7 @@ class S3Client:
         → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the block,
         with any condition it needs; a failure of the parts or of that completion aborts it.
         """
-        create = _write_params(src, metadata)
+        create = _replace_args(src, metadata)
         tags = self._tag_set(src)
         tagging = urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
         late_tags = tags if len(tagging) > MULTIPART_TAGGING_HEADER_MAX else []

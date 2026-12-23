@@ -159,7 +159,7 @@ _STORAGE_HEADERS: tuple[str, ...] = (
 # A HEAD omits the default class; one passed explicitly would only repeat it.
 _DEFAULT_STORAGE_CLASS = "STANDARD"
 # A copy in an archive class is archived again, so the next copy of it, a commit or revert
-# included, fails until it is restored; such a copy takes the bucket default instead.
+# included, fails until it is restored; such a copy takes the endpoint's default class instead.
 _ARCHIVE_STORAGE_CLASSES: frozenset[str] = frozenset({"GLACIER", "DEEP_ARCHIVE"})
 
 

@@ -935,7 +935,7 @@ def test_object_copy_sends_no_default_or_archive_storage_class(
     multipart: bool,
     storage_class: str,
 ) -> None:
-    """The copy takes the bucket default, so a restored archive source is not archived again."""
+    """The copy takes the endpoint default, so a restored archive source is not archived again."""
     _copy_path(monkeypatch, multipart)
     client.object_put(bucket, "src", b"x")
     patch_head(monkeypatch, client._client, lambda head: {**head, "StorageClass": storage_class})

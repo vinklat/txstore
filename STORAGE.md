@@ -468,7 +468,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
 | KMS key policy | A key policy that refuses the copy → `StorageException`. |
 | KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the bucket default. |
+| Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the endpoint's default class (`STANDARD` on AWS). |
 | Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived. |
 | Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |

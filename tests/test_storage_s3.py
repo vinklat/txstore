@@ -26,7 +26,16 @@ from botocore.exceptions import (
     ResponseStreamingError,
     SSLError,
 )
-from helpers.s3 import client_error, expired_lock_body, is_public, s3_bucket, s3_storage
+from helpers.s3 import (
+    bare_if_match_only,
+    client_error,
+    expired_lock_body,
+    is_public,
+    patch_head,
+    quoted_if_match_only,
+    s3_bucket,
+    s3_storage,
+)
 from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
 from urllib3.exceptions import ProtocolError
 
@@ -1064,30 +1073,50 @@ def test_a_per_call_acl_that_is_no_canned_acl_fails_before_any_request(
 
 
 # --------------------------------------------------------------------------- #
-# add_metadata fallback
+# Metadata rewrites
 # --------------------------------------------------------------------------- #
+
+
+def _fail_rewrites(
+    monkeypatch: pytest.MonkeyPatch, storage: StorageS3, *errors: Exception | None
+) -> list[dict[str, str]]:
+    """Make the next rewrites raise `errors` in turn, None letting one through; record each.
+
+    Returns:
+        The metadata every rewrite was asked to write, failed or not.
+    """
+    client = storage._s3_client
+    real = client.object_rewrite_metadata
+    pending = list(errors)
+    written: list[dict[str, str]] = []
+
+    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
+        written.append(dict(metadata))
+        error = pending.pop(0) if pending else None
+        if error is not None:
+            raise error
+        real(src, metadata, **kwargs)
+
+    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+    return written
 
 
 def test_add_metadata_replaces_metadata_that_would_exceed_the_limit(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The fallback reuses the source: one HEAD and one ACL read, one rewrite that lands."""
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    too_large = client_error("MetadataTooLarge", status=400)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(too_large)
-    )
-    rewrites: list[str] = []
-    real_rewrite = storage._s3_client._rewrite_metadata
-
-    def counting_rewrite(obj: Any, *args: Any) -> None:
-        rewrites.append(obj.key)
-        real_rewrite(obj, *args)
-
-    monkeypatch.setattr(storage._s3_client, "_rewrite_metadata", counting_rewrite)
-    with caplog.at_level(logging.WARNING):
+    written = _fail_rewrites(monkeypatch, storage, client_error("MetadataTooLarge", status=400))
+    boto = storage._s3_client._client
+    with (
+        patch.object(boto, "head_object", side_effect=boto.head_object) as heads,
+        patch.object(boto, "get_object_acl", side_effect=boto.get_object_acl) as acls,
+        caplog.at_level(logging.WARNING),
+    ):
         storage.add_metadata("a.txt", {"new": "2"})
 
-    assert rewrites == ["a.txt"]  # one rewrite: no window without metadata
+    assert written == [{"old": "1", "new": "2"}, {"new": "2"}]
+    assert (heads.call_count, acls.call_count) == (1, 1)
     assert storage.get_metadata("a.txt") == {"new": "2"}
     assert "exceeds the S3 limit" in caplog.text
 
@@ -1098,12 +1127,7 @@ def test_add_metadata_replacing_rewrite_applies_the_acl(
     """The fallback rewrite applies the caller's `acl` as the merge does; the bucket is private."""
     with s3_bucket(moto_server) as storage:
         storage.put("a.txt", b"x", metadata={"old": "1"})
-        too_large = client_error("MetadataTooLarge", status=400)
-        monkeypatch.setattr(
-            storage._s3_client,
-            "object_put_metadata",
-            lambda *_, **__: (_ for _ in ()).throw(too_large),
-        )
+        _fail_rewrites(monkeypatch, storage, client_error("MetadataTooLarge", status=400))
 
         storage.add_metadata("a.txt", {"new": "2"}, acl="public-read")
 
@@ -1115,15 +1139,11 @@ def test_add_metadata_keeps_metadata_when_the_replacing_rewrite_fails(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     storage.put("a.txt", b"x", metadata={"old": "1"})
-    too_large = client_error("MetadataTooLarge", status=400)
-    slow_down = client_error("SlowDown", status=503)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(too_large)
-    )
-    monkeypatch.setattr(
-        storage._s3_client,
-        "object_replace_metadata",
-        lambda *_, **__: (_ for _ in ()).throw(slow_down),
+    _fail_rewrites(
+        monkeypatch,
+        storage,
+        client_error("MetadataTooLarge", status=400),
+        client_error("SlowDown", status=503),
     )
 
     with pytest.raises(StorageException, match="Error writing metadata a.txt"):
@@ -1132,20 +1152,278 @@ def test_add_metadata_keeps_metadata_when_the_replacing_rewrite_fails(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
+def test_add_metadata_fails_when_the_object_changes_before_the_replacing_rewrite(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fallback rewrite keeps the first attempt's ETag condition, so it refuses a new write."""
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    _enforce_etag_conditions(monkeypatch, storage)
+    client = storage._s3_client
+    real = client.object_rewrite_metadata
+    written: list[dict[str, str]] = []
+
+    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
+        written.append(dict(metadata))
+        if len(written) == 1:
+            storage.put("a.txt", b"y", metadata={"other": "2"})
+            raise client_error("MetadataTooLarge", status=400)
+        real(src, metadata, **kwargs)
+
+    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+
+    with pytest.raises(StorageException, match="a.txt: .*changed during") as exc_info:
+        storage.add_metadata("a.txt", {"new": "2"})
+
+    assert isinstance(exc_info.value.__cause__, ClientError)
+    assert len(written) == 2
+    assert storage.get_metadata("a.txt") == {"other": "2"}
+
+
 def test_add_metadata_keeps_metadata_on_any_other_error(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     storage.put("a.txt", b"x", metadata={"old": "1"})
     denied = client_error("AccessDenied", status=403)
-    monkeypatch.setattr(
-        storage._s3_client, "object_put_metadata", lambda *_, **__: (_ for _ in ()).throw(denied)
-    )
+    written = _fail_rewrites(monkeypatch, storage, denied)
 
     with pytest.raises(StorageException, match="Error writing metadata a.txt") as exc_info:
         storage.add_metadata("a.txt", {"new": "2"})
 
     assert exc_info.value.__cause__ is denied
+    assert len(written) == 1
     assert storage.get_metadata("a.txt") == {"old": "1"}
+
+
+_METADATA_VERBS = [
+    pytest.param(
+        lambda s: s.add_metadata("a.txt", {"new": "2"}), "Error writing metadata", id="add"
+    ),
+    pytest.param(lambda s: s.delete_metadata("a.txt"), "Error deleting metadata", id="clear"),
+    pytest.param(
+        lambda s: s.delete_metadata_fields("a.txt", ["old"]),
+        "Error deleting metadata",
+        id="fields",
+    ),
+]
+
+
+@pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)
+def test_a_head_without_etag_fails_the_metadata_rewrite(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    message: str,
+) -> None:
+    """Without an ETag the copy cannot be conditional, so every verb refuses and writes nothing."""
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    patch_head(
+        monkeypatch,
+        storage._s3_client._client,
+        lambda head: {k: v for k, v in head.items() if k != "ETag"},
+    )
+
+    with pytest.raises(StorageException, match=f"{message} a.txt: .*returned no ETag") as exc_info:
+        call(storage)
+
+    assert isinstance(exc_info.value.__cause__, OSError)
+    assert storage.get_metadata("a.txt") == {"old": "1"}
+
+
+def _enforce_etag_conditions(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageS3,
+    during_copy: Callable[[], None] | None = None,
+) -> None:
+    """Refuse a copy or completion whose ETag condition no longer holds, as S3 does.
+
+    moto ignores ``CopySourceIfMatch`` and ``IfMatch``, so without this a rewrite of a changed
+    object would succeed. `during_copy` runs inside the single copy, after its source check and
+    before its destination check, as a write landing while S3 copies would.
+    """
+    boto = storage._s3_client._client
+
+    def refuse_unless(etag: str | None, bucket: str, key: str, op: str) -> None:
+        if etag != boto.head_object(Bucket=bucket, Key=key)["ETag"]:
+            raise client_error("PreconditionFailed", status=412, op=op)
+
+    for name, op in (("copy_object", "CopyObject"), ("upload_part_copy", "UploadPartCopy")):
+        real = getattr(boto, name)
+
+        def guarded(real: Any = real, op: str = op, **kwargs: Any) -> Any:
+            assert "CopySourceIfMatch" in kwargs, f"{op} sent no CopySourceIfMatch"
+            source = kwargs["CopySource"]
+            refuse_unless(kwargs["CopySourceIfMatch"], source["Bucket"], source["Key"], op)
+            if op == "CopyObject":
+                assert "IfMatch" in kwargs, "CopyObject sent no IfMatch"
+                if during_copy is not None:
+                    during_copy()
+                refuse_unless(kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], op)
+            return real(**kwargs)
+
+        monkeypatch.setattr(boto, name, guarded)
+    complete = boto.complete_multipart_upload
+
+    def guarded_complete(**kwargs: Any) -> Any:
+        assert "IfMatch" in kwargs, "CompleteMultipartUpload sent no IfMatch"
+        refuse_unless(kwargs["IfMatch"], kwargs["Bucket"], kwargs["Key"], "CompleteMultipartUpload")
+        return complete(**kwargs)
+
+    monkeypatch.setattr(boto, "complete_multipart_upload", guarded_complete)
+
+
+# Only `IfMatch` requests change: moto ignores the header, so the wrapper decides the 412.
+_IF_MATCH_REQUESTS = ("copy_object", "complete_multipart_upload")
+
+
+def _if_match_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: StorageS3,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
+) -> list[str]:
+    """Put `endpoint` in front of every `IfMatch` request; return the ``IfMatch`` values sent."""
+    boto = storage._s3_client._client
+    sent: list[str] = []
+    for name in _IF_MATCH_REQUESTS:
+        inner = endpoint(getattr(boto, name))
+
+        def call(inner: Callable[..., Any] = inner, **kwargs: Any) -> Any:
+            sent.append(kwargs["IfMatch"])
+            return inner(**kwargs)
+
+        monkeypatch.setattr(boto, name, call)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "forms"),
+    [
+        pytest.param(bare_if_match_only, ["quoted", "bare"], id="bare-etag-only"),
+        pytest.param(quoted_if_match_only, ["quoted"], id="quoted-etag-only"),
+    ],
+)
+@pytest.mark.parametrize(
+    "large", [pytest.param(False, id="copy"), pytest.param(True, id="multipart")]
+)
+def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
+    forms: list[str],
+    large: bool,
+) -> None:
+    """A 412 on the quoted ``IfMatch`` is retried bare, as Ceph RGW needs; nothing else is.
+
+    The ETag conditions are enforced, so this is also the control case: an unchanged object
+    passes every condition.
+    """
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    etag = storage._s3_client.object_head(storage.bucket, "a.txt")["ETag"]
+    _enforce_etag_conditions(monkeypatch, storage)
+    sent = _if_match_endpoint(monkeypatch, storage, endpoint)
+
+    storage.add_metadata("a.txt", {"new": "2"})
+
+    assert sent == [{"quoted": etag, "bare": etag.strip('"')}[form] for form in forms]
+    assert storage.get_metadata("a.txt") == {"old": "1", "new": "2"}
+
+
+_ENDPOINTS = [("both-forms", lambda real: real), ("bare-etag-only", bare_if_match_only)]
+_WRITE_TIMINGS = [
+    ("copy", False, "copy"),
+    ("copy-commit", False, "during"),
+    ("multipart", True, "copy"),
+    ("multipart-commit", True, "complete"),
+]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "large", "write_before"),
+    [
+        pytest.param(endpoint, large, write_before, id=f"{timing}-{endpoint_id}")
+        for endpoint_id, endpoint in _ENDPOINTS
+        for timing, large, write_before in _WRITE_TIMINGS
+        # A part copy refused for its source never reaches the `IfMatch` completion, so the
+        # endpoint's ETag form cannot change that case.
+        if (endpoint_id, timing) != ("bare-etag-only", "multipart")
+    ],
+)
+@pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)
+def test_a_concurrent_write_fails_the_metadata_rewrite(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    large: bool,
+    write_before: str,
+    call: Callable[[StorageS3], object],
+    message: str,
+    endpoint: Callable[[Callable[..., Any]], Callable[..., Any]],
+) -> None:
+    """The copy's read and write and the multipart commit carry the HEAD's ETag.
+
+    A write before the copy, while it runs, or before the commit is kept; the retry with the bare
+    ETag names the version the HEAD read, so it is refused too.
+    """
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    client = storage._s3_client
+
+    def concurrent_write() -> None:
+        client.object_put(storage.bucket, "a.txt", b"y", metadata={"other": "2"})
+
+    _enforce_etag_conditions(
+        monkeypatch, storage, during_copy=concurrent_write if write_before == "during" else None
+    )
+    if write_before == "copy":
+        read_source = client.object_metadata_source
+
+        def read_then_write(*args: Any, **kwargs: Any) -> Any:
+            src = read_source(*args, **kwargs)
+            concurrent_write()
+            return src
+
+        monkeypatch.setattr(client, "object_metadata_source", read_then_write)
+    elif write_before == "complete":
+        complete = client._client.complete_multipart_upload
+
+        def write_then_complete(**kwargs: Any) -> Any:
+            concurrent_write()
+            return complete(**kwargs)
+
+        monkeypatch.setattr(client._client, "complete_multipart_upload", write_then_complete)
+    _if_match_endpoint(monkeypatch, storage, endpoint)
+
+    with pytest.raises(StorageException, match=f"{message} a.txt: .*changed during") as exc_info:
+        call(storage)
+
+    assert type(exc_info.value) is StorageException
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, ClientError)
+    assert cause.response["ResponseMetadata"]["HTTPStatusCode"] == 412
+    assert storage.get_metadata("a.txt") == {"other": "2"}
+    assert storage.get("a.txt") == b"y"
+    assert client._client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
+
+
+def test_add_metadata_merges_keys_case_insensitively(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x")
+    storage.add_metadata("a.txt", {"foo": "1"})
+    storage.add_metadata("a.txt", {"Foo": "2"})
+    assert storage.get_metadata("a.txt") == {"foo": "2"}
+
+
+def test_add_metadata_keeps_the_last_of_keys_differing_in_case(storage: StorageS3) -> None:
+    """Whatever the stored keys, the later of two input keys that differ only in case wins."""
+    storage.put("a.txt", b"x", metadata={"foo": "0"})
+    storage.add_metadata("a.txt", {"Foo": "1", "foo": "2"})
+    assert storage.get_metadata("a.txt") == {"foo": "2"}
+
+
+def test_delete_metadata_fields_matches_keys_case_insensitively(storage: StorageS3) -> None:
+    storage.put("a.txt", b"x", metadata={"content-hash": "h", "keep": "k"})
+    storage.delete_metadata_fields("a.txt", ["Content-Hash"])
+    assert storage.get_metadata("a.txt") == {"keep": "k"}
 
 
 # --------------------------------------------------------------------------- #
@@ -1186,11 +1464,25 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="put",
         ),
         pytest.param(
-            "object_delete_metadata",
+            "object_rewrite_metadata",
             lambda s: s.delete_metadata("a.txt"),
             "Error deleting metadata",
             None,
             id="delete_metadata",
+        ),
+        pytest.param(
+            "object_metadata_source",
+            lambda s: s.add_metadata("a.txt", {"k": "v"}),
+            "Error writing metadata",
+            None,
+            id="add_metadata-head",
+        ),
+        pytest.param(
+            "object_rewrite_metadata",
+            lambda s: s.add_metadata("a.txt", {"k": "v"}),
+            "Error writing metadata",
+            None,
+            id="add_metadata",
         ),
         pytest.param("bucket_list", lambda s: s.list(), "Error listing S3 bucket", None, id="list"),
         pytest.param(
@@ -1230,7 +1522,7 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="move",
         ),
         pytest.param(
-            "object_delete_metadata",
+            "object_rewrite_metadata",
             lambda s: s.delete_metadata_fields("a.txt", ["k"]),
             "Error deleting metadata",
             None,

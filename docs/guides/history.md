@@ -52,6 +52,9 @@ you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when y
 | Filesystem | `flock` on `.transactions.lock`; waits until free. |
 | S3 | A conditional write of `.transactions.lock`; retries until the acquire timeout, and takes over a lock whose TTL has passed → [STORAGE.md](../../STORAGE.md#locking). |
 
+On an endpoint that ignores `If-Match` on deletes, the writer lock can fail to exclude writers →
+[STORAGE.md](../../STORAGE.md#locking); what to do → [Backends](backends.md#s3-specifics).
+
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a
 block on the same root raises `StorageException` instead of waiting, through any instance of the

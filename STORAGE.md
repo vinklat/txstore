@@ -28,7 +28,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
-| Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
+| Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS, with its case kept; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
 | `put(path, data, metadata=None, acl=None)` / `put_stream(...)` | Write bytes / stream with optional metadata and a backend ACL (`fs` octal mode → [VALIDATION.md](VALIDATION.md#filename-safety), `s3` canned ACL → [S3 ACL rules](#s3-acl-rules)). |
 | `put` metadata on `fs` | Best-effort: an xattr failure after the bytes are written is logged, not raised, and the object stays written. |
 | `put_stream` from a failing stream | → `StorageException` chained from the stream's error. |
@@ -85,6 +85,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
 | `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
+| `s3` bucket features | Use a bucket without versioning or Object Lock; txstore is not designed for either. |
 | `s3` consistency | Use an endpoint with strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
 | `s3` `format()` | Deletes and recreates the bucket through `delete_bucket()`; with a prefix → `StorageException`. |
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
@@ -364,8 +365,8 @@ run (listing through the last footmark delete). `append` and `save` take no lock
 those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
 includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
 [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`,
-each matching or rejecting an unquoted ETag as well; a non-conforming endpoint → the table below.
+conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`; a
+non-conforming endpoint → the table below.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -386,8 +387,7 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
-| ETag form | A take-over or release refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
-| Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
@@ -405,8 +405,7 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 
 | Non-conforming endpoint | Effect |
 | -- | -- |
-| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
-| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
+| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a release there can delete a peer's lock: one taken over after the TTL, or one acquired before a delete resent after a lost response → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ### Recording rules
 
@@ -418,6 +417,17 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 - History append after commit, `save` after revert, and the forget-then-rewrite of a prune are not
   atomic with the footmark lifecycle → [ROADMAP.md](ROADMAP.md#known-deviations).
 
+## S3 conditional writes
+
+| Rule | Behavior |
+| -- | -- |
+| Scope | The `IfMatch` requests of [Locking](#locking) and [S3 metadata rewrites](#s3-metadata-rewrites). |
+| ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
+| Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| Endpoint | Every request in scope needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
+| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
+| Ignored condition | An endpoint that ignores a condition a request in scope carries, in either ETag form, drops that guard, so the request writes or deletes regardless → [ROADMAP.md](ROADMAP.md#known-deviations). |
+
 ## S3 ACL rules
 
 `S3Client.object_copy` copies with the canned ACL it is given, else with the source's group canned
@@ -427,7 +437,8 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Situation | ACL / behavior |
 | -- | -- |
 | `put`, `put_stream` with `acl=None` | `default_acl` from construction is applied; `None` sends no ACL. |
-| `add_metadata` with `acl=None` | The object keeps its ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); `default_acl` is not applied. |
+| `add_metadata` with `acl=None` | The object keeps its group canned ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); `default_acl` is not applied. |
+| Metadata rewrite other grants | Not carried → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Bucket creation | `bucket_acl` from construction. |
 | History and lock objects | `private` when a `default_acl` is set; no ACL under `NO_ACL`, and `bucket-owner-full-control` under that default, since a bucket that enforces bucket-owner ownership refuses every other ACL. |
 | Copy in a transaction | The ACL the sidecar recorded for the source wins and is recorded for the destination; covers `_backup`, the staged metadata copy, commit of a PUT footmark, and `copy`. |
@@ -448,16 +459,33 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 ## S3 metadata rewrites
 
 S3 metadata is immutable, so `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy
-the object onto itself with `MetadataDirective="REPLACE"` in `txstore/_s3_client.py`.
+the object onto itself with `MetadataDirective="REPLACE"` in `txstore/_s3_client.py`, after one HEAD
+that supplies the ETag, size, user metadata, and kept headers.
 
 | Rule | Behavior |
 | -- | -- |
-| Merge | `object_put_metadata` merges the new entries over the existing user metadata. |
-| Replace | `object_replace_metadata` writes exactly the given entries in one rewrite. |
-| Removal | `object_delete_metadata` drops the named keys, ignoring absent ones; `None` drops every key and an empty list none. |
-| System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, and `CacheControl` are carried over; `REPLACE` would otherwise reset them. |
+| Keys | User metadata keys are lowercase, as S3 stores them. |
+| Key input | Keys passed in any case are lowercased before the merge and the removal. |
+| Case collision | Of keys differing only in case, the last wins. |
+| Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
+| Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
+| System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
+| Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
+| In a transaction | The rewrite reads the kept headers and storage class from the staged copy, from which S3 copies already strip some → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| SSE-C | A metadata rewrite on an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
+| ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
+| KMS key policy | A key policy that refuses the rewrite → `StorageException`. |
+| KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Read guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the object changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
+| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` with the metadata unchanged. |
+| Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
+| Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
+| Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the rewrite is a multipart copy in 256 MiB ranges; any failure aborts the upload → `StorageException`. |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |

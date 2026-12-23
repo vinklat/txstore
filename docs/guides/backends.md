@@ -44,10 +44,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   and `.../releases/stable` reach the same keys, and an empty segment (`//`) is refused →
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
-  `add_metadata` keeps the object's ACL unless it passes one. Inside a transaction, `copy` and
-  `move` reuse the ACL the source was written with in that transaction; otherwise they carry the
-  source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is sent, so
-  the bucket's policy and ownership settings decide access; a public mirror passes
+  `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
+  `copy` and `move` reuse the ACL the source was written with in that transaction; otherwise they
+  carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is
+  sent, so the bucket's policy and ownership settings decide access; a public mirror passes
   `s3_default_acl="public-read"`. A bucket created with `create_path=True` gets no ACL unless
   `s3_bucket_acl` names one; a canned bucket ACL grants more than the same object ACL →
   [STORAGE.md](../../STORAGE.md#construction).
@@ -59,17 +59,34 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
-  on writes, `If-Match` on deletes) and matches or rejects an unquoted `If-Match`, never ignoring it
-  → [STORAGE.md](../../STORAGE.md#locking).
+  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
+  `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
+  rejects an unquoted `If-Match`, never ignoring it →
+  [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
+- Some Ceph RGW deployments ignore some of these conditions, and the source check
+  (`CopySourceIfMatch`) on the part copies of a metadata call on an object of 5 GiB or more; txstore
+  does not detect it. Use an endpoint that enforces them, or let one writer at a time write the
+  root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
+  - an ignored delete condition can let the writer lock fail to exclude writers;
+  - an ignored copy or completion condition can lose a write landing during a metadata call;
+  - an ignored part-copy source check, with an ignored completion condition, can mix two versions of
+    an object of 5 GiB or more.
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
+- Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
+  lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
+  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
+  another writer changes the object meanwhile; the metadata is unchanged, so retry the call. An
+  endpoint that ignores the conditions above can miss such a change →
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics
 
 - Paths are confined to the root; `..` and symlinks out of the root are refused.
-- Metadata is stored in extended attributes, key `k` as `user.k`, so the keys you pass are the same
-  as on S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes
-  and removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
+- Metadata is stored in extended attributes, key `k` as `user.k`; keys keep their case, unlike on
+  S3. On a filesystem without xattr support, `get_metadata` returns `{}` and metadata writes and
+  removals are skipped with a warning, not raised → [STORAGE.md](../../STORAGE.md#storage-abi).
 - `format()` is refused: remove the directory yourself.
 - `exists()` answers `False` for anything but a regular file, the root included, and reading a
   directory raises `StorageNotFoundException` → [STORAGE.md](../../STORAGE.md#backend-specifics).
@@ -141,6 +158,9 @@ allows: the server chooses any path and query under it. Rules →
 
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
   [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
+- [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
+  [STORAGE.md](../../STORAGE.md#s3-acl-rules), and
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, and metadata.
 - [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).

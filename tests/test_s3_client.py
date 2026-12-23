@@ -773,12 +773,19 @@ def test_multipart_copy_writes_tags_over_the_header_budget_after_the_completion(
     assert [call["Key"] for call in tag_writes] == ([] if in_header else [key])
 
 
+@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
 @pytest.mark.parametrize(
     ("over", "in_header"),
     [pytest.param(0, True, id="at-budget"), pytest.param(1, False, id="one-over")],
 )
 def test_a_tag_set_at_the_header_budget_still_goes_in_the_header(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, over: int, in_header: bool
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    key: str,
+    over: int,
+    in_header: bool,
 ) -> None:
     """The budget is inclusive: only a set encoding to more than it is written late."""
     _large_object(client, bucket, monkeypatch)
@@ -786,9 +793,9 @@ def test_a_tag_set_at_the_header_budget_still_goes_in_the_header(
     encoded = len(urlencode(_TAGS, quote_via=quote))
     monkeypatch.setattr(_s3_client, "MULTIPART_TAGGING_HEADER_MAX", encoded - over)
     creates = _spy(monkeypatch, client, "create_multipart_upload")
-    client.object_copy(bucket, "big", "dst")
+    op(client, bucket)
     assert ("Tagging" in creates[0]) is in_header
-    assert _tags(client, bucket, "dst") == _TAGS
+    assert _tags(client, bucket, key) == _TAGS
 
 
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)

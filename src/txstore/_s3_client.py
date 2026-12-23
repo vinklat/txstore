@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict, Unpack
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
 from urllib.parse import quote, urlencode
 
 import botocore.session
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client as BotoS3Client
     from mypy_boto3_s3.service_resource import S3ServiceResource
     from mypy_boto3_s3.type_defs import (
+        CompletedMultipartUploadTypeDef,
         CompletedPartTypeDef,
         GrantTypeDef,
         HeadObjectOutputTypeDef,
@@ -264,10 +266,13 @@ def _copy_part_size(size: int) -> int:
     return max(MULTIPART_COPY_PART_SIZE, -(-size // MULTIPART_MAX_PARTS))
 
 
-class _IfMatchArgs(TypedDict, total=False):
-    """The optional ``IfMatch`` condition of a multipart completion."""
+class _CompleteArgs(TypedDict):
+    """The request that completes a multipart copy, less any condition the caller adds."""
 
-    IfMatch: str
+    Bucket: str
+    Key: str
+    UploadId: str
+    MultipartUpload: CompletedMultipartUploadTypeDef
 
 
 _ALL_USERS_URI = "http://acs.amazonaws.com/groups/global/AllUsers"
@@ -581,7 +586,9 @@ class S3Client:
                 Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_params(src)
             )
         else:
-            self._multipart_copy(src, dst_key, src.metadata, if_match=None)
+            with self._multipart_copy(src, dst_key, src.metadata) as complete:
+                # Unconditional: only the source is guarded, so the copy replaces `dst_key`.
+                self._client.complete_multipart_upload(**complete)
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -619,7 +626,12 @@ class S3Client:
                 src.etag,
             )
             return
-        self._multipart_copy(src, src.key, metadata, if_match=if_match)
+        with self._multipart_copy(src, src.key, metadata) as complete:
+            # `IfMatch` keeps a write that lands on the object after the last part.
+            if_match(
+                lambda etag: self._client.complete_multipart_upload(**complete, IfMatch=etag),
+                src.etag,
+            )
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -627,65 +639,35 @@ class S3Client:
             self._client.get_object_tagging(Bucket=src.bucket, Key=src.key).get("TagSet", [])
         )
 
+    @contextmanager
     def _multipart_copy(
-        self,
-        src: CopySource,
-        dst_key: str,
-        metadata: Mapping[str, str],
-        *,
-        if_match: IfMatchRunner | None,
-    ) -> None:
-        """Copy large `src` to `dst_key` in `_copy_part_size` ranges; abort on any failure.
+        self, src: CopySource, dst_key: str, metadata: Mapping[str, str]
+    ) -> Iterator[_CompleteArgs]:
+        """Copy large `src` to `dst_key` in its bucket, yielding the request that completes it.
 
-        The copy stays in the source's bucket. A multipart upload starts empty, so it is given
-        `metadata` and everything else a single copy keeps, the source's tags included, read
-        with one more request. Tags that encode to more than `MULTIPART_TAGGING_HEADER_MAX` are
-        written after the completion instead → [STORAGE.md](STORAGE.md#s3-copies). Every part is
-        conditional on `src.etag`, so no part reads a newer version. With `if_match` the
-        completing request is conditional on `src.etag` (``IfMatch``), so a write onto the
-        source after the last part is not overwritten; a copy onto another key passes None.
+        A multipart upload starts empty, so it is given `metadata` and everything else a single
+        copy keeps, the source's tags included, read with one more request; tags that encode to
+        more than `MULTIPART_TAGGING_HEADER_MAX` are written once the block exits instead
+        → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the block,
+        with any condition it needs; a failure of the parts or of that completion aborts it.
         """
         create = _write_params(src, metadata)
         tags = self._tag_set(src)
         tagging = urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
-        tags_in_header = len(tagging) <= MULTIPART_TAGGING_HEADER_MAX
-        if tags and tags_in_header:
+        late_tags = tags if len(tagging) > MULTIPART_TAGGING_HEADER_MAX else []
+        if tags and not late_tags:
             create["Tagging"] = tagging
         upload_id = self._client.create_multipart_upload(Bucket=src.bucket, Key=dst_key, **create)[
             "UploadId"
         ]
         try:
-            parts: list[CompletedPartTypeDef] = []
-            part_size = _copy_part_size(src.size)
-            for number, start in enumerate(range(0, src.size, part_size), start=1):
-                end = min(start + part_size, src.size) - 1
-                response = self._client.upload_part_copy(
-                    Bucket=src.bucket,
-                    Key=dst_key,
-                    **_source_args(src),
-                    CopySourceRange=f"bytes={start}-{end}",
-                    PartNumber=number,
-                    UploadId=upload_id,
-                )
-                etag = response.get("CopyPartResult", {}).get("ETag")
-                if not etag:
-                    # An OSError, so callers' boto3-failure handling wraps it like any other.
-                    raise OSError(f"S3 part {number} of {src.bucket}/{dst_key} returned no ETag")
-                parts.append({"PartNumber": number, "ETag": etag})
-
-            def complete(**condition: Unpack[_IfMatchArgs]) -> None:
-                self._client.complete_multipart_upload(
-                    Bucket=src.bucket,
-                    Key=dst_key,
-                    UploadId=upload_id,
-                    MultipartUpload={"Parts": parts},
-                    **condition,
-                )
-
-            if if_match is None:
-                complete()
-            else:
-                if_match(lambda etag: complete(IfMatch=etag), src.etag)
+            parts = self._copy_parts(src, dst_key, upload_id)
+            yield {
+                "Bucket": src.bucket,
+                "Key": dst_key,
+                "UploadId": upload_id,
+                "MultipartUpload": {"Parts": parts},
+            }
         except BaseException:
             try:
                 self._client.abort_multipart_upload(
@@ -696,8 +678,34 @@ class S3Client:
                     "Abort of multipart copy %s/%s failed: %s", src.bucket, dst_key, abort_exc
                 )
             raise
-        if tags and not tags_in_header:
+        if late_tags:
             # After the completion, so nothing is left to abort if it fails.
             self._client.put_object_tagging(
-                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": tags}
+                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": late_tags}
             )
+
+    def _copy_parts(
+        self, src: CopySource, dst_key: str, upload_id: str
+    ) -> list[CompletedPartTypeDef]:
+        """Copy `src` into upload `upload_id` in `_copy_part_size` ranges; return its parts.
+
+        Every part is conditional on `src.etag`, so no part reads a newer version.
+        """
+        parts: list[CompletedPartTypeDef] = []
+        part_size = _copy_part_size(src.size)
+        for number, start in enumerate(range(0, src.size, part_size), start=1):
+            end = min(start + part_size, src.size) - 1
+            response = self._client.upload_part_copy(
+                Bucket=src.bucket,
+                Key=dst_key,
+                **_source_args(src),
+                CopySourceRange=f"bytes={start}-{end}",
+                PartNumber=number,
+                UploadId=upload_id,
+            )
+            etag = response.get("CopyPartResult", {}).get("ETag")
+            if not etag:
+                # An OSError, so callers' boto3-failure handling wraps it like any other.
+                raise OSError(f"S3 part {number} of {src.bucket}/{dst_key} returned no ETag")
+            parts.append({"PartNumber": number, "ETag": etag})
+        return parts

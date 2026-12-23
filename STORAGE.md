@@ -466,16 +466,22 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | -- | -- |
 | Single copy | Below 5 GiB, one `CopyObject` keeps the user metadata, content headers, and tags. |
 | Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
+| KMS key policy | A key policy that refuses the copy → `StorageException`. |
+| KMS encryption context | Not carried over: a HEAD does not return it, so a key policy that requires it refuses the copy → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Storage class | A `StorageClass` other than `STANDARD`, `GLACIER`, and `DEEP_ARCHIVE` is passed again; otherwise none is sent and the copy takes the bucket default. |
 | Archive classes | A restored `GLACIER` or `DEEP_ARCHIVE` source is not copied into its class, which would archive the copy and fail every later copy of it, a commit or revert included. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
-| Copy failure | A refused condition (412) → `StorageException` naming the changed source; any other error → `StorageException`; the destination is unchanged. |
+| Condition failure | A refused condition (412) → `StorageException` naming the changed source, with the destination unchanged. |
+| Copy failure | Any other error → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
-| Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges that also passes the user metadata and content headers again; any failure aborts the upload. |
-| Large-object tags | A multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload`, needing `s3:GetObjectTagging` and `s3:PutObjectTagging` → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
+| Large-object metadata | The multipart copy passes the user metadata and content headers again. |
+| Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large-object permissions | A multipart copy needs `s3:GetObjectTagging` and `s3:PutObjectTagging`. |
+| Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
 
 ## S3 metadata rewrites
 
@@ -493,8 +499,7 @@ the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
-| KMS key policy | A key policy that refuses the rewrite → `StorageException`. |
-| KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| KMS | Key policy and encryption context as on [S3 copies](#s3-copies). |
 | Tags | Kept as on [S3 copies](#s3-copies). |
 | Read guard | The source guard of [S3 copies](#s3-copies). |
 | Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |

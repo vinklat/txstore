@@ -444,7 +444,7 @@ def test_metadata_source_reads_the_acl_only_to_keep_it(
     grants = _spy(monkeypatch, client, "get_object_acl")
     src = client.object_metadata_source(bucket, "k", acl)
     assert (len(heads), len(grants)) == (1, acl_reads)
-    assert src.acl == (acl or "public-read")
+    assert src.write_acl == (acl or "public-read")
 
 
 def test_rewrite_keeps_expires_storage_class_and_redirect(client: S3Client, bucket: str) -> None:

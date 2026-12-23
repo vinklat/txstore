@@ -10,8 +10,9 @@ callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
 → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
 Metadata rewrites copy an object onto itself with ``MetadataDirective="REPLACE"``, which resets
-system headers and the ACL unless they are passed again, so both are carried over from one HEAD
-(`MetadataSource`), and the copy is conditional on that HEAD's ETag. Objects at or above
+system headers and the ACL unless they are passed again. `MetadataSource` carries the headers from
+one HEAD, whose ETag the copy is conditional on, and the ACL to set, which a separate read the ETag
+does not cover supplies when no ACL is given. Objects at or above
 `LARGE_OBJECT_THRESHOLD` exceed the single-request copy limit and are rewritten with a multipart
 copy → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 """
@@ -183,7 +184,9 @@ class MetadataSource:
         size: Content length; decides between a single and a multipart copy.
         metadata: User metadata, keys lowercase.
         headers: Copy parameters that keep the system headers → `_KEPT_HEADERS`.
-        acl: Canned ACL the rewrite sets, or None for none.
+        write_acl: Canned ACL the rewrite sets, or None for none: the explicit one, else the
+            group canned ACL read by a separate `GetObjectAcl` when the source is built, which
+            the ETag condition does not cover.
     """
 
     bucket: str
@@ -192,7 +195,7 @@ class MetadataSource:
     size: int
     metadata: Mapping[str, str]
     headers: Mapping[str, Any]
-    acl: ObjectCannedACL | None
+    write_acl: ObjectCannedACL | None
 
 
 _ALL_USERS_URI = "http://acs.amazonaws.com/groups/global/AllUsers"
@@ -500,7 +503,7 @@ class S3Client:
             size=size,
             metadata=_lower_keys(head.get("Metadata", {})),
             headers=_kept_headers(head),
-            acl=self._acl_or_group(bucket, key, acl),
+            write_acl=self._acl_or_group(bucket, key, acl),
         )
 
     def object_rewrite_metadata(
@@ -522,7 +525,7 @@ class S3Client:
         params: dict[str, Any] = {
             "Metadata": dict(metadata),
             **src.headers,
-            **_acl_args(src.acl),
+            **_acl_args(src.write_acl),
         }
         if src.size < LARGE_OBJECT_THRESHOLD:
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that

@@ -1151,6 +1151,33 @@ def test_add_metadata_keeps_metadata_when_the_replacing_rewrite_fails(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
+def test_add_metadata_fails_when_the_object_changes_before_the_replacing_rewrite(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fallback rewrite keeps the first attempt's ETag condition, so it refuses a new write."""
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    _enforce_etag_conditions(monkeypatch, storage)
+    client = storage._s3_client
+    real = client.object_rewrite_metadata
+    written: list[dict[str, str]] = []
+
+    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
+        written.append(dict(metadata))
+        if len(written) == 1:
+            storage.put("a.txt", b"y", metadata={"other": "2"})
+            raise client_error("MetadataTooLarge", status=400)
+        real(src, metadata, **kwargs)
+
+    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+
+    with pytest.raises(StorageException, match="a.txt: .*changed during") as exc_info:
+        storage.add_metadata("a.txt", {"new": "2"})
+
+    assert isinstance(exc_info.value.__cause__, ClientError)
+    assert len(written) == 2
+    assert storage.get_metadata("a.txt") == {"other": "2"}
+
+
 def test_add_metadata_keeps_metadata_on_any_other_error(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:

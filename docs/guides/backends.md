@@ -58,14 +58,16 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 - `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket; `format()` and
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
-- Transaction copies are the copies a transaction makes: the backup a `put`, `delete`, or metadata
-  call takes of an existing object, and the copies of commit and revert. They, `copy`, and `move`
-  keep the metadata, content headers, website redirect, server-side encryption (SSE-S3, or SSE-KMS
-  with its key but not a custom encryption context), tags, and a storage class other than
-  `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`; a copy of an object encrypted with a customer-provided
-  key (SSE-C) fails with `StorageException`. A restored `GLACIER` or `DEEP_ARCHIVE` object, copied
-  or given new metadata by `add_metadata`, `delete_metadata`, or `delete_metadata_fields`, lands in
-  the bucket's default class. At or above 5 GiB they, and the three metadata calls, also need
+- Transaction copies are the copies a transaction makes: the backup a `put`, `delete`, `copy`,
+  `move`, or metadata call takes of an existing object, the staged copy a metadata call then
+  changes, and the copies of commit and revert. They, `copy`, and `move` keep the metadata, content
+  headers, website redirect, server-side encryption (SSE-S3, or SSE-KMS with its key but not a
+  custom encryption context), tags, and a storage class other than `STANDARD`, `GLACIER`, or
+  `DEEP_ARCHIVE`; a copy of an object encrypted with a customer-provided key (SSE-C) fails with
+  `StorageException`, as does a copy, commit and revert included, of a `GLACIER` or `DEEP_ARCHIVE`
+  object not yet restored. A restored `GLACIER` or `DEEP_ARCHIVE` object, copied or given new
+  metadata by `add_metadata`, `delete_metadata`, or `delete_metadata_fields`, lands in the bucket's
+  default class. At or above 5 GiB they, and the three metadata calls, also need
   `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags →
   [STORAGE.md](../../STORAGE.md#s3-copies).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
@@ -91,10 +93,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
   another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
   changes the source before they finish reading it (a later change leaves the destination with the
-  version they started from); that call's metadata or destination is unchanged, so retry it. A
-  failed commit may already have applied other objects →
-  [STORAGE.md](../../STORAGE.md#failure-semantics). An endpoint that ignores the conditions above
-  can miss such a change → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites),
+  version they started from). The metadata or destination is unchanged, so retry the call, or the
+  whole transaction when a transaction copy failed. A failed commit may already have applied other
+  objects → [STORAGE.md](../../STORAGE.md#failure-semantics). An endpoint that ignores the
+  conditions above can miss such a change → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites),
   [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics

@@ -469,13 +469,14 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | KMS key policy | A key policy that refuses the copy → `StorageException`. |
 | KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the bucket default. |
-| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived; a copy of a source still archived, a commit or revert included → `StorageException`. |
+| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived. |
+| Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
-| Condition failure | A refused condition (412) → `StorageException` naming the changed source, with the destination unchanged. |
+| Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
 | Copy failure | Any other error → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
@@ -511,7 +512,7 @@ the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
-| Large objects | At or above 5 GiB, the rewrite is a multipart copy → [S3 copies](#s3-copies). |
+| Large objects | The rewrite's single or multipart copy, and the threshold between them → [S3 copies](#s3-copies). |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 
 ## Digests

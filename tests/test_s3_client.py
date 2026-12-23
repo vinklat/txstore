@@ -432,7 +432,7 @@ def test_rewrite_explicit_acl_wins(client: S3Client, bucket: str) -> None:
     ("acl", "acl_reads"),
     [pytest.param(None, 1, id="kept"), pytest.param("private", 0, id="explicit")],
 )
-def test_metadata_source_reads_the_acl_only_to_keep_it(
+def test_copy_source_reads_the_acl_only_to_keep_it(
     client: S3Client,
     bucket: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -509,7 +509,7 @@ def test_rewrite_is_conditional_on_the_head_etag(
         pytest.param("ContentLength", "content length", id="size"),
     ],
 )
-def test_metadata_source_refuses_a_head_without_etag_or_size(
+def test_copy_source_refuses_a_head_without_etag_or_size(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, field: str, missing: str
 ) -> None:
     """The copy needs both, so the source fails before it spends an ACL read."""

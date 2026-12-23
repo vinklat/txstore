@@ -73,9 +73,9 @@ not copied here.
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
 | S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 rewrite tags | Tags kept by the multipart metadata rewrite → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, and tags kept → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 long tag sets | On the multipart copy and rewrite: tags within the header budget sent on `CreateMultipartUpload`, longer ones written after the completion, and a failed late tag write raised with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 copy archive class | An archive class not passed on → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, tags, and the canned ACL kept → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 long tag sets | On the multipart copy and rewrite: tags within the header budget, one encoding to exactly it included, sent on `CreateMultipartUpload`, longer ones written after the completion, and a failed late tag write raised with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart ranges | The default range size up to the part limit and larger ranges above it, copied in no more parts than the limit → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart failures | The multipart copy and rewrite aborted on a part or completion failure; a tag-read failure raised before any upload starts → [STORAGE.md](STORAGE.md#s3-copies). |

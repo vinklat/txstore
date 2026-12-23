@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import pytest
 from botocore.exceptions import ClientError
@@ -285,34 +285,6 @@ def test_object_upload_streams_with_metadata_and_acl(client: S3Client, bucket: s
     assert canned_acl_from_grants(client.object_get_acl(bucket, "up")) is None
 
 
-@pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
-def test_object_copy_carries_group_acl(
-    client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
-) -> None:
-    client.object_put(bucket, "src", b"data", metadata={"m": "1"}, acl=acl)
-    client.object_copy(bucket, "src", "dst")
-    assert client.object_get_stream(bucket, "dst").read() == b"data"
-    assert client.object_get_metadata(bucket, "dst") == {"m": "1"}
-    assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
-
-
-@pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
-def test_object_copy_returns_the_acl_it_copied_with(
-    client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
-) -> None:
-    client.object_put(bucket, "src", b"data", acl=acl)
-    assert client.object_copy(bucket, "src", "dst") == expected
-
-
-def test_object_copy_with_an_explicit_acl_skips_the_grant_read(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client.object_put(bucket, "src", b"data", acl="private")
-    monkeypatch.setattr(client, "object_get_acl", lambda *_: pytest.fail("grant read"))
-
-    assert client.object_copy(bucket, "src", "dst", acl="public-read") == "public-read"
-
-
 def test_object_delete_many_reports_deleted_keys(client: S3Client, bucket: str) -> None:
     client.object_put(bucket, "a", b"x")
     deleted, errors = client.object_delete_many(bucket, ["a", "never-existed"])
@@ -403,6 +375,16 @@ def _spy(monkeypatch: pytest.MonkeyPatch, client: S3Client, name: str) -> list[d
     return calls
 
 
+# The single and the multipart copy, of a copy or a metadata rewrite.
+_COPY_PATHS = [pytest.param(False, id="single"), pytest.param(True, id="multipart")]
+
+
+def _copy_path(monkeypatch: pytest.MonkeyPatch, multipart: bool) -> None:
+    """Route a small object through the multipart copy; one part may be under 5 MiB."""
+    if multipart:
+        monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+
+
 def test_rewrite_merges_and_keeps_headers_and_acl(client: S3Client, bucket: str) -> None:
     _put_with_headers(client, bucket, "k")
     _rewrite(client, bucket, "k", lambda meta: {**meta, "b": "20", "c": "3"})
@@ -464,15 +446,25 @@ def test_rewrite_keeps_expires_storage_class_and_redirect(client: S3Client, buck
     assert head["WebsiteRedirectLocation"] == "/elsewhere"
 
 
-def test_rewrite_sends_no_standard_storage_class(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("storage_class", ["STANDARD", "GLACIER", "DEEP_ARCHIVE"])
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+def test_rewrite_sends_no_default_or_archive_storage_class(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    multipart: bool,
+    storage_class: str,
 ) -> None:
-    """An endpoint naming the default class in its HEAD gets none back; moto names none."""
+    """A restored archive object is not archived again, which would leave it unreadable.
+
+    moto's HEAD names no class, so the HEAD is patched → [STORAGE.md](STORAGE.md#s3-copies).
+    """
+    _copy_path(monkeypatch, multipart)
     client.object_put(bucket, "k", b"x")
-    patch_head(monkeypatch, client._client, lambda head: {**head, "StorageClass": "STANDARD"})
-    copies = _spy(monkeypatch, client, "copy_object")
+    patch_head(monkeypatch, client._client, lambda head: {**head, "StorageClass": storage_class})
+    writes = _spy(monkeypatch, client, "create_multipart_upload" if multipart else "copy_object")
     _rewrite(client, bucket, "k", lambda _: {"a": "1"})
-    assert "StorageClass" not in copies[0]
+    assert ["StorageClass" in call for call in writes] == [False]
 
 
 def test_rewrite_keeps_the_sse_kms_key(client: S3Client, bucket: str) -> None:
@@ -780,6 +772,24 @@ def test_multipart_copy_writes_tags_over_the_header_budget_after_the_completion(
     assert [call["Key"] for call in tag_writes] == ([] if in_header else [key])
 
 
+@pytest.mark.parametrize(
+    ("over", "in_header"),
+    [pytest.param(0, True, id="at-budget"), pytest.param(1, False, id="one-over")],
+)
+def test_a_tag_set_at_the_header_budget_still_goes_in_the_header(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, over: int, in_header: bool
+) -> None:
+    """The budget is inclusive: only a set encoding to more than it is written late."""
+    _large_object(client, bucket, monkeypatch)
+    _tag(client, bucket, "big", _TAGS)
+    encoded = len(urlencode(_TAGS, quote_via=quote))
+    monkeypatch.setattr(_s3_client, "MULTIPART_TAGGING_HEADER_MAX", encoded - over)
+    creates = _spy(monkeypatch, client, "create_multipart_upload")
+    client.object_copy(bucket, "big", "dst")
+    assert ("Tagging" in creates[0]) is in_header
+    assert _tags(client, bucket, "dst") == _TAGS
+
+
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
 def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp, key: str
@@ -798,13 +808,48 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
 
 # Copies
 
-_COPY_PATHS = [pytest.param(False, id="single"), pytest.param(True, id="multipart")]
+
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+@pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
+def test_object_copy_carries_group_acl(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    acl: ObjectCannedACL,
+    expected: str | None,
+    multipart: bool,
+) -> None:
+    _copy_path(monkeypatch, multipart)
+    client.object_put(bucket, "src", b"data", metadata={"m": "1"}, acl=acl)
+    writes = _spy(monkeypatch, client, "create_multipart_upload" if multipart else "copy_object")
+    client.object_copy(bucket, "src", "dst")
+    assert client.object_get_stream(bucket, "dst").read() == b"data"
+    assert client.object_get_metadata(bucket, "dst") == {"m": "1"}
+    assert [call.get("ACL") for call in writes] == [expected]
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
+    if expected is not None or not multipart:
+        assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
 
 
-def _copy_path(monkeypatch: pytest.MonkeyPatch, multipart: bool) -> None:
-    """Route a small object through the multipart copy; one part may be under 5 MiB."""
-    if multipart:
-        monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+@pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
+def test_object_copy_returns_the_acl_it_copied_with(
+    client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
+) -> None:
+    client.object_put(bucket, "src", b"data", acl=acl)
+    assert client.object_copy(bucket, "src", "dst") == expected
+
+
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
+def test_object_copy_with_an_explicit_acl_skips_the_grant_read(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    _copy_path(monkeypatch, multipart)
+    client.object_put(bucket, "src", b"data", acl="private")
+    monkeypatch.setattr(client, "object_get_acl", lambda *_: pytest.fail("grant read"))
+
+    assert client.object_copy(bucket, "src", "dst", acl="public-read") == "public-read"
+    monkeypatch.undo()
+    assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == "public-read"
 
 
 @pytest.mark.parametrize("multipart", _COPY_PATHS)

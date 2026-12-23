@@ -482,7 +482,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before the copy writes anything; staging steps already taken → [Lifecycle](#lifecycle). |
 | Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
-| Copy failure | Any other error → `StorageException` with the destination unchanged, except a failed late tag write, which leaves it untagged. |
+| Copy failure | Any other error before the copy completes → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
 | Large-object ranges | 256 MiB; the last range holds the remainder. |

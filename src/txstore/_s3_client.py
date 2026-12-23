@@ -72,8 +72,10 @@ LARGE_OBJECT_THRESHOLD = 5 * GIB
 MULTIPART_COPY_PART_SIZE = 256 * MIB
 # Most parts S3 accepts in one multipart upload.
 MULTIPART_MAX_PARTS = 10_000
-# Longest encoded tag set a multipart copy sends as the `Tagging` header: S3 caps the request
-# headers at 8 KB, 2 KB of it user metadata, so a longer set is written after the completion.
+# Longest encoded tag set a multipart copy sends as the `Tagging` header. S3 caps all request
+# headers at 8 KB; 2 KiB is a conservative share of it that leaves room for up to 2 KB of user
+# metadata, the content and storage headers, and the signature. A longer set is written after the
+# completion.
 MULTIPART_TAGGING_HEADER_MAX = 2 * KIB
 
 _TIMEOUT_S = 60

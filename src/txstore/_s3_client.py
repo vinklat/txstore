@@ -226,17 +226,24 @@ class CopySource:
     write_acl: ObjectCannedACL | None
 
 
-def _write_params(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
-    """Return what a write that keeps nothing of `src` passes again, with `metadata`.
+def _source_args(src: CopySource) -> dict[str, Any]:
+    """Return the source of a copy request, conditional on the ETag its HEAD read."""
+    return {"CopySource": {"Bucket": src.bucket, "Key": src.key}, "CopySourceIfMatch": src.etag}
 
-    A ``REPLACE`` copy and a multipart upload both start from it; tags are the caller's.
+
+def _copy_params(src: CopySource) -> dict[str, Any]:
+    """Return what every copy resets and so passes again from `src`: storage headers and ACL."""
+    return {**src.storage_headers, **_acl_args(src.write_acl)}
+
+
+def _write_params(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
+    """Return `metadata` and the `src` fields a ``REPLACE`` copy or multipart upload resends.
+
+    Neither keeps the content headers either, so they are passed again on top of `_copy_params`
+    → [STORAGE.md](STORAGE.md#s3-copies). Tags are not included: a ``REPLACE`` copy keeps them
+    and `S3Client._multipart_copy` adds them.
     """
-    return {
-        "Metadata": dict(metadata),
-        **src.content_headers,
-        **src.storage_headers,
-        **_acl_args(src.write_acl),
-    }
+    return {"Metadata": dict(metadata), **src.content_headers, **_copy_params(src)}
 
 
 class _IfMatchArgs(TypedDict, total=False):
@@ -554,12 +561,7 @@ class S3Client:
         if src.size < LARGE_OBJECT_THRESHOLD:
             # The default `COPY` directives keep the metadata, content headers, and tags.
             self._client.copy_object(
-                Bucket=dst_bucket,
-                Key=dst_key,
-                CopySource={"Bucket": src.bucket, "Key": src.key},
-                CopySourceIfMatch=src.etag,
-                **src.storage_headers,
-                **_acl_args(src.write_acl),
+                Bucket=dst_bucket, Key=dst_key, **_source_args(src), **_copy_params(src)
             )
         else:
             self._multipart_copy(src, dst_bucket, dst_key, src.metadata, if_match=None)
@@ -581,8 +583,8 @@ class S3Client:
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
         carry `src.etag` as ``IfMatch``.
         """
-        params = _write_params(src, metadata)
         if src.size < LARGE_OBJECT_THRESHOLD:
+            params = _write_params(src, metadata)
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
             # lands while the copy runs is not overwritten. Only `IfMatch` goes through
             # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
@@ -592,8 +594,7 @@ class S3Client:
                 lambda etag: self._client.copy_object(
                     Bucket=src.bucket,
                     Key=src.key,
-                    CopySource={"Bucket": src.bucket, "Key": src.key},
-                    CopySourceIfMatch=src.etag,
+                    **_source_args(src),
                     IfMatch=etag,
                     MetadataDirective="REPLACE",
                     **params,
@@ -641,8 +642,7 @@ class S3Client:
                 response = self._client.upload_part_copy(
                     Bucket=dst_bucket,
                     Key=dst_key,
-                    CopySource={"Bucket": src.bucket, "Key": src.key},
-                    CopySourceIfMatch=src.etag,
+                    **_source_args(src),
                     CopySourceRange=f"bytes={start}-{end}",
                     PartNumber=number,
                     UploadId=upload_id,

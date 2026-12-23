@@ -467,22 +467,23 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Single copy | Below 5 GiB, one `CopyObject` keeps the user metadata, content headers, and tags. |
 | Storage headers | `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are passed again; every copy would otherwise reset them. |
 | KMS key policy | A key policy that refuses the copy → `StorageException`. |
-| KMS encryption context | Not carried over: a HEAD does not return it, so a key policy that requires it refuses the copy → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the bucket default. |
-| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed: a copy in its class would be archived, failing every later copy of it, a commit or revert included. |
+| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived; a copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
-| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it; a later change leaves the copy with the version the HEAD read → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
 | Condition failure | A refused condition (412) → `StorageException` naming the changed source, with the destination unchanged. |
 | Copy failure | Any other error → `StorageException` with the destination unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial 256 MiB ranges. |
-| Large-object ranges | A source that would need more than S3's 10,000 parts is copied in equal larger ranges that fit them. |
-| Large-object metadata | The multipart copy passes the user metadata and content headers again. |
-| Large-object checksum | The multipart copy sends no `ChecksumAlgorithm`, so an additional checksum may be lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large-object ranges | A source that would need more than S3's 10,000 parts of 256 MiB is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
+| Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
+| Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags. |
+| Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
 
 ## S3 metadata rewrites

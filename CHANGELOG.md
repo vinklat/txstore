@@ -7,7 +7,7 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a storage class other than `STANDARD` or an archive class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a restored archive object lands in the bucket's default class → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a storage class other than `STANDARD` or an archive class, `WebsiteRedirectLocation`, and the server-side encryption settings; a restored archive object lands in the bucket's default class → [STORAGE.md](STORAGE.md#s3-copies). |
 | Serial large S3 copies | At or above 5 GiB, `copy`, `move`, and transaction copies (backup, staged metadata change, commit, revert) copy one range of 256 MiB or more at a time instead of boto3's ten concurrent parts, so very large copies, metadata calls in a transaction, and commits take longer → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copies at 8 MiB and above | No longer boto3's managed copy: below 5 GiB one `CopyObject` keeps tags, and on s3transfer before 0.18 (Debian) the user metadata and content headers, which a copy at or above 8 MiB used to drop → [STORAGE.md](STORAGE.md#s3-copies), [ROADMAP.md](ROADMAP.md#internal-design). |
 | Large S3 copies and rewrites keep tags | At or above 5 GiB, a copy or metadata rewrite reads the source's tags and passes them again; grant `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags → [STORAGE.md](STORAGE.md#s3-copies). |

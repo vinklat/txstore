@@ -71,17 +71,19 @@ not copied here.
 | History orphans and forget | Orphans swept only when asked; a symlinked footmark refused on reclaim as on discard; a forget handed found paths lists nothing and deletes only its own footmarks. |
 | Footmark wire | Golden vectors captured from a protobuf runtime for encode and decode, including negative and boundary values; proto3 decoding of absent, repeated, unknown, and wrong-wire-type fields; every rejection rule → [STORAGE.md](STORAGE.md#footmarks). |
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
-| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites); tags kept by the multipart rewrite → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 rewrite tags | Tags kept by the multipart metadata rewrite → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, and tags kept → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy archive class | An archive class not passed on → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart ranges | The default range size up to the part limit and larger ranges above it, copied in no more parts than the limit → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart failures | The multipart copy and rewrite aborted on a part or completion failure; a tag-read failure raised before any upload starts → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy condition | The HEAD's ETag as `CopySourceIfMatch` on the copy and every part, none on the destination → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 copy refusal | A source refused on the single copy or a part, naming the changed source, failing `copy` and `move` before any write → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy refusal | A source refused on the single copy or a part, naming the changed source, failing `copy` and `move` with the destination and source unchanged and the upload aborted → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy incomplete HEAD | A HEAD without an ETag or content length, naming the missing field, failing `copy` and `move` before any write → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 metadata keys | `add_metadata` and `delete_metadata_fields` matching keys case-insensitively and keys differing only in case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| S3 metadata rewrite condition | The HEAD's ETag as `CopySourceIfMatch` on the copy and every multipart part → [STORAGE.md](STORAGE.md#s3-copies); as `IfMatch` on the single copy and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 metadata rewrite source condition | The HEAD's ETag as `CopySourceIfMatch` on the copy and every multipart part → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 metadata rewrite condition | The HEAD's ETag as `IfMatch` on the single copy and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite race | A write before the copy, during the single copy, or before the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | S3 rewrite on unquoted-only endpoint | A metadata rewrite's single copy and multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |

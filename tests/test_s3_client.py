@@ -462,7 +462,14 @@ def test_rewrite_keeps_expires_storage_class_and_redirect(client: S3Client, buck
 def test_rewrite_sends_no_standard_storage_class(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An endpoint naming the default class in its HEAD gets none back; moto names none."""
     client.object_put(bucket, "k", b"x")
+    real_head = client._client.head_object
+
+    def head_with_standard_class(**kwargs: Any) -> Any:
+        return {**real_head(**kwargs), "StorageClass": "STANDARD"}
+
+    monkeypatch.setattr(client._client, "head_object", head_with_standard_class)
     copies = _spy(monkeypatch, client, "copy_object")
     _rewrite(client, bucket, "k", lambda _: {"a": "1"})
     assert "StorageClass" not in copies[0]
@@ -492,6 +499,7 @@ def test_rewrite_is_conditional_on_the_head_etag(
     copies = _spy(monkeypatch, client, "copy_object")
     client.object_rewrite_metadata(src, {"a": "1"})
     assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
+    assert [call["IfMatch"] for call in copies] == [src.etag]
 
 
 @pytest.mark.parametrize(

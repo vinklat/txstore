@@ -1287,11 +1287,16 @@ def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
     forms: list[str],
     large: bool,
 ) -> None:
-    """A 412 on the quoted ``IfMatch`` is retried bare, as Ceph RGW needs; nothing else is."""
+    """A 412 on the quoted ``IfMatch`` is retried bare, as Ceph RGW needs; nothing else is.
+
+    The ETag conditions are enforced, so this is also the control case: an unchanged object
+    passes every condition.
+    """
     if large:
         monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     storage.put("a.txt", b"x", metadata={"old": "1"})
     etag = storage._s3_client.object_head(storage.bucket, "a.txt")["ETag"]
+    _enforce_etag_conditions(monkeypatch, storage)
     sent = _if_match_endpoint(monkeypatch, storage, endpoint)
 
     storage.add_metadata("a.txt", {"new": "2"})

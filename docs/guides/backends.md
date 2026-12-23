@@ -44,10 +44,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   and `.../releases/stable` reach the same keys, and an empty segment (`//`) is refused →
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
-  `add_metadata` keeps the object's ACL unless it passes one. Inside a transaction, `copy` and
-  `move` reuse the ACL the source was written with in that transaction; otherwise they carry the
-  source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is sent, so
-  the bucket's policy and ownership settings decide access; a public mirror passes
+  `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
+  `copy` and `move` reuse the ACL the source was written with in that transaction; otherwise they
+  carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is
+  sent, so the bucket's policy and ownership settings decide access; a public mirror passes
   `s3_default_acl="public-read"`. A bucket created with `create_path=True` gets no ACL unless
   `s3_bucket_acl` names one; a canned bucket ACL grants more than the same object ACL →
   [STORAGE.md](../../STORAGE.md#construction).

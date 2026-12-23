@@ -365,8 +365,8 @@ run (listing through the last footmark delete). `append` and `save` take no lock
 those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
 includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
 [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`,
-each matching or rejecting an unquoted ETag as well; a non-conforming endpoint → the table below.
+conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`; a
+non-conforming endpoint → the table below.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -406,7 +406,6 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 | Non-conforming endpoint | Effect |
 | -- | -- |
 | Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
-| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
 
 ### Recording rules
 
@@ -425,6 +424,8 @@ each matching or rejecting an unquoted ETag as well; a non-conforming endpoint �
 | Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's single copy and multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag they were read with as `IfMatch`. |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| Endpoint | Every listed request needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
+| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
 
 ## S3 ACL rules
 
@@ -466,7 +467,7 @@ that supplies the ETag, size, user metadata, and kept headers.
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
-| In a transaction | The rewrite reads these from the staged copy, and S3 copies keep only content headers and the ACL, so the storage class, SSE-KMS key, website redirect, and, at or above 8 MiB, tags are lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| In a transaction | The rewrite reads these from the staged copy, which S3 copies have already stripped → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |

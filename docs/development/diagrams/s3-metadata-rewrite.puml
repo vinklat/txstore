@@ -17,4 +17,8 @@ else size >= 5 GiB
   end
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
 end
+note over S3Client, Backend
+  A 412 on IfMatch is retried once with the bare ETag;
+  a 412 that stands → StorageException (changed during rewrite)
+end note
 @enduml

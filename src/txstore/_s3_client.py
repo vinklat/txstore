@@ -557,13 +557,12 @@ class S3Client:
 
     def object_copy(
         self,
-        src_bucket: str,
+        bucket: str,
         src_key: str,
-        dst_bucket: str,
         dst_key: str,
         acl: ObjectCannedACL | None = None,
     ) -> ObjectCannedACL | None:
-        """Copy an object server-side with canned `acl`, else the source's group canned ACL.
+        """Copy an object within `bucket` with canned `acl`, else the source's group canned ACL.
 
         Keeps the user metadata, content and storage headers, and tags, copying only the
         version its HEAD read → [STORAGE.md](STORAGE.md#s3-copies). Not boto3's managed copy,
@@ -573,14 +572,14 @@ class S3Client:
         Returns:
             The canned ACL the copy was made with, or None when it carries none.
         """
-        src = self.object_copy_source(src_bucket, src_key, acl)
+        src = self.object_copy_source(bucket, src_key, acl)
         if src.size < LARGE_OBJECT_THRESHOLD:
             # The default `COPY` directives keep the metadata, content headers, and tags.
             self._client.copy_object(
-                Bucket=dst_bucket, Key=dst_key, **_source_args(src), **_copy_params(src)
+                Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_params(src)
             )
         else:
-            self._multipart_copy(src, dst_bucket, dst_key, src.metadata, if_match=None)
+            self._multipart_copy(src, dst_key, src.metadata, if_match=None)
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -618,7 +617,7 @@ class S3Client:
                 src.etag,
             )
             return
-        self._multipart_copy(src, src.bucket, src.key, metadata, if_match=if_match)
+        self._multipart_copy(src, src.key, metadata, if_match=if_match)
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -629,7 +628,6 @@ class S3Client:
     def _multipart_copy(
         self,
         src: CopySource,
-        dst_bucket: str,
         dst_key: str,
         metadata: Mapping[str, str],
         *,
@@ -637,13 +635,13 @@ class S3Client:
     ) -> None:
         """Copy large `src` to `dst_key` in `_copy_part_size` ranges; abort on any failure.
 
-        A multipart upload starts empty, so it is given `metadata` and everything else a
-        single copy keeps, the source's tags included, read with one more request. Tags that
-        encode to more than `MULTIPART_TAGGING_HEADER_MAX` are written after the completion
-        instead → [STORAGE.md](STORAGE.md#s3-copies). Every part is conditional on `src.etag`,
-        so no part reads a newer version. With `if_match` the completing request is conditional
-        on `src.etag` (``IfMatch``), so a write onto the source after the last part is not
-        overwritten; a copy onto another key passes None.
+        The copy stays in the source's bucket. A multipart upload starts empty, so it is given
+        `metadata` and everything else a single copy keeps, the source's tags included, read
+        with one more request. Tags that encode to more than `MULTIPART_TAGGING_HEADER_MAX` are
+        written after the completion instead → [STORAGE.md](STORAGE.md#s3-copies). Every part is
+        conditional on `src.etag`, so no part reads a newer version. With `if_match` the
+        completing request is conditional on `src.etag` (``IfMatch``), so a write onto the
+        source after the last part is not overwritten; a copy onto another key passes None.
         """
         create = _write_params(src, metadata)
         tags = self._tag_set(src)
@@ -651,7 +649,7 @@ class S3Client:
         tags_in_header = len(tagging) <= MULTIPART_TAGGING_HEADER_MAX
         if tags and tags_in_header:
             create["Tagging"] = tagging
-        upload_id = self._client.create_multipart_upload(Bucket=dst_bucket, Key=dst_key, **create)[
+        upload_id = self._client.create_multipart_upload(Bucket=src.bucket, Key=dst_key, **create)[
             "UploadId"
         ]
         try:
@@ -660,7 +658,7 @@ class S3Client:
             for number, start in enumerate(range(0, src.size, part_size), start=1):
                 end = min(start + part_size, src.size) - 1
                 response = self._client.upload_part_copy(
-                    Bucket=dst_bucket,
+                    Bucket=src.bucket,
                     Key=dst_key,
                     **_source_args(src),
                     CopySourceRange=f"bytes={start}-{end}",
@@ -670,12 +668,12 @@ class S3Client:
                 etag = response.get("CopyPartResult", {}).get("ETag")
                 if not etag:
                     # An OSError, so callers' boto3-failure handling wraps it like any other.
-                    raise OSError(f"S3 part {number} of {dst_bucket}/{dst_key} returned no ETag")
+                    raise OSError(f"S3 part {number} of {src.bucket}/{dst_key} returned no ETag")
                 parts.append({"PartNumber": number, "ETag": etag})
 
             def complete(**condition: Unpack[_IfMatchArgs]) -> None:
                 self._client.complete_multipart_upload(
-                    Bucket=dst_bucket,
+                    Bucket=src.bucket,
                     Key=dst_key,
                     UploadId=upload_id,
                     MultipartUpload={"Parts": parts},
@@ -689,15 +687,15 @@ class S3Client:
         except BaseException:
             try:
                 self._client.abort_multipart_upload(
-                    Bucket=dst_bucket, Key=dst_key, UploadId=upload_id
+                    Bucket=src.bucket, Key=dst_key, UploadId=upload_id
                 )
             except S3_BACKEND_ERRORS as abort_exc:
                 logger.warning(
-                    "Abort of multipart copy %s/%s failed: %s", dst_bucket, dst_key, abort_exc
+                    "Abort of multipart copy %s/%s failed: %s", src.bucket, dst_key, abort_exc
                 )
             raise
         if tags and not tags_in_header:
             # After the completion, so nothing is left to abort if it fails.
             self._client.put_object_tagging(
-                Bucket=dst_bucket, Key=dst_key, Tagging={"TagSet": tags}
+                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": tags}
             )

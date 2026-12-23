@@ -305,7 +305,6 @@ class StorageS3(FootmarkMixin, Storage):
             acl = self._s3_client.object_copy(
                 self.bucket,
                 src_full,
-                self.bucket,
                 dst_full,
                 acl=self._acls.get(src_full) if in_txn else None,
             )

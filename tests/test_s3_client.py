@@ -290,7 +290,7 @@ def test_object_copy_carries_group_acl(
     client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
 ) -> None:
     client.object_put(bucket, "src", b"data", metadata={"m": "1"}, acl=acl)
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert client.object_get_stream(bucket, "dst").read() == b"data"
     assert client.object_get_metadata(bucket, "dst") == {"m": "1"}
     assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
@@ -301,7 +301,7 @@ def test_object_copy_returns_the_acl_it_copied_with(
     client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
 ) -> None:
     client.object_put(bucket, "src", b"data", acl=acl)
-    assert client.object_copy(bucket, "src", bucket, "dst") == expected
+    assert client.object_copy(bucket, "src", "dst") == expected
 
 
 def test_object_copy_with_an_explicit_acl_skips_the_grant_read(
@@ -310,7 +310,7 @@ def test_object_copy_with_an_explicit_acl_skips_the_grant_read(
     client.object_put(bucket, "src", b"data", acl="private")
     monkeypatch.setattr(client, "object_get_acl", lambda *_: pytest.fail("grant read"))
 
-    assert client.object_copy(bucket, "src", bucket, "dst", acl="public-read") == "public-read"
+    assert client.object_copy(bucket, "src", "dst", acl="public-read") == "public-read"
 
 
 def test_object_delete_many_reports_deleted_keys(client: S3Client, bucket: str) -> None:
@@ -593,7 +593,7 @@ def test_multipart_copy_over_the_part_limit_copies_larger_ranges(
     body = b"x" * (part * 2) + b"tail"
     client.object_put(bucket, "big", body)
     calls = _spy(monkeypatch, client, "upload_part_copy")
-    client.object_copy(bucket, "big", bucket, "dst")
+    client.object_copy(bucket, "big", "dst")
     half = (len(body) + 1) // 2
     assert [call["CopySourceRange"] for call in calls] == [
         f"bytes=0-{half - 1}",
@@ -608,9 +608,7 @@ _LARGE_OPS = [
         lambda client, bucket: _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"}),
         id="rewrite",
     ),
-    pytest.param(
-        lambda client, bucket: client.object_copy(bucket, "big", bucket, "dst"), id="copy"
-    ),
+    pytest.param(lambda client, bucket: client.object_copy(bucket, "big", "dst"), id="copy"),
 ]
 _LargeOp = Callable[[S3Client, str], object]
 
@@ -815,7 +813,7 @@ def test_object_copy_keeps_tags(
 ) -> None:
     _copy_path(monkeypatch, multipart)
     client._client.put_object(Bucket=bucket, Key="src", Body=b"x" * 10, Tagging=urlencode(_TAGS))
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert _tags(client, bucket, "dst") == _TAGS
 
 
@@ -836,7 +834,7 @@ def test_object_copy_keeps_metadata_and_content_headers(
         CacheControl="max-age=60",
         Expires=expires,
     )
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert client.object_get_metadata(bucket, "dst") == {"a": "1"}
     assert client.object_get_stream(bucket, "dst").read() == b"body"
     head = _head(client, bucket, "dst")
@@ -863,7 +861,7 @@ def test_object_copy_keeps_storage_headers(
         SSEKMSKeyId="own-key",
         BucketKeyEnabled=True,
     )
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     head = _head(client, bucket, "dst")
     assert head["StorageClass"] == "STANDARD_IA"
     assert head["WebsiteRedirectLocation"] == "/elsewhere"
@@ -886,7 +884,7 @@ def test_object_copy_sends_no_default_or_archive_storage_class(
     client.object_put(bucket, "src", b"x")
     patch_head(monkeypatch, client._client, lambda head: {**head, "StorageClass": storage_class})
     writes = _spy(monkeypatch, client, "create_multipart_upload" if multipart else "copy_object")
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert ["StorageClass" in call for call in writes] == [False]
 
 
@@ -896,7 +894,7 @@ def test_object_copy_is_conditional_on_the_head_etag(
     client.object_put(bucket, "src", b"x")
     etag = _head(client, bucket, "src")["ETag"]
     copies = _spy(monkeypatch, client, "copy_object")
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert [call["CopySourceIfMatch"] for call in copies] == [etag]
     assert "IfMatch" not in copies[0]
 
@@ -910,7 +908,7 @@ def test_large_object_copy_parts_are_conditional_and_its_completion_is_not(
     etag = _head(client, bucket, "src")["ETag"]
     parts = _spy(monkeypatch, client, "upload_part_copy")
     completes = _spy(monkeypatch, client, "complete_multipart_upload")
-    client.object_copy(bucket, "src", bucket, "dst")
+    client.object_copy(bucket, "src", "dst")
     assert [call["CopySourceIfMatch"] for call in parts] == [etag]
     assert [call["Key"] for call in completes] == ["dst"]
     assert "IfMatch" not in completes[0]
@@ -925,7 +923,7 @@ def test_object_copy_raises_a_refused_source_condition(
     refused = client_error("PreconditionFailed", 412, op="CopyObject")
     monkeypatch.setattr(client._client, "copy_object", _raising(refused))
     with pytest.raises(ClientError) as info:
-        client.object_copy(bucket, "src", bucket, "dst")
+        client.object_copy(bucket, "src", "dst")
     assert info.value is refused
     assert not _object_exists(client, bucket, "dst")
 
@@ -939,7 +937,7 @@ def test_object_copy_below_the_threshold_sends_one_head_and_one_copy(
         name: _spy(monkeypatch, client, name)
         for name in ("head_object", "copy_object", "get_object_tagging")
     }
-    client.object_copy(bucket, "src", bucket, "dst", acl="private")
+    client.object_copy(bucket, "src", "dst", acl="private")
     assert {name: len(made) for name, made in calls.items()} == {
         "head_object": 1,
         "copy_object": 1,

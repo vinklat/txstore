@@ -1329,20 +1329,24 @@ def test_metadata_rewrite_takes_the_etag_form_the_endpoint_matches(
     assert storage.get_metadata("a.txt") == {"old": "1", "new": "2"}
 
 
+_ENDPOINTS = [("both-forms", lambda real: real), ("bare-etag-only", bare_if_match_only)]
+_WRITE_TIMINGS = [
+    ("copy", False, "copy"),
+    ("copy-commit", False, "during"),
+    ("multipart", True, "copy"),
+    ("multipart-commit", True, "complete"),
+]
+
+
 @pytest.mark.parametrize(
-    "endpoint",
+    ("endpoint", "large", "write_before"),
     [
-        pytest.param(lambda real: real, id="both-forms"),
-        pytest.param(bare_if_match_only, id="bare-etag-only"),
-    ],
-)
-@pytest.mark.parametrize(
-    ("large", "write_before"),
-    [
-        pytest.param(False, "copy", id="copy"),
-        pytest.param(False, "during", id="copy-commit"),
-        pytest.param(True, "copy", id="multipart"),
-        pytest.param(True, "complete", id="multipart-commit"),
+        pytest.param(endpoint, large, write_before, id=f"{timing}-{endpoint_id}")
+        for endpoint_id, endpoint in _ENDPOINTS
+        for timing, large, write_before in _WRITE_TIMINGS
+        # A part copy refused for its source never reaches the `IfMatch` completion, so the
+        # endpoint's ETag form cannot change that case.
+        if (endpoint_id, timing) != ("bare-etag-only", "multipart")
     ],
 )
 @pytest.mark.parametrize(("call", "message"), _METADATA_VERBS)

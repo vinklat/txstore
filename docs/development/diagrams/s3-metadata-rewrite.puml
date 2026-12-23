@@ -27,9 +27,13 @@ else size >= 5 GiB
     S3Client -> Backend : PutObjectTagging key
   end
 end
-opt 412 left standing, a part copy's included
-  S3Client -> Backend : AbortMultipartUpload (multipart only)
-  S3Client --> StorageS3 : 412
-  StorageS3 -> StorageS3 : StorageException (changed during rewrite)
+alt rewrite succeeds
+  S3Client --> StorageS3 : done
+else the copy, a part, or the completion fails, a 412 left standing included
+  S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)
+  S3Client --> StorageS3 : error
+  StorageS3 -> StorageS3 : StorageException (a 412: changed during rewrite)
+else PutObjectTagging fails
+  S3Client --> StorageS3 : error, the object left untagged
 end
 @enduml

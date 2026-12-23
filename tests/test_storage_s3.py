@@ -1292,6 +1292,53 @@ def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
     assert client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
 
 
+@pytest.mark.parametrize("call", _COPY_VERBS)
+@pytest.mark.parametrize(
+    ("large", "copied"),
+    [pytest.param(False, "new", id="single"), pytest.param(True, "old", id="multipart")],
+)
+def test_a_source_change_that_keeps_the_etag_passes_the_copy_guard(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    large: bool,
+    copied: str,
+) -> None:
+    """New metadata on the same content keeps the ETag, so `CopySourceIfMatch` cannot see it.
+
+    The single copy reads the current metadata itself; the multipart copy sends what the HEAD
+    read → [ROADMAP.md](ROADMAP.md#known-deviations).
+    """
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"v": "old"})
+    client = storage._s3_client
+    boto = client._client
+    for name in ("copy_object", "upload_part_copy"):
+        real = getattr(boto, name)
+
+        def guarded(real: Any = real, **kwargs: Any) -> Any:
+            # moto ignores the source condition; refuse as S3 would, by ETag alone.
+            source = kwargs["CopySource"]
+            if kwargs["CopySourceIfMatch"] != boto.head_object(**source)["ETag"]:
+                raise client_error("PreconditionFailed", 412)
+            return real(**kwargs)
+
+        monkeypatch.setattr(boto, name, guarded)
+    read_source = client.object_copy_source
+
+    def read_then_change_metadata(*args: Any, **kwargs: Any) -> Any:
+        src = read_source(*args, **kwargs)
+        client.object_put(storage.bucket, "a.txt", b"x", metadata={"v": "new"})
+        return src
+
+    monkeypatch.setattr(client, "object_copy_source", read_then_change_metadata)
+
+    call(storage)
+
+    assert storage.get_metadata("b.txt") == {"v": copied}
+
+
 def test_a_commit_copy_refused_by_its_source_condition_keeps_the_step_context(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:

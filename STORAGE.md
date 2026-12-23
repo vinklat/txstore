@@ -472,7 +472,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived. |
 | Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
-| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source's ETag changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite of an unencrypted or SSE-S3 object, passes the guard; the copy then carries the storage headers the HEAD read and, at or above 5 GiB, its user metadata and content headers, and a `move` deletes the changed source → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
 | Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |

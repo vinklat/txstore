@@ -80,6 +80,7 @@ not copied here.
 | S3 multipart failures | The multipart copy and rewrite aborted on a part or completion failure; a tag-read failure raised before any upload starts → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy condition | The HEAD's ETag as `CopySourceIfMatch` on the copy and every part, none on the destination → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy refusal | A source refused on the single copy or a part, naming the changed source, failing `copy` and `move` with the destination and source unchanged and the upload aborted → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy kept ETag | A source given new metadata after the HEAD, keeping its ETag, passing the guard on `copy` and `move`: the single copy carrying the new metadata, the multipart copy the HEAD's → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy incomplete HEAD | A HEAD without an ETag or content length, naming the missing field, failing `copy` and `move` before any write → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 metadata keys | `add_metadata` and `delete_metadata_fields` matching keys case-insensitively and keys differing only in case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite source condition | The HEAD's ETag as `CopySourceIfMatch` on the copy and every multipart part → [STORAGE.md](STORAGE.md#s3-copies). |

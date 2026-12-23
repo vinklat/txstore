@@ -93,13 +93,14 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
   another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
   changes the source before they finish reading it (a later change leaves the destination with the
-  version they started from, and `move` then deletes the changed source). The metadata or
-  destination is unchanged, so retry the failed call, commit, or revert; inside `maybe_transaction`,
-  which discards or abandons the transaction on a failure, rerun the whole block. A failed commit
-  may already have applied other objects → [STORAGE.md](../../STORAGE.md#lifecycle),
-  [STORAGE.md](../../STORAGE.md#failure-semantics). An endpoint that ignores the conditions above
-  can miss such a change → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites),
-  [STORAGE.md](../../STORAGE.md#s3-copies).
+  version they started from, and `move` then deletes the changed source; a change that keeps the
+  ETag, such as new metadata on an unencrypted or SSE-S3 object, is not noticed at all). The
+  metadata or destination is unchanged, so retry the failed call, commit, or revert; inside
+  `maybe_transaction`, which discards or abandons the transaction on a failure, rerun the whole
+  block. A failed commit may already have applied other objects →
+  [STORAGE.md](../../STORAGE.md#lifecycle), [STORAGE.md](../../STORAGE.md#failure-semantics). An
+  endpoint that ignores the conditions above can miss such a change →
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics
 

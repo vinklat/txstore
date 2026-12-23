@@ -405,7 +405,7 @@ non-conforming endpoint → the table below.
 
 | Non-conforming endpoint | Effect |
 | -- | -- |
-| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a slow holder's release there can delete a peer's lock. |
+| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a release there can delete a peer's lock: one taken over after the TTL, or one acquired before a delete resent after a lost response. |
 
 ### Recording rules
 
@@ -480,7 +480,7 @@ that supplies the ETag, size, user metadata, and kept headers.
 | KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Read guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy if the object changed since the HEAD. |
-| Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
+| Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` with the metadata unchanged. |
 | Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |

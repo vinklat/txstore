@@ -7,7 +7,7 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a storage class other than `STANDARD` or an archive class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a metadata rewrite in a transaction keeps them too → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copies keep storage headers | `copy`, `move`, and transaction copies keep a storage class other than `STANDARD` or an archive class, `WebsiteRedirectLocation`, and the SSE-KMS key and bucket-key flag; a metadata rewrite in a transaction keeps them too; a restored archive object lands in the bucket's default class → [STORAGE.md](STORAGE.md#s3-copies). |
 | Serial large S3 copies | At or above 5 GiB, a copy or move copies one 256 MiB range at a time instead of boto3's ten concurrent 8 MiB parts, so very large copies take longer → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copies at 8 MiB and above | No longer boto3's managed copy: below 5 GiB one `CopyObject` keeps tags, and on s3transfer before 0.18 (Debian) the user metadata and content headers, which a copy at or above 8 MiB used to drop → [STORAGE.md](STORAGE.md#s3-copies). |
 | Large S3 copies and rewrites keep tags | At or above 5 GiB, a copy or metadata rewrite reads the source's tags and passes them again; grant `s3:GetObjectTagging` and `s3:PutObjectTagging` → [STORAGE.md](STORAGE.md#s3-copies). |
@@ -17,7 +17,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | Lock timeout cause | The acquire timeout names, and chains from, only a failed read or refused take-over that no later read retired, so a failed read followed by a successful one is no longer named → [STORAGE.md](STORAGE.md#locking). |
 | Conditional S3 metadata rewrite | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy only the version their HEAD read; a content change after the HEAD, even mid-copy, raises `StorageException` instead of being overwritten; `IfMatch` retries the unquoted ETag as the lock does → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Lowercase S3 metadata keys | Breaking: metadata rewrites match S3 metadata keys case-insensitively and write them lowercase, so `delete_metadata_fields(path, ["Content-Hash"])` removes `content-hash`; `get_metadata` returns lowercase keys on an endpoint that keeps their case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| Kept S3 headers | Outside a transaction, a metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a non-`STANDARD` storage class, and the server-side encryption settings (SSE-S3, or SSE-KMS with its key and bucket-key flag) instead of resetting them → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| Kept S3 headers | Outside a transaction, a metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a storage class other than `STANDARD` or an archive class, and the server-side encryption settings (SSE-S3, or SSE-KMS with its key and bucket-key flag) instead of resetting them → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Single-read size-limit fallback | The `MetadataTooLarge` fallback no longer reads the object and its ACL a second time → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 
 ## 0.1.6 - 2026-12-20

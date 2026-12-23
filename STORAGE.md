@@ -421,10 +421,10 @@ non-conforming endpoint → the table below.
 
 | Rule | Behavior |
 | -- | -- |
-| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's single copy and multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag of the version they target as `IfMatch`. |
+| Scope | The `IfMatch` requests of [Locking](#locking) and [S3 metadata rewrites](#s3-metadata-rewrites). |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
-| Endpoint | Every listed request needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
+| Endpoint | Every request in scope needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
 | Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
 
 ## S3 ACL rules
@@ -436,7 +436,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Situation | ACL / behavior |
 | -- | -- |
 | `put`, `put_stream` with `acl=None` | `default_acl` from construction is applied; `None` sends no ACL. |
-| `add_metadata` with `acl=None` | The object keeps its ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); `default_acl` is not applied. |
+| `add_metadata` with `acl=None` | The object keeps its group canned ACL, as on every metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites); other grants → [ROADMAP.md](ROADMAP.md#known-deviations); `default_acl` is not applied. |
 | Bucket creation | `bucket_acl` from construction. |
 | History and lock objects | `private` when a `default_acl` is set; no ACL under `NO_ACL`, and `bucket-owner-full-control` under that default, since a bucket that enforces bucket-owner ownership refuses every other ACL. |
 | Copy in a transaction | The ACL the sidecar recorded for the source wins and is recorded for the destination; covers `_backup`, the staged metadata copy, commit of a PUT footmark, and `copy`. |
@@ -462,23 +462,27 @@ that supplies the ETag, size, user metadata, and kept headers.
 
 | Rule | Behavior |
 | -- | -- |
-| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal; of keys differing only in case, the last wins. |
+| Keys | User metadata keys are lowercase, as S3 stores them. |
+| Key input | Keys passed in any case are lowercased before the merge and the removal. |
+| Case collision | Of keys differing only in case, the last wins. |
 | Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
-| In a transaction | The rewrite reads these from the staged copy, which S3 copies have already stripped of some → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| In a transaction | The rewrite reads the kept headers and storage class from the staged copy, from which S3 copies already strip some → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Object Lock | Retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. |
-| KMS context | A custom SSE-KMS encryption context is not carried over, so a key policy that requires it refuses the copy → `StorageException`, [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
+| KMS context | A key policy that refuses the rewrite → `StorageException`; the dropped encryption context → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part guards the read, and `IfMatch` on the single copy and on the multipart completion guards the write → [S3 conditional writes](#s3-conditional-writes). |
-| Condition failure | A HEAD without an ETag or content length, or a refused condition (412) → `StorageException` with the metadata unchanged. |
+| Read guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy if the object changed since the HEAD. |
+| Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
+| Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` with the metadata unchanged. |
+| Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
-| Fallback source | That rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
+| Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the rewrite is a multipart copy in 256 MiB ranges; any failure aborts the upload → `StorageException`. |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |

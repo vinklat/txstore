@@ -14,7 +14,7 @@ Current version: **0.1.6**. Changes → [CHANGELOG.md](CHANGELOG.md); planned wo
   read-only HTTP (`http://`, `https://`), and a write-only digest sink; `make_storage(url)` picks
   the backend, so code switches storage by changing a URL.
 - Get, put, list, copy, move, and metadata calls that behave the same on every backend that supports
-  them.
+  them; S3 stores metadata keys lowercase.
 - Transactions on filesystem and S3: writes are staged as hidden footmark objects and committed,
   discarded, or reverted together.
 - A transaction history at the storage root with age and count retention, revert of the latest

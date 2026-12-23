@@ -17,8 +17,9 @@ not copied here.
   credentials, data path, region, trust store, client-side monitoring, or proxy.
 - Shared stubs, the in-memory `MemoryTxnStorage` backend, and history helpers live in
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
-- Build moto-backed storages with `s3_bucket` / `s3_storage`, botocore errors with `client_error`,
-  and a breakable S3 lock body with `expired_lock_body` from `tests/helpers/s3.py`.
+- Build moto-backed storages with `s3_bucket` / `s3_storage`, botocore errors with `client_error`, a
+  breakable S3 lock body with `expired_lock_body`, and endpoints that match `IfMatch` in only one
+  ETag form with `bare_if_match_only` / `quoted_if_match_only` from `tests/helpers/s3.py`.
 - Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
 - Take hostile redirect `Location` values, each with its refusal reason, from `HOSTILE_LOCATIONS` in
   `tests/helpers/http.py`.

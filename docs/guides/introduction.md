@@ -8,7 +8,7 @@ through a commit, some writes may already be applied → [transactions.md](trans
 ## The ideas
 
 - **One interface.** `get`, `put`, `delete`, `list`, `copy`, streams, and metadata behave the same
-  on every backend that supports them.
+  on every backend that supports them; S3 stores metadata keys lowercase → [Backends](backends.md).
 - **Footmarks.** Inside a transaction a write goes to a hidden sibling object, a *footmark*. Commit
   copies the footmarks over the originals; discard deletes them. Reads through the same storage
   instance already see the staged state.

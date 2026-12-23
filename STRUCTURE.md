@@ -21,7 +21,7 @@ Owns: directories, module ownership, the public façade, and internal import dir
 | `src/txstore/_footmark_wire.py` | Footmark wire codec → [STORAGE.md](STORAGE.md#footmarks). |
 | `src/txstore/_timestamp.py` | `Timestamp` → [STORAGE.md](STORAGE.md#timestamps). |
 | `src/txstore/_env.py` | The only reader of `os.environ` → [CONFIG.md](CONFIG.md#resolution). |
-| `src/txstore/_s3_client.py` | boto3 wrapper and canned-ACL literals → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| `src/txstore/_s3_client.py` | boto3 wrapper, canned-ACL literals, and the metadata rewrite's `MetadataSource` and `IfMatchRunner` hook → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | `src/txstore/_s3_acl.py`, `_s3_errors.py` | S3 public-ACL probe; `ClientError` classifiers and summary, the `found` not-found sentinel, the `retry_bare_etag` ETag-form retry → [STORAGE.md](STORAGE.md#s3-conditional-writes), and the `s3_errors` translation to `StorageException`. |
 | `src/txstore/_s3_lock.py` | S3 history lock on conditional writes → [STORAGE.md](STORAGE.md#locking). |
 | `src/txstore/_capabilities.py`, `_fs_paths.py`, `_reserved.py` | Capability stubs, FS path confinement and xattrs, reserved root names. |

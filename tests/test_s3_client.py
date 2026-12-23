@@ -567,58 +567,114 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     assert canned_acl_from_grants(client.object_get_acl(bucket, "big")) == "public-read"
 
 
-def test_large_object_rewrite_aborts_when_a_part_returns_no_etag(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+# Both large-object operations share one multipart routine; a copy completes unconditionally.
+_LARGE_OPS = ["rewrite", "copy"]
+
+
+def _large_object(client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seed `big` and route it through the multipart routine; one part may be under 5 MiB."""
+    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+    client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
+
+
+def _run_large(client: S3Client, bucket: str, op: str) -> None:
+    if op == "rewrite":
+        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+    else:
+        client.object_copy(bucket, "big", bucket, "dst")
+
+
+def _assert_untouched(client: S3Client, bucket: str) -> None:
+    """No upload is left, the source keeps its metadata, and no copy landed."""
+    assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
+    assert client.object_get_metadata(bucket, "big") == {"a": "1"}
+    assert not _object_exists(client, bucket, "dst")
+
+
+def _raising(error: ClientError) -> Callable[..., None]:
+    def call(**_: object) -> None:
+        raise error
+
+    return call
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_multipart_copy_aborts_when_a_part_returns_no_etag(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """A malformed part response raises an OSError, which callers wrap as a boto3 failure."""
-    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
-    client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
+    _large_object(client, bucket, monkeypatch)
     monkeypatch.setattr(client._client, "upload_part_copy", lambda **_: {"CopyPartResult": {}})
     with pytest.raises(OSError, match="returned no ETag"):
-        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
-    assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
+        _run_large(client, bucket, op)
+    _assert_untouched(client, bucket)
 
 
+@pytest.mark.parametrize("op", _LARGE_OPS)
 @pytest.mark.parametrize("status", ["500", "412"])
-def test_large_object_rewrite_aborts_on_part_failure(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, status: str
+def test_multipart_copy_aborts_on_part_failure(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, status: str, op: str
 ) -> None:
     """A 412 is a part whose source changed after the HEAD; it aborts like any failure."""
-    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
-    client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
+    _large_object(client, bucket, monkeypatch)
     boom = client_error(status, op="UploadPartCopy")
-
-    def failing_upload_part_copy(**_: object) -> None:
-        raise boom
-
-    monkeypatch.setattr(client._client, "upload_part_copy", failing_upload_part_copy)
+    monkeypatch.setattr(client._client, "upload_part_copy", _raising(boom))
     with pytest.raises(ClientError) as info:
-        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+        _run_large(client, bucket, op)
     assert info.value is boom
-    uploads = client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", [])
-    assert uploads == []
-    assert client.object_get_metadata(bucket, "big") == {"a": "1"}
+    _assert_untouched(client, bucket)
 
 
-def test_large_object_rewrite_raises_the_part_failure_when_the_abort_fails(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_multipart_copy_aborts_on_completion_failure(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
-    client.object_put(bucket, "big", b"x" * 10, metadata={"a": "1"})
+    """The copy's unconditional completion sits inside the abort as the rewrite's does."""
+    _large_object(client, bucket, monkeypatch)
+    boom = client_error("500", op="CompleteMultipartUpload")
+    monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
+    with pytest.raises(ClientError) as info:
+        _run_large(client, bucket, op)
+    assert info.value is boom
+    _assert_untouched(client, bucket)
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_multipart_copy_raises_the_part_failure_when_the_abort_fails(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op: str,
+) -> None:
+    _large_object(client, bucket, monkeypatch)
     boom = client_error("500", op="UploadPartCopy")
-
-    def failing_upload_part_copy(**_: object) -> None:
-        raise boom
-
-    def failing_abort(**_: object) -> None:
-        raise client_error("503", op="AbortMultipartUpload")
-
-    monkeypatch.setattr(client._client, "upload_part_copy", failing_upload_part_copy)
-    monkeypatch.setattr(client._client, "abort_multipart_upload", failing_abort)
+    monkeypatch.setattr(client._client, "upload_part_copy", _raising(boom))
+    monkeypatch.setattr(
+        client._client,
+        "abort_multipart_upload",
+        _raising(client_error("503", op="AbortMultipartUpload")),
+    )
     with caplog.at_level(logging.WARNING), pytest.raises(ClientError) as info:
-        _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+        _run_large(client, bucket, op)
     assert info.value is boom
     assert "Abort of multipart copy" in caplog.text
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_multipart_copy_raises_a_tag_read_failure_before_the_upload(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Tags it could not read are not dropped silently: nothing is copied."""
+    _large_object(client, bucket, monkeypatch)
+    denied = client_error("AccessDenied", 403, op="GetObjectTagging")
+    monkeypatch.setattr(client._client, "get_object_tagging", _raising(denied))
+    creates = _spy(monkeypatch, client, "create_multipart_upload")
+    with pytest.raises(ClientError) as info:
+        _run_large(client, bucket, op)
+    assert info.value is denied
+    assert creates == []
+    _assert_untouched(client, bucket)
 
 
 def _tags(client: S3Client, bucket: str, key: str) -> list[tuple[str, str]]:
@@ -746,6 +802,19 @@ def test_large_object_copy_parts_are_conditional_and_its_completion_is_not(
     assert [call["Key"] for call in completes] == ["dst"]
     assert "IfMatch" not in completes[0]
     assert client.object_get_stream(bucket, "dst").read() == b"x" * 10
+
+
+def test_object_copy_raises_a_refused_source_condition(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source changed since the HEAD (412) is raised, not copied; moto does not refuse it."""
+    client.object_put(bucket, "src", b"x")
+    refused = client_error("PreconditionFailed", 412, op="CopyObject")
+    monkeypatch.setattr(client._client, "copy_object", _raising(refused))
+    with pytest.raises(ClientError) as info:
+        client.object_copy(bucket, "src", bucket, "dst")
+    assert info.value is refused
+    assert not _object_exists(client, bucket, "dst")
 
 
 def test_object_copy_below_the_threshold_sends_one_head_and_one_copy(

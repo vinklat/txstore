@@ -472,7 +472,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source changed since the HEAD → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before any write. |
-| Copy failure | A refused condition (412) or any other error → `StorageException`; the destination is unchanged. |
+| Copy failure | A refused condition (412) → `StorageException` naming the changed source; any other error → `StorageException`; the destination is unchanged. |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy in 256 MiB ranges that also passes the user metadata and content headers again; any failure aborts the upload. |
 | Large-object tags | A multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload`, needing `s3:GetObjectTagging` and `s3:PutObjectTagging` → [ROADMAP.md](ROADMAP.md#known-deviations). |

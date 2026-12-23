@@ -1229,6 +1229,67 @@ def test_a_head_without_etag_fails_the_metadata_rewrite(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
+_COPY_VERBS = [
+    pytest.param(lambda s: s.copy("a.txt", "b.txt"), id="copy"),
+    pytest.param(lambda s: s.move("a.txt", "b.txt"), id="move"),
+]
+
+
+@pytest.mark.parametrize("call", _COPY_VERBS)
+def test_a_head_without_etag_fails_the_copy_before_any_write(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: Callable[[StorageS3], object]
+) -> None:
+    """A move's delete leg never runs, so its source survives."""
+    storage.put("a.txt", b"x")
+    patch_head(
+        monkeypatch,
+        storage._s3_client._client,
+        lambda head: {k: v for k, v in head.items() if k != "ETag"},
+    )
+
+    with pytest.raises(StorageException, match="a.txt -> b.txt: .*returned no ETag"):
+        call(storage)
+
+    monkeypatch.undo()
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+
+
+@pytest.mark.parametrize("call", _COPY_VERBS)
+def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: Callable[[StorageS3], object]
+) -> None:
+    storage.put("a.txt", b"x")
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    monkeypatch.setattr(client, "copy_object", lambda **_: (_ for _ in ()).throw(refused))
+
+    with pytest.raises(StorageException, match="a.txt -> b.txt: S3 source a.txt changed") as info:
+        call(storage)
+
+    assert info.value.__cause__ is not None
+    assert info.value.__cause__.__cause__ is refused
+    monkeypatch.undo()
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+
+
+def test_a_commit_copy_refused_by_its_source_condition_keeps_the_step_context(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage.transaction_begin()
+    storage.put("a.txt", b"x")
+    refused = client_error("PreconditionFailed", 412)
+    monkeypatch.setattr(
+        storage._s3_client._client, "copy_object", lambda **_: (_ for _ in ()).throw(refused)
+    )
+
+    with pytest.raises(StorageException, match=r"Failed to commit PUT .* changed during copy"):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+
+
 def _enforce_etag_conditions(
     monkeypatch: pytest.MonkeyPatch,
     storage: StorageS3,

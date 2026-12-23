@@ -38,6 +38,7 @@ from txstore._s3_errors import (
     found,
     is_s3_bucket_not_found,
     is_s3_metadata_too_large,
+    is_s3_precondition_failed,
     retry_bare_etag,
     s3_errors,
 )
@@ -293,15 +294,25 @@ class StorageS3(FootmarkMixin, Storage):
         Inside a transaction the ACL recorded for the source wins and is recorded for the
         destination; otherwise the copy carries the source's group canned ACL
         → [STORAGE.md](STORAGE.md#s3-acl-rules).
+
+        Raises:
+            OSError: If the source changed since the copy's HEAD (a refused condition, 412),
+                chained from the `ClientError`; the caller wraps it with its own context
+                → [STORAGE.md](STORAGE.md#s3-copies).
         """
         in_txn = self.in_transaction()
-        acl = self._s3_client.object_copy(
-            self.bucket,
-            src_full,
-            self.bucket,
-            dst_full,
-            acl=self._acls.get(src_full) if in_txn else None,
-        )
+        try:
+            acl = self._s3_client.object_copy(
+                self.bucket,
+                src_full,
+                self.bucket,
+                dst_full,
+                acl=self._acls.get(src_full) if in_txn else None,
+            )
+        except ClientError as exc:
+            if is_s3_precondition_failed(exc):
+                raise OSError(f"S3 source {src_full} changed during copy") from exc
+            raise
         if in_txn:
             self._record_acl(dst_full, acl)
 

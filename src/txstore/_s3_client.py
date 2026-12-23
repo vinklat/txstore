@@ -157,14 +157,11 @@ class IfMatchRunner(Protocol):
     """Runs a request conditional on an ETag (``IfMatch``), given as `call(etag)`.
 
     The caller picks the ETag forms to try → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+    Passed in rather than wrapped around the rewrite, so a retry resends only the conditional
+    request, never the part copies of a multipart rewrite.
     """
 
     def __call__[T](self, call: Callable[[str], T], etag: str, /) -> T: ...
-
-
-def _send_once[T](call: Callable[[str], T], etag: str, /) -> T:
-    """Send the conditional *call* once, with *etag* as given."""
-    return call(etag)
 
 
 def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
@@ -511,7 +508,7 @@ class S3Client:
         src: MetadataSource,
         metadata: Mapping[str, str],
         *,
-        if_match: IfMatchRunner = _send_once,
+        if_match: IfMatchRunner,
     ) -> None:
         """Replace the user metadata of `src` with `metadata`, keys as given.
 
@@ -529,7 +526,10 @@ class S3Client:
         }
         if src.size < LARGE_OBJECT_THRESHOLD:
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
-            # lands while the copy runs is not overwritten.
+            # lands while the copy runs is not overwritten. Only `IfMatch` goes through
+            # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
+            # where an unquoted `IfMatch` is ignored
+            # → [STORAGE.md](STORAGE.md#s3-conditional-writes).
             if_match(
                 lambda etag: self._client.copy_object(
                     Bucket=src.bucket,

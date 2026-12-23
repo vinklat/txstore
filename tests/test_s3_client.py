@@ -382,7 +382,12 @@ def _rewrite(
     acl: ObjectCannedACL | None = None,
 ) -> None:
     src = client.object_metadata_source(bucket, key, acl)
-    client.object_rewrite_metadata(src, transform(src.metadata))
+    client.object_rewrite_metadata(src, transform(src.metadata), if_match=_once)
+
+
+def _once[T](call: Callable[[str], T], etag: str, /) -> T:
+    """Send the conditional `call` once, with `etag` as given."""
+    return call(etag)
 
 
 def _spy(monkeypatch: pytest.MonkeyPatch, client: S3Client, name: str) -> list[dict[str, object]]:
@@ -497,7 +502,7 @@ def test_rewrite_is_conditional_on_the_head_etag(
     client.object_put(bucket, "k", b"x")
     src = client.object_metadata_source(bucket, "k")
     copies = _spy(monkeypatch, client, "copy_object")
-    client.object_rewrite_metadata(src, {"a": "1"})
+    client.object_rewrite_metadata(src, {"a": "1"}, if_match=_once)
     assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
     assert [call["IfMatch"] for call in copies] == [src.etag]
 
@@ -561,7 +566,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     src = client.object_metadata_source(bucket, "big")
     calls = _spy(monkeypatch, client, "upload_part_copy")
     completes = _spy(monkeypatch, client, "complete_multipart_upload")
-    client.object_rewrite_metadata(src, {**src.metadata, "b": "2"})
+    client.object_rewrite_metadata(src, {**src.metadata, "b": "2"}, if_match=_once)
     assert [call["CopySourceRange"] for call in calls] == [
         f"bytes=0-{part - 1}",
         f"bytes={part}-{2 * part - 1}",

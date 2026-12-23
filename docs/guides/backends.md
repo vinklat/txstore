@@ -62,20 +62,22 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
   `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
   rejects an unquoted `If-Match`, never ignoring it →
-  [STORAGE.md](../../STORAGE.md#s3-conditional-writes). Some Ceph RGW deployments ignore `If-Match`
-  on copies, multipart completions, and deletes, and `CopySourceIfMatch` on part copies, which the
-  lock release and the metadata calls send. There the writer lock can fail to exclude writers, a
-  write landing during a metadata call can be lost, and a metadata call on an object of 5 GiB or
-  more can mix two versions. Use an endpoint that enforces them, or let one writer at a time write
-  the root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations).
+  [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
+- Some Ceph RGW deployments ignore some of these conditions, and txstore does not detect it; use an
+  endpoint that enforces them, or let one writer at a time write the root, serialized outside
+  txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
+  - an ignored delete condition can let the writer lock fail to exclude writers;
+  - an ignored copy or completion condition can lose a write landing during a metadata call;
+  - an ignored source check on part copies can mix two versions of an object of 5 GiB or more.
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
   lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
   lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
-- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException`, on
-  an endpoint that enforces `If-Match` (above), if another writer changes the object meanwhile; the
-  metadata is unchanged, so retry the call → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+- `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
+  another writer changes the object meanwhile; the metadata is unchanged, so retry the call. An
+  endpoint that ignores the conditions above can miss such a change →
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 
 ## Filesystem specifics
 

@@ -27,8 +27,7 @@ with maybe_transaction(storage, HistoryRetention.from_env()):
   [STORAGE.md](../../STORAGE.md#failure-semantics).
 - On a backend without transactions (HTTP, null) the body simply runs.
 - Writers on the same storage root are serialized by a lock for the whole block →
-  [history.md](history.md#the-writer-lock); an S3 endpoint that ignores `If-Match` on deletes can
-  break it → [Backends](backends.md#s3-specifics).
+  [history.md](history.md#the-writer-lock).
 
 ## Lower level: begin, commit, revert
 

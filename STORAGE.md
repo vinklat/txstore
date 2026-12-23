@@ -421,11 +421,11 @@ non-conforming endpoint → the table below.
 
 | Rule | Behavior |
 | -- | -- |
-| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's single copy and multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag they were read with as `IfMatch`. |
+| Requests | The lock's take-over and release → [Locking](#locking), and a metadata rewrite's single copy and multipart completion → [S3 metadata rewrites](#s3-metadata-rewrites), carry the ETag of the version they target as `IfMatch`. |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
 | Endpoint | Every listed request needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
-| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, as an endpoint ignoring `IfMatch` does. |
+| Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
 
 ## S3 ACL rules
 
@@ -462,18 +462,17 @@ that supplies the ETag, size, user metadata, and kept headers.
 
 | Rule | Behavior |
 | -- | -- |
-| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal. |
+| Keys | User metadata keys are lowercase, as S3 stores them; keys passed in any case are lowercased before the merge and the removal; of keys differing only in case, the last wins. |
 | Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
 | System headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, `Expires`, `WebsiteRedirectLocation`, `ServerSideEncryption`, `SSEKMSKeyId`, and `BucketKeyEnabled` are carried over; `REPLACE` would otherwise reset them. |
 | Storage class | A `StorageClass` other than `STANDARD` is carried over; otherwise none is sent. |
-| In a transaction | The rewrite reads these from the staged copy, which S3 copies have already stripped → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| In a transaction | The rewrite reads these from the staged copy, which S3 copies have already stripped of some → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | Unsupported: the HEAD carries no customer key, so it fails → `StorageException`. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over: the new version gets only the bucket's default, and the previous version keeps its own. |
-| KMS context | A custom SSE-KMS encryption context is not carried over: a HEAD does not return it, so the copy uses S3's default context → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| KMS policy | A key policy that requires the custom context refuses the copy → `StorageException`. |
+| KMS context | A custom SSE-KMS encryption context is not carried over, so a key policy that requires it refuses the copy → `StorageException`, [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags | The single-request copy keeps the object's tags; the multipart copy drops them → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Concurrent change | The copy is conditional on the HEAD's ETag: `CopySourceIfMatch` on the copy and on every multipart part guards the read, and `IfMatch` on the single copy and on the multipart completion guards the write → [S3 conditional writes](#s3-conditional-writes). |
 | Condition failure | A HEAD without an ETag or content length, or a refused condition (412) → `StorageException` with the metadata unchanged. |

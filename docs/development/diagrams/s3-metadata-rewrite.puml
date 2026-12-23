@@ -18,7 +18,7 @@ else size >= 5 GiB
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
 end
 note over S3Client, Backend
-  A 412 on IfMatch is retried once with the bare ETag;
-  a 412 that stands → StorageException (changed during rewrite)
+  CopyObject and CompleteMultipartUpload retry a 412 once (ETag form, see STORAGE.md);
+  any 412 left standing, a part copy's included → StorageException (changed during rewrite)
 end note
 @enduml

@@ -59,8 +59,9 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
-  on writes, `If-Match` on deletes) and matches or rejects an unquoted `If-Match`, never ignoring it
-  → [STORAGE.md](../../STORAGE.md#locking).
+  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock and metadata
+  rewrites also need one that matches or rejects an unquoted `If-Match`, never ignoring it →
+  [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: metadata rewrites lowercase keys passed in any case, so
@@ -144,6 +145,9 @@ allows: the server chooses any path and query under it. Rules →
 
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
   [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
+- [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
+  [STORAGE.md](../../STORAGE.md#s3-acl-rules), and
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, and metadata.
 - [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).

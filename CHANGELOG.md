@@ -7,12 +7,12 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| Lock take-over on Ceph RGW | An expired S3 history lock is taken over, and released, on an endpoint that matches `IfMatch` only against the unquoted ETag; a 412 against the quoted ETag is retried once unquoted → [STORAGE.md](STORAGE.md#locking). |
+| Lock take-over on Ceph RGW | An expired S3 history lock is taken over, and released, on an endpoint that matches `IfMatch` only against the unquoted ETag; a 412 against the quoted ETag is retried once unquoted → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | Refused take-over | A refused take-over is logged as a warning once per acquire and named in the acquire timeout unless a later read found the lock absent or live → [STORAGE.md](STORAGE.md#locking). |
 | Lock timeout cause | The acquire timeout names, and chains from, only a failed read or refused take-over that no later read retired, so a failed read followed by a successful one is no longer named → [STORAGE.md](STORAGE.md#locking). |
-| Conditional S3 metadata rewrite | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy only the version their HEAD read; an object whose content changed after the HEAD, including while the copy runs, raises `StorageException` instead of being overwritten → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| Conditional S3 metadata rewrite | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy only the version their HEAD read; a content change after the HEAD, even mid-copy, raises `StorageException` instead of being overwritten; `IfMatch` retries the unquoted ETag as the lock does → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Lowercase S3 metadata keys | Breaking: metadata rewrites match S3 metadata keys case-insensitively and write them lowercase, so `delete_metadata_fields(path, ["Content-Hash"])` removes `content-hash`; `get_metadata` returns lowercase keys on an endpoint that keeps their case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| Kept S3 headers | Outside a transaction, a metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a non-`STANDARD` storage class, and the SSE-KMS key instead of resetting them → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| Kept S3 headers | Outside a transaction, a metadata rewrite keeps `Expires`, `WebsiteRedirectLocation`, a non-`STANDARD` storage class, and the server-side encryption settings (SSE-S3, or SSE-KMS with its key and bucket-key flag) instead of resetting them → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | Single-read size-limit fallback | The `MetadataTooLarge` fallback no longer reads the object and its ACL a second time → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 
 ## 0.1.6 - 2026-12-20

@@ -617,8 +617,8 @@ class StorageS3(FootmarkMixin, Storage):
         existing keys are dropped and only `metadata` is written
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 
-        Without `acl` the object keeps its ACL, as the other metadata rewrites do; `default_acl`
-        applies only to content writes → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        Without `acl` the object keeps its group canned ACL, as the other metadata rewrites do;
+        `default_acl` applies only to content writes → [STORAGE.md](STORAGE.md#s3-acl-rules).
 
         Raises:
             ValueError: If `acl` is not an object canned ACL

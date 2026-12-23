@@ -71,9 +71,9 @@ not copied here.
 | History orphans and forget | Orphans swept only when asked; a symlinked footmark refused on reclaim as on discard; a forget handed found paths lists nothing and deletes only its own footmarks. |
 | Footmark wire | Golden vectors captured from a protobuf runtime for encode and decode, including negative and boundary values; proto3 decoding of absent, repeated, unknown, and wrong-wire-type fields; every rejection rule → [STORAGE.md](STORAGE.md#footmarks). |
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
-| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| S3 rewrite tags | Tags kept by the multipart metadata rewrite → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, content-header, storage-header, storage-class, SSE-KMS key, and ACL preservation → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, tags, and the canned ACL kept → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 untagged rewrite | A multipart metadata rewrite of an untagged source sends no `Tagging` → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 long tag sets | On the multipart copy and rewrite: tags within the header budget, one encoding to exactly it included, sent on `CreateMultipartUpload`, longer ones written after the completion, and a failed late tag write raised with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |

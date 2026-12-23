@@ -1,0 +1,24 @@
+@startuml
+participant StorageS3
+participant S3Client
+database Backend
+
+StorageS3 -> S3Client : object_copy(src, dst, acl)
+S3Client -> Backend : HEAD src (ETag, size, metadata, headers)
+S3Client -> Backend : GET ACL (when no explicit acl)
+alt size < 5 GiB
+  S3Client -> Backend : CopyObject src → dst, storage headers, ACL, CopySourceIfMatch=ETag
+else size >= 5 GiB
+  S3Client -> Backend : GET tagging
+  S3Client -> Backend : CreateMultipartUpload dst (metadata, headers, ACL, tags)
+  loop 256 MiB ranges
+    S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
+  end
+  S3Client -> Backend : CompleteMultipartUpload, no IfMatch
+end
+S3Client --> StorageS3 : canned ACL the copy set
+opt 412 on the copy or a part
+  S3Client --> StorageS3 : 412
+  StorageS3 -> StorageS3 : OSError (changed during copy), wrapped by the copying step
+end
+@enduml

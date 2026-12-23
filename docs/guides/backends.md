@@ -72,18 +72,21 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   - an ignored copy or completion condition can lose a write landing during a metadata call;
   - an ignored part-copy source check can mix two versions of an object of 5 GiB or more into a copy
     or move, and, with an ignored completion condition, into a metadata call.
-- `copy`, `move`, and transaction copies keep the metadata, content and storage headers, tags, and
-  storage class, except a restored `GLACIER` or `DEEP_ARCHIVE` class. At or above 5 GiB they also
-  need `s3:GetObjectTagging` and `s3:PutObjectTagging` → [STORAGE.md](../../STORAGE.md#s3-copies).
+- `copy`, `move`, and transaction copies keep the metadata, content and storage headers, tags, and a
+  storage class other than `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`, which land in the bucket's
+  default class. At or above 5 GiB they, and `add_metadata`, `delete_metadata`, and
+  `delete_metadata_fields`, also need `s3:GetObjectTagging` and `s3:PutObjectTagging` →
+  [STORAGE.md](../../STORAGE.md#s3-copies).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
   lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
   lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
-  another writer changes the object meanwhile; the metadata is unchanged, so retry the call. An
-  endpoint that ignores the conditions above can miss such a change →
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+  another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
+  changes the source; the metadata and destination are unchanged, so retry the call. An endpoint
+  that ignores the conditions above can miss such a change →
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics
 
@@ -163,8 +166,8 @@ allows: the server chooses any path and query under it. Rules →
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
   [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
 - [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
-  [STORAGE.md](../../STORAGE.md#s3-acl-rules), and
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, and metadata.
+  [STORAGE.md](../../STORAGE.md#s3-acl-rules), [STORAGE.md](../../STORAGE.md#s3-copies), and
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, copies, and metadata.
 - [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).

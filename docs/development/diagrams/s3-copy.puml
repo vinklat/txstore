@@ -16,8 +16,10 @@ else size >= 5 GiB
   end
   S3Client -> Backend : CompleteMultipartUpload, no IfMatch
 end
-S3Client --> StorageS3 : canned ACL the copy set
-opt 412 on the copy or a part
+alt copy succeeds
+  S3Client --> StorageS3 : canned ACL the copy set
+else 412 on the copy or a part
+  S3Client -> Backend : AbortMultipartUpload (multipart only)
   S3Client --> StorageS3 : 412
   StorageS3 -> StorageS3 : OSError (changed during copy), wrapped by the copying step
 end

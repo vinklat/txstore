@@ -495,20 +495,20 @@ the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 
 | Case collision | Of keys differing only in case, the last wins. |
 | Key read | `get_metadata` lowercases keys an endpoint returns in another case. |
 | Merge and removal | `add_metadata`, `delete_metadata`, and `delete_metadata_fields` semantics → [Storage ABI](#storage-abi), applied to the key set the HEAD read. |
-| Content headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, and `Expires` are passed again with the storage headers and class of [S3 copies](#s3-copies); `REPLACE` would otherwise reset them. |
+| Content headers | `ContentType`, `ContentEncoding`, `ContentDisposition`, `ContentLanguage`, `CacheControl`, and `Expires` are passed again on top of the storage headers and class → [S3 copies](#s3-copies); `REPLACE` would otherwise reset them. |
 | ACL | An explicit `acl` wins; otherwise the object's group canned ACL is carried over as on a copy. |
 | ACL read | The carried ACL comes from a separate `GetObjectAcl` that the ETag condition does not cover → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Object Lock | Retention and legal hold are not carried over; Object Lock buckets → [Backend specifics](#backend-specifics). |
-| KMS | Key policy and encryption context as on [S3 copies](#s3-copies). |
-| Tags | Kept as on [S3 copies](#s3-copies). |
-| Read guard | The source guard of [S3 copies](#s3-copies). |
+| KMS | Key policy and encryption context → [S3 copies](#s3-copies). |
+| Tags | Kept → [S3 copies](#s3-copies). |
+| Read guard | The source guard → [S3 copies](#s3-copies). |
 | Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
 | Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged. |
-| Large objects | At or above 5 GiB, the rewrite is the multipart copy of [S3 copies](#s3-copies), its completion guarded as the write guard row says. |
+| Large objects | At or above 5 GiB, the rewrite is a multipart copy → [S3 copies](#s3-copies), its completion guarded as the write guard row says. |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 
 ## Digests

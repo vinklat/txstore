@@ -565,6 +565,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
         pytest.param(5 * _s3_client.GIB, 256 * _s3_client.MIB, id="threshold"),
         pytest.param(10_000 * 256 * _s3_client.MIB, 256 * _s3_client.MIB, id="at-part-limit"),
         pytest.param(10_000 * 256 * _s3_client.MIB + 1, 256 * _s3_client.MIB + 1, id="over"),
+        # S3's largest object: ceil(5 TiB / 10,000) bytes per range.
         pytest.param(5 * 1024 * _s3_client.GIB, 549_755_814, id="5-tib"),
     ],
 )
@@ -876,7 +877,7 @@ def test_object_copy_keeps_tags(
 def test_object_copy_keeps_metadata_and_content_headers(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
 ) -> None:
-    """The multipart case is what boto3's managed copy dropped on s3transfer before 0.18."""
+    """A multipart upload starts empty, so the metadata and content headers are passed again."""
     _copy_path(monkeypatch, multipart)
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
     client._client.put_object(
@@ -983,10 +984,10 @@ def test_object_copy_raises_a_refused_source_condition(
     assert not _object_exists(client, bucket, "dst")
 
 
-def test_object_copy_below_the_threshold_sends_one_head_and_one_copy(
+def test_object_copy_below_the_threshold_sends_one_head_and_no_tag_read(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The HEAD replaces the one boto3's managed copy sent; the tags travel with `CopyObject`."""
+    """One HEAD reads the source; `CopyObject` carries the tags itself, so none are read."""
     client.object_put(bucket, "src", b"x")
     calls = {
         name: _spy(monkeypatch, client, name)

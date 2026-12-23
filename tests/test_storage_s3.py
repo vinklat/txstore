@@ -1295,7 +1295,10 @@ def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
 @pytest.mark.parametrize("call", _COPY_VERBS)
 @pytest.mark.parametrize(
     ("large", "copied"),
-    [pytest.param(False, "new", id="single"), pytest.param(True, "old", id="multipart")],
+    [
+        pytest.param(False, "new", id="single-new-metadata"),
+        pytest.param(True, "old", id="multipart-head-metadata-deviation"),
+    ],
 )
 def test_a_source_change_that_keeps_the_etag_passes_the_copy_guard(
     storage: StorageS3,

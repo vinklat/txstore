@@ -490,6 +490,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
 | Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags; a `move` keeps its source. |
+| Retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags; a retried `copy` or `move` reads its source again. |
 
 ## S3 metadata rewrites
 

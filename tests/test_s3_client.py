@@ -794,9 +794,13 @@ def test_a_tag_set_at_the_header_budget_still_goes_in_the_header(
 def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp, key: str
 ) -> None:
-    """The completed copy or rewrite stays, without the tags; nothing is left to abort."""
+    """The completed copy or rewrite stays, without the tags; nothing is left to abort.
+
+    A retry reads its source again, which a rewrite left untagged.
+    """
     _large_object(client, bucket, monkeypatch)
     _tag(client, bucket, "big", _LONG_TAGS)
+    real_tag_write = client._client.put_object_tagging
     denied = client_error("AccessDenied", 403, op="PutObjectTagging")
     monkeypatch.setattr(client._client, "put_object_tagging", _raising(denied))
     with pytest.raises(ClientError) as info:
@@ -804,6 +808,12 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     assert info.value is denied
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
     assert _tags(client, bucket, key) == []
+
+    monkeypatch.setattr(client._client, "put_object_tagging", real_tag_write)
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
+    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    op(client, bucket)
+    assert _tags(client, bucket, key) == ([] if key == "big" else _LONG_TAGS)
 
 
 # Copies

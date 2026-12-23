@@ -1256,13 +1256,23 @@ def test_a_head_without_etag_fails_the_copy_before_any_write(
 
 
 @pytest.mark.parametrize("call", _COPY_VERBS)
+@pytest.mark.parametrize(
+    "refusing",
+    [pytest.param("copy_object", id="single"), pytest.param("upload_part_copy", id="part")],
+)
 def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: Callable[[StorageS3], object]
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    refusing: str,
 ) -> None:
+    """A part refused by `CopySourceIfMatch` fails the copy as the single copy does."""
     storage.put("a.txt", b"x")
     client = storage._s3_client._client
+    if refusing == "upload_part_copy":
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
     refused = client_error("PreconditionFailed", 412)
-    monkeypatch.setattr(client, "copy_object", lambda **_: (_ for _ in ()).throw(refused))
+    monkeypatch.setattr(client, refusing, lambda **_: (_ for _ in ()).throw(refused))
 
     with pytest.raises(StorageException, match="a.txt -> b.txt: S3 source a.txt changed") as info:
         call(storage)
@@ -1272,6 +1282,7 @@ def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
     monkeypatch.undo()
     assert storage.get("a.txt") == b"x"
     assert not storage.exists("b.txt")
+    assert client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
 
 
 def test_a_commit_copy_refused_by_its_source_condition_keeps_the_step_context(

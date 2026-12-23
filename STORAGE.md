@@ -426,6 +426,7 @@ non-conforming endpoint → the table below.
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
 | Endpoint | Every request in scope needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
 | Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
+| Ignored condition | An endpoint that ignores a condition a request in scope carries, in either ETag form, drops that guard, so the request writes or deletes regardless → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ## S3 ACL rules
 

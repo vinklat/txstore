@@ -62,7 +62,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
   `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
   rejects an unquoted `If-Match`, never ignoring it →
-  [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
+  [STORAGE.md](../../STORAGE.md#s3-conditional-writes). Some Ceph RGW deployments ignore these
+  conditions on copies, multipart completions, and deletes; there, write only inside
+  `maybe_transaction` or `history_lock`, which serialise writers, and hold the lock for less than
+  its TTL → [ROADMAP.md](../../ROADMAP.md#known-deviations).
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`

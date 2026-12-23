@@ -809,13 +809,29 @@ class FootmarkMixin(ReclaimMixin, ABC):
             original_full,
             backup_full,
         )
-        self._wrap(
-            f"Failed to create backup of {original_full}",
-            self._obj_copy,
-            original_full,
-            backup_full,
+        self._copy_to_new_footmark(
+            f"Failed to create backup of {original_full}", original_full, backup_full
         )
         self._staged_footmarks.add(backup_full)
+
+    def _copy_to_new_footmark(self, message: str, original_full: str, footmark_full: str) -> None:
+        """Copy `original_full` to the footmark `footmark_full`, which the caller found absent.
+
+        A copy can fail after it wrote, as an S3 copy whose late tag write fails does; the
+        footmark it left is removed, so a retry copies the original again instead of keeping it
+        → [STORAGE.md](STORAGE.md#lifecycle).
+
+        Raises:
+            StorageException: If the copy fails.
+        """
+        try:
+            self._wrap(message, self._obj_copy, original_full, footmark_full)
+        except StorageException:
+            try:
+                self._obj_delete(footmark_full)
+            except Exception as exc:  # the copy's own failure is the one raised
+                logger.warning("Failed to remove %s after its copy failed: %s", footmark_full, exc)
+            raise
 
     def _stage_for_metadata_change(self, rel: str) -> str:
         """Force-create a PUT footmark + BACKUP for `rel`.
@@ -857,11 +873,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
             original_full,
             put_full,
         )
-        self._wrap(
-            f"Failed to stage {original_full} for metadata change",
-            self._obj_copy,
-            original_full,
-            put_full,
+        self._copy_to_new_footmark(
+            f"Failed to stage {original_full} for metadata change", original_full, put_full
         )
         self._staged_footmarks.add(put_full)
         return put_full

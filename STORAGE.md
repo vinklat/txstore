@@ -153,6 +153,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Staged footmarks | Kept on the instance, the only stager of its transaction, and empty at `transaction_begin`. |
 | Staging per verb | A write or metadata change stages its PUT and BACKUP; a delete drops its PUT and, for an original, stages its DELETE and BACKUP. |
 | Staging cut short | A call refused by a check stages nothing, since its checks precede its first write; one failing later keeps the steps it completed: its BACKUP, a delete's dropped PUT (losing that staged write), or a move's copy leg. |
+| Failed staging copy | A BACKUP or staged metadata copy whose copy fails, even after it wrote, is removed, so a retry copies the original again; a removal that fails is logged as a warning and the footmark stays. |
 | Staged footmark under an alias | A footmark staged under one spelling and listed under another that the backend folds to it (a case or Unicode alias on `fs` → [Storage ABI](#storage-abi)) counts as present; dropping it under either spelling unstages both. |
 | Staged footmark gone at staging | A metadata change whose staged PUT is gone, or any staging call whose staged BACKUP is gone → `StorageException` before the original is copied, since that copy would replace the staged change. |
 | Refused original | Commit checks the original of every listed PUT, DELETE, and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing applied, since no retry could get past it. |
@@ -494,7 +495,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |
 | Retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags; a retried `copy` or `move` reads its source again. |
-| Untagged backup | A BACKUP left untagged by a late tag failure stays: a retry in the same transaction keeps it, so a revert restores the original without tags; a discard removes it → [Lifecycle](#lifecycle). |
+| Late tag failure while staging | A BACKUP or staged metadata copy left untagged is removed → [Lifecycle](#lifecycle). |
+| Late tag failure on a staged rewrite | The staged copy a metadata change rewrites stays untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ## S3 metadata rewrites
 

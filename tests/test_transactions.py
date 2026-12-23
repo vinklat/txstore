@@ -1761,6 +1761,63 @@ def test_metadata_change_whose_staging_copy_fails_leaves_the_original(
     assert storage.get_metadata("a.txt")[KEY] == "old"
 
 
+@pytest.mark.parametrize(
+    ("failing_call", "operation"),
+    [
+        pytest.param(1, ObjectOperation.BACKUP, id="backup"),
+        pytest.param(2, ObjectOperation.PUT, id="staged-copy"),
+    ],
+)
+def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
+    with_metadata: TxnStorage, failing_call: int, operation: ObjectOperation
+) -> None:
+    """A copy can fail once written, as an S3 copy whose late tag write fails does.
+
+    A footmark it left would be kept by a retry, so commit or revert would apply that copy.
+    """
+    storage = with_metadata
+    storage.put("a.txt", b"orig", metadata={KEY: "old"})
+    storage.transaction_begin()
+    copy = storage._obj_copy
+    calls = 0
+
+    def written_then_failing(src_full: str, dst_full: str) -> None:
+        nonlocal calls
+        calls += 1
+        copy(src_full, dst_full)
+        if calls == failing_call:
+            raise OSError("late failure")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=written_then_failing),
+        pytest.raises(StorageException),
+    ):
+        storage.add_metadata("a.txt", {KEY: "new"})
+
+    assert not storage._obj_exists(_footmark(storage, "a.txt", operation))
+    storage.add_metadata("a.txt", {KEY: "new"})
+    storage.transaction_commit()
+    assert storage.get_metadata("a.txt")[KEY] == "new"
+
+
+def test_a_footmark_that_resists_removal_after_a_failed_copy_is_logged(
+    storage: TxnStorage, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=OSError("late failure")),
+        patch.object(storage, "_obj_delete", side_effect=OSError("disk gone")),
+        caplog.at_level(logging.WARNING, logger="txstore.transaction"),
+        pytest.raises(StorageException, match="Failed to create backup") as raised,
+    ):
+        storage.put("a.txt", b"new")
+
+    assert str(raised.value.__cause__) == "late failure"
+    assert "after its copy failed: disk gone" in caplog.text
+
+
 def test_delete_whose_put_footmark_drop_fails_raises(storage: TxnStorage) -> None:
     storage.transaction_begin()
     storage.put("new.txt", b"v")

@@ -234,7 +234,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
 | `_obj_exists` callers | Footmark probes and the write backup, so a write onto a container fails the backup copy at staging, not at commit. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
-| `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules). |
+| `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
 | `_obj_rename(src_full, dst_full) -> bool` | Native rename for a `move` outside a transaction; `False` → copy then delete. Defaults to `False`; FS uses `os.replace`, which changes nothing when it fails, and returns `False` across devices. FS attributes → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_checked_footmark(rel) -> str` | Full path of a footmark that came from a listing: commit and revert copy from or check it, reclamation and discard delete it. Defaults to `_obj_full(rel)`. |
@@ -473,7 +473,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source's ETag changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite of an unencrypted or SSE-S3 object, passes the guard; the copy then carries the storage headers the HEAD read and, at or above 5 GiB, its user metadata and content headers, and a `move` deletes the changed source → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite of an unencrypted or SSE-S3 object, passes the guard; the copy then carries the storage headers the HEAD read and, at or above 5 GiB, its user metadata and content headers → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Kept ETag on a move | A `move` whose source kept its ETag through a change deletes the changed source → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
 | Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
@@ -482,21 +483,23 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Copy failure | Any other error → `StorageException` with the destination unchanged, except a failed late tag write (below). |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
-| Large-object ranges | 256 MiB; a source that would need more than S3's 10,000 parts of that size is copied in ranges of its size divided by 10,000, rounded up; the last range holds the remainder. |
+| Large-object ranges | 256 MiB; the last range holds the remainder. |
+| Part limit | A source that would need more than S3's 10,000 parts of 256 MiB is copied in ranges of its size divided by 10,000, rounded up. |
 | Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` when they encode to 2 KiB or less → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Long tag sets | Tags that encode to more than 2 KiB, which with the user metadata could pass S3's 8 KB of request headers, are written with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure once the upload has started aborts it → `StorageException`. |
-| Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags; a `move` keeps its source. |
+| Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
+| Late tag failure on a move | A `move` whose late tag write fails keeps its source. |
 | Retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags; a retried `copy` or `move` reads its source again. |
 | Untagged backup | A BACKUP left untagged by a late tag failure stays: a retry in the same transaction keeps it, so a revert restores the original without tags; a discard removes it → [Lifecycle](#lifecycle). |
 
 ## S3 metadata rewrites
 
 S3 metadata is immutable, so `add_metadata`, `delete_metadata`, and `delete_metadata_fields` copy
-the object onto itself with `MetadataDirective="REPLACE"`, from the HEAD of [S3 copies](#s3-copies).
+the object onto itself with `MetadataDirective="REPLACE"`; source HEAD → [S3 copies](#s3-copies).
 
 | Rule | Behavior |
 | -- | -- |

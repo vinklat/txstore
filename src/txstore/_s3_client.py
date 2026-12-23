@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict, Unpack
 from urllib.parse import quote, urlencode
 
 import botocore.session
@@ -209,8 +209,8 @@ class CopySource:
         size: Content length; decides between a single and a multipart copy.
         metadata: User metadata, keys lowercase.
         content_headers: Copy parameters that keep the content headers → `_CONTENT_HEADERS`.
-        storage_headers: Copy parameters that keep the storage headers and a non-default
-            storage class → `_STORAGE_HEADERS`.
+        storage_headers: Copy parameters that keep the storage headers and a storage class
+            that is neither the default nor an archive class → `_storage_headers`.
         write_acl: Canned ACL the copy sets, or None for none: the explicit one, else the group
             canned ACL read by a separate `GetObjectAcl` when the source is built, which the
             ETag condition does not cover.
@@ -224,6 +224,25 @@ class CopySource:
     content_headers: Mapping[str, Any]
     storage_headers: Mapping[str, Any]
     write_acl: ObjectCannedACL | None
+
+
+def _write_params(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
+    """Return what a write that keeps nothing of `src` passes again, with `metadata`.
+
+    A ``REPLACE`` copy and a multipart upload both start from it; tags are the caller's.
+    """
+    return {
+        "Metadata": dict(metadata),
+        **src.content_headers,
+        **src.storage_headers,
+        **_acl_args(src.write_acl),
+    }
+
+
+class _IfMatchArgs(TypedDict, total=False):
+    """The optional ``IfMatch`` condition of a multipart completion."""
+
+    IfMatch: str
 
 
 _ALL_USERS_URI = "http://acs.amazonaws.com/groups/global/AllUsers"
@@ -413,41 +432,6 @@ class S3Client:
         )
         self._s3.Bucket(bucket).upload_fileobj(data, Key=key, ExtraArgs=extra_args, Config=config)
 
-    def object_copy(
-        self,
-        src_bucket: str,
-        src_key: str,
-        dst_bucket: str,
-        dst_key: str,
-        acl: ObjectCannedACL | None = None,
-    ) -> ObjectCannedACL | None:
-        """Copy an object server-side with canned `acl`, else the source's group canned ACL.
-
-        Keeps the user metadata, content and storage headers, and tags, copying only the
-        version its HEAD read → [STORAGE.md](STORAGE.md#s3-copies). Not boto3's managed copy,
-        whose multipart copy drops some of them on older s3transfer
-        → [ROADMAP.md](ROADMAP.md#internal-design).
-
-        Returns:
-            The canned ACL the copy was made with, or None when it carries none.
-        """
-        src = self.object_copy_source(src_bucket, src_key, acl)
-        params: dict[str, Any] = {**src.storage_headers, **_acl_args(src.write_acl)}
-        if src.size < LARGE_OBJECT_THRESHOLD:
-            # The default `COPY` directives keep the metadata, content headers, and tags.
-            self._client.copy_object(
-                Bucket=dst_bucket,
-                Key=dst_key,
-                CopySource={"Bucket": src.bucket, "Key": src.key},
-                CopySourceIfMatch=src.etag,
-                **params,
-            )
-        else:
-            # A multipart upload starts empty, so it is given everything a single copy keeps.
-            params.update(Metadata=dict(src.metadata), **src.content_headers)
-            self._multipart_copy(src, dst_bucket, dst_key, params, if_match=None)
-        return src.write_acl
-
     def object_delete(self, bucket: str, key: str) -> None:
         """Delete `key`; deleting an absent key succeeds."""
         self._s3.Object(bucket, key).delete()
@@ -548,6 +532,39 @@ class S3Client:
             write_acl=self._acl_or_group(bucket, key, acl),
         )
 
+    def object_copy(
+        self,
+        src_bucket: str,
+        src_key: str,
+        dst_bucket: str,
+        dst_key: str,
+        acl: ObjectCannedACL | None = None,
+    ) -> ObjectCannedACL | None:
+        """Copy an object server-side with canned `acl`, else the source's group canned ACL.
+
+        Keeps the user metadata, content and storage headers, and tags, copying only the
+        version its HEAD read → [STORAGE.md](STORAGE.md#s3-copies). Not boto3's managed copy,
+        whose multipart copy drops some of them on older s3transfer
+        → [ROADMAP.md](ROADMAP.md#internal-design).
+
+        Returns:
+            The canned ACL the copy was made with, or None when it carries none.
+        """
+        src = self.object_copy_source(src_bucket, src_key, acl)
+        if src.size < LARGE_OBJECT_THRESHOLD:
+            # The default `COPY` directives keep the metadata, content headers, and tags.
+            self._client.copy_object(
+                Bucket=dst_bucket,
+                Key=dst_key,
+                CopySource={"Bucket": src.bucket, "Key": src.key},
+                CopySourceIfMatch=src.etag,
+                **src.storage_headers,
+                **_acl_args(src.write_acl),
+            )
+        else:
+            self._multipart_copy(src, dst_bucket, dst_key, src.metadata, if_match=None)
+        return src.write_acl
+
     def object_rewrite_metadata(
         self,
         src: CopySource,
@@ -564,12 +581,7 @@ class S3Client:
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
         carry `src.etag` as ``IfMatch``.
         """
-        params: dict[str, Any] = {
-            "Metadata": dict(metadata),
-            **src.content_headers,
-            **src.storage_headers,
-            **_acl_args(src.write_acl),
-        }
+        params = _write_params(src, metadata)
         if src.size < LARGE_OBJECT_THRESHOLD:
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
             # lands while the copy runs is not overwritten. Only `IfMatch` goes through
@@ -589,7 +601,7 @@ class S3Client:
                 src.etag,
             )
             return
-        self._multipart_copy(src, src.bucket, src.key, params, if_match=if_match)
+        self._multipart_copy(src, src.bucket, src.key, metadata, if_match=if_match)
 
     def _tagging(self, src: CopySource) -> str | None:
         """Return the tags of `src` as a ``Tagging`` value, or None when it has none."""
@@ -601,25 +613,25 @@ class S3Client:
     def _multipart_copy(
         self,
         src: CopySource,
-        bucket: str,
-        key: str,
-        params: Mapping[str, Any],
+        dst_bucket: str,
+        dst_key: str,
+        metadata: Mapping[str, str],
         *,
         if_match: IfMatchRunner | None,
     ) -> None:
-        """Copy a large object in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
+        """Copy large `src` to `dst_key` in `MULTIPART_COPY_PART_SIZE` ranges; abort on any failure.
 
-        Every part is conditional on `src.etag`, so no part reads a newer version. The
-        source's tags, read with one more request, are passed again, since a multipart upload
-        starts without them. With `if_match` the completing request is conditional on
-        `src.etag` (``IfMatch``), so a write onto the source after the last part is not
-        overwritten; a copy onto another key passes None.
+        A multipart upload starts empty, so it is given `metadata` and everything else a
+        single copy keeps, the source's tags included, read with one more request. Every part
+        is conditional on `src.etag`, so no part reads a newer version. With `if_match` the
+        completing request is conditional on `src.etag` (``IfMatch``), so a write onto the
+        source after the last part is not overwritten; a copy onto another key passes None.
         """
-        create: dict[str, Any] = dict(params)
+        create = _write_params(src, metadata)
         tagging = self._tagging(src)
         if tagging is not None:
             create["Tagging"] = tagging
-        upload_id = self._client.create_multipart_upload(Bucket=bucket, Key=key, **create)[
+        upload_id = self._client.create_multipart_upload(Bucket=dst_bucket, Key=dst_key, **create)[
             "UploadId"
         ]
         try:
@@ -627,8 +639,8 @@ class S3Client:
             for number, start in enumerate(range(0, src.size, MULTIPART_COPY_PART_SIZE), start=1):
                 end = min(start + MULTIPART_COPY_PART_SIZE, src.size) - 1
                 response = self._client.upload_part_copy(
-                    Bucket=bucket,
-                    Key=key,
+                    Bucket=dst_bucket,
+                    Key=dst_key,
                     CopySource={"Bucket": src.bucket, "Key": src.key},
                     CopySourceIfMatch=src.etag,
                     CopySourceRange=f"bytes={start}-{end}",
@@ -638,13 +650,13 @@ class S3Client:
                 etag = response.get("CopyPartResult", {}).get("ETag")
                 if not etag:
                     # An OSError, so callers' boto3-failure handling wraps it like any other.
-                    raise OSError(f"S3 part {number} of {bucket}/{key} returned no ETag")
+                    raise OSError(f"S3 part {number} of {dst_bucket}/{dst_key} returned no ETag")
                 parts.append({"PartNumber": number, "ETag": etag})
 
-            def complete(**condition: Any) -> None:
+            def complete(**condition: Unpack[_IfMatchArgs]) -> None:
                 self._client.complete_multipart_upload(
-                    Bucket=bucket,
-                    Key=key,
+                    Bucket=dst_bucket,
+                    Key=dst_key,
                     UploadId=upload_id,
                     MultipartUpload={"Parts": parts},
                     **condition,
@@ -656,7 +668,11 @@ class S3Client:
                 if_match(lambda etag: complete(IfMatch=etag), src.etag)
         except BaseException:
             try:
-                self._client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+                self._client.abort_multipart_upload(
+                    Bucket=dst_bucket, Key=dst_key, UploadId=upload_id
+                )
             except S3_BACKEND_ERRORS as abort_exc:
-                logger.warning("Abort of multipart copy %s/%s failed: %s", bucket, key, abort_exc)
+                logger.warning(
+                    "Abort of multipart copy %s/%s failed: %s", dst_bucket, dst_key, abort_exc
+                )
             raise

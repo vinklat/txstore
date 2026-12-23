@@ -329,6 +329,17 @@ class S3Client:
         """Return the user metadata of `key`, keys lowercase as a rewrite writes them."""
         return _lower_keys(self._client.head_object(Bucket=bucket, Key=key).get("Metadata", {}))
 
+    def _acl_or_group(
+        self, bucket: str, key: str, acl: ObjectCannedACL | None
+    ) -> ObjectCannedACL | None:
+        """Return `acl`, else the group canned ACL of `key`, read with one more request.
+
+        → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        """
+        if acl is not None:
+            return acl
+        return canned_acl_from_grants(self.object_get_acl(bucket, key))
+
     def object_get_acl(self, bucket: str, key: str) -> list[GrantTypeDef]:
         """Return the ACL grants of `key`."""
         return list(self._client.get_object_acl(Bucket=bucket, Key=key).get("Grants", []))
@@ -387,15 +398,14 @@ class S3Client:
         Returns:
             The canned ACL the copy was made with, or None when it carries none.
         """
-        if acl is None:
-            acl = canned_acl_from_grants(self.object_get_acl(src_bucket, src_key))
+        effective = self._acl_or_group(src_bucket, src_key, acl)
         self._client.copy(
             {"Bucket": src_bucket, "Key": src_key},
             dst_bucket,
             dst_key,
-            ExtraArgs=dict(_acl_args(acl)),
+            ExtraArgs=dict(_acl_args(effective)),
         )
-        return acl
+        return effective
 
     def object_delete(self, bucket: str, key: str) -> None:
         """Delete `key`; deleting an absent key succeeds."""
@@ -486,8 +496,6 @@ class S3Client:
             # An OSError, so callers' boto3-failure handling wraps it like any other.
             missing = "ETag" if not etag else "content length"
             raise OSError(f"S3 HEAD of {bucket}/{key} returned no {missing}")
-        if acl is None:
-            acl = canned_acl_from_grants(self.object_get_acl(bucket, key))
         return MetadataSource(
             bucket=bucket,
             key=key,
@@ -495,7 +503,7 @@ class S3Client:
             size=size,
             metadata=_lower_keys(head.get("Metadata", {})),
             headers=_kept_headers(head),
-            acl=acl,
+            acl=self._acl_or_group(bucket, key, acl),
         )
 
     def object_rewrite_metadata(

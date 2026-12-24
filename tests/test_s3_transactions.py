@@ -342,6 +342,27 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
     assert not is_public(storage, "pub.bin")
 
 
+def test_a_staged_delete_drops_the_acl_recorded_for_the_footmark(storage: StorageS3) -> None:
+    storage.transaction_begin()
+    storage.put("a.txt", b"x", acl="public-read")
+    storage.delete("a.txt")
+    assert storage._acls == {}
+
+
+def test_a_new_copy_destination_removed_after_its_late_tag_failure_keeps_no_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failed copy's footmark is removed, so the ACL recorded for it goes with it."""
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, client_error("AccessDenied", 403, op="PutObjectTagging"))
+        with pytest.raises(StorageException):
+            storage.copy("pub.bin", "new.bin")
+    assert not storage.exists("new.bin")
+    assert storage._acls == {footmark: "public-read"}
+
+
 @pytest.mark.parametrize("failure", tag_write_failures())
 def test_a_copy_failing_its_late_tag_write_records_the_acl_recorded_for_its_source(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, failure: Exception

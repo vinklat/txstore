@@ -78,6 +78,7 @@ not copied here.
 | S3 multipart tags | On the multipart copy and rewrite: no `Tagging` on `CreateMultipartUpload`, and the tags, a set over S3's 8 KB encoded included, written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure | On the multipart copy and rewrite: a late tag write refused or losing its connection, raised chained with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure ACL | In a transaction, a `copy` onto a staged public-read destination, from a source with or without a recorded ACL, and an `add_metadata` whose late tag write is refused or loses its connection: commit applies the ACL the write landed with, and the recorded one after an `add_metadata` without `acl` → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 sidecar on delete | A staged delete, and the removal of a new copy destination after its late tag failure, leaving no entry for the deleted footmark → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart ranges | The default range size up to the part limit and larger ranges above it, copied in no more parts than the limit → [STORAGE.md](STORAGE.md#s3-copies). |

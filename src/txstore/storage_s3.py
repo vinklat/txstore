@@ -324,8 +324,12 @@ class StorageS3(FootmarkMixin, Storage):
             self._record_acl(dst_full, acl)
 
     def _obj_delete(self, full: str) -> None:
-        """Hard-delete the object at `full`."""
+        """Hard-delete the object at `full`, dropping its sidecar entry.
+
+        → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        """
         self._s3_client.object_delete(self.bucket, full)
+        self._acls.pop(full, None)
 
     def _obj_reclaim_delete_many(
         self, rels: Sequence[str]

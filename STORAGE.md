@@ -507,12 +507,12 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Landed completion | A completion shown to have landed is not aborted, and the tags are written, as on success. |
 | Pending upload after a failed completion | An upload `ListParts` still lists has not landed, even when the destination already holds the same ETag and metadata, as after an earlier identical copy or an ACL-only rewrite. |
 | Failed abort | An abort that fails is logged as a warning, and the incomplete upload stays until a bucket lifecycle rule removes it → [ROADMAP.md](ROADMAP.md#known-deviations); the part or completion failure still → `StorageException`. |
-| Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
+| Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`; the copy's destination, or the rewritten object, is left without tags, or may hold them when only the response was lost. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |
-| Rewrite retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Rewrite retry after a late tag failure | A retried rewrite reads the object as the failed one left it, so it does not restore tags that did not land → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Copy retry after a late tag failure | A retried `copy` or `move` reads its source again. |
 | Late tag failure while staging | Handled as a failed staging copy → [Lifecycle](#lifecycle). |
-| Late tag failure on a staged object | The staged copy a metadata change rewrites, or a staged `copy` or `move` destination kept → [Lifecycle](#lifecycle), stays untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Late tag failure on a staged object | The staged copy a metadata change rewrites, or a staged `copy` or `move` destination kept → [Lifecycle](#lifecycle), may stay untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ## S3 metadata rewrites
 

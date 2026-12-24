@@ -77,12 +77,13 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   the object, so it is briefly untagged; mind bucket policies, lifecycle rules, or replication
   filtered by tags. If that request fails, for example without `s3:PutObjectTagging`, or a landed
   copy is not recognized as landed, for example without `s3:ListMultipartUploadParts`, the call
-  raises `StorageException` and the object stays untagged; a transaction's backup, staged metadata
-  copy, or new `copy` or `move` destination is removed instead. Retrying a `copy` or `move` copies
-  the tags again. Retrying a metadata call does not, since the tags are gone and txstore does not
-  report them; re-apply them from your own records. Inside a transaction a failed metadata call, or
-  a `copy` or `move` onto a path the transaction already wrote, can leave the staged object
-  untagged, and commit would apply it; discard the transaction and run it again →
+  raises `StorageException` and the object is left untagged, or, when only the answer to the tag
+  request was lost, possibly tagged; a transaction's backup, staged metadata copy, or new `copy` or
+  `move` destination is removed instead. Retrying a `copy` or `move` copies the tags again. Retrying
+  a metadata call does not, since txstore does not report the tags it read; check the object's tags
+  and re-apply missing ones from your own records. Inside a transaction a failed metadata call, or a
+  `copy` or `move` onto a path the transaction already wrote, can leave the staged object untagged,
+  and commit would apply it; discard the transaction and run it again →
   [STORAGE.md](../../STORAGE.md#s3-copies).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,

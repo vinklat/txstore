@@ -81,7 +81,7 @@ not copied here.
 | S3 untagged rewrite | A multipart metadata rewrite of an untagged source writes no tags → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart tags | On the multipart copy and rewrite: no `Tagging` on `CreateMultipartUpload`, and the tags, the over-header set `LONG_TAGS` included, written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 lost copy response | A single copy that landed, then met a 412 on its resend, raising with the destination holding the source → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 late tag failure | On the multipart copy and rewrite: a late tag write refused or losing its connection, raised chained with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 late tag failure | On the multipart copy and rewrite: a late tag write refused or losing its connection, raised chained with the object untagged; one that landed before its response was lost, raised with the tags kept → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 lost completion | On the multipart copy and rewrite: a completion that landed, then failed in transport or with a 412, neither aborted nor raised, with the tags written → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 unproven completion ListParts | Aborted and raised: a landed completion whose `ListParts` is refused or lost; a failed completion whose part ETags are not hex, before `ListParts` is asked → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 unproven completion HEAD | Aborted and raised: a gone upload whose HEAD is refused or lost → [STORAGE.md](STORAGE.md#s3-copies). |

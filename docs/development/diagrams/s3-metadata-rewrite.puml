@@ -52,7 +52,7 @@ else the copy, a part, or the completion fails, a 412 left standing included (a 
   StorageS3 -> StorageS3 : in a transaction with an explicit acl, drop the key's sidecar entry, since the rewrite may have landed
   StorageS3 -> StorageS3 : StorageException (a 412: changed during rewrite)
 else PutObjectTagging fails
-  S3Client --> StorageS3 : S3LateTagError, the object left untagged
+  S3Client --> StorageS3 : S3LateTagError, the object left untagged (tagged if only the response was lost)
   StorageS3 -> StorageS3 : in a transaction, record an explicit acl as a success does; StorageException
 end
 @enduml

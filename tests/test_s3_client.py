@@ -800,6 +800,31 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     assert object_tags(client._client, bucket, key) == []
 
 
+@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
+def test_a_late_tag_write_that_landed_with_its_response_lost_raises_with_the_tags_kept(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    key: str,
+) -> None:
+    """A lost response does not prove the tags missing: the call raises, and they stay."""
+    _large_object(client, bucket, monkeypatch)
+    tag_object(client._client, bucket, "big", LONG_TAGS)
+    real = client._client.put_object_tagging
+    lost = EndpointConnectionError(endpoint_url="https://s3.invalid")
+
+    def landed_then_lost(**kwargs: Any) -> None:
+        real(**kwargs)
+        raise lost
+
+    monkeypatch.setattr(client._client, "put_object_tagging", landed_then_lost)
+    with pytest.raises(S3LateTagError) as info:
+        op(client, bucket)
+    assert info.value.__cause__ is lost
+    assert object_tags(client._client, bucket, key) == LONG_TAGS
+
+
 # A completion response lost after it landed: botocore's retries exhausted, or a resent completion
 # refused once the first had replaced the ETag its `IfMatch` named.
 _LOST_COMPLETIONS = [

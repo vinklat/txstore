@@ -33,11 +33,11 @@ from txstore._s3_client import (
     CopySource,
     ObjectCannedACL,
     S3Client,
+    S3LateTagError,
 )
 from txstore._s3_errors import (
     found,
     is_s3_bucket_not_found,
-    is_s3_late_tag_failure,
     is_s3_metadata_too_large,
     is_s3_precondition_failed,
     retry_bare_etag,
@@ -300,19 +300,25 @@ class StorageS3(FootmarkMixin, Storage):
             OSError: If the source changed since the copy's HEAD (a refused condition, 412),
                 chained from the `ClientError`; the caller wraps it with its own context
                 → [STORAGE.md](STORAGE.md#s3-copies).
+            S3LateTagError: If the tag write after a large copy fails; the copy landed.
         """
         in_txn = self.in_transaction()
-        requested = self._acls.get(src_full) if in_txn else None
         try:
-            acl = self._s3_client.object_copy(self.bucket, src_full, dst_full, acl=requested)
+            acl = self._s3_client.object_copy(
+                self.bucket,
+                src_full,
+                dst_full,
+                acl=self._acls.get(src_full) if in_txn else None,
+            )
+        except S3LateTagError as exc:
+            # The copy landed, so its ACL is recorded as a success records it
+            # → [STORAGE.md](STORAGE.md#s3-acl-rules).
+            if in_txn:
+                self._record_acl(dst_full, exc.acl)
+            raise
         except ClientError as exc:
             if is_s3_precondition_failed(exc):
                 raise OSError(f"S3 source {src_full} changed during copy") from exc
-            if in_txn and is_s3_late_tag_failure(exc):
-                # The copy landed with `requested`, or without one with the source's group ACL,
-                # which commit reads back from the destination's grants
-                # → [STORAGE.md](STORAGE.md#s3-acl-rules).
-                self._record_acl(dst_full, requested)
             raise
         if in_txn:
             self._record_acl(dst_full, acl)
@@ -649,8 +655,8 @@ class StorageS3(FootmarkMixin, Storage):
             src = self._s3_client.object_copy_source(self.bucket, full_key, acl)
             try:
                 self._merge_metadata(path, src, metadata)
-            except ClientError as exc:
-                if record and is_s3_late_tag_failure(exc):
+            except S3LateTagError:
+                if record:
                     self._record_acl(full_key, acl)
                 raise
         if record:

@@ -495,7 +495,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure of a part or of the completion aborts the upload → `StorageException`. |
 | Failed abort | An abort that fails is logged as a warning; the original error is raised and the incomplete upload stays until a bucket lifecycle rule removes it. |
-| Late tag write failure | A failed `PutObjectTagging` after the completion → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
+| Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |
 | Rewrite retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags. |
 | Copy retry after a late tag failure | A retried `copy` or `move` reads its source again. |

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 from txstore import BucketCannedACL, ObjectCannedACL, StorageS3
 
@@ -36,6 +36,14 @@ def client_error(code: str | None = None, status: int | None = None, op: str = "
     if status is not None:
         response["ResponseMetadata"] = {"HTTPStatusCode": status}
     return ClientError(response, op)  # type: ignore[arg-type]
+
+
+def tag_write_failures() -> list[Any]:
+    """A refused and a lost late ``PutObjectTagging``, as `pytest.param`s for a ``failure``."""
+    return [
+        pytest.param(client_error("AccessDenied", 403, op="PutObjectTagging"), id="refused"),
+        pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="lost"),
+    ]
 
 
 def bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:

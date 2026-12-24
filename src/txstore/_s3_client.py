@@ -268,6 +268,19 @@ def _copy_part_size(size: int) -> int:
     return max(MULTIPART_COPY_PART_SIZE, -(-size // MULTIPART_MAX_PARTS))
 
 
+class S3LateTagError(OSError):
+    """A large copy or rewrite landed, then the tag write after it failed.
+
+    Chained from the backend error; `acl` is the canned ACL the landed object was written with,
+    None when it carries none, so a caller can record it as a success would
+    → [STORAGE.md](STORAGE.md#s3-copies).
+    """
+
+    def __init__(self, message: str, acl: ObjectCannedACL | None) -> None:
+        super().__init__(message)
+        self.acl = acl
+
+
 class _CompleteArgs(TypedDict):
     """The request that completes a multipart copy, less any condition the caller adds."""
 
@@ -651,6 +664,9 @@ class S3Client:
         copy keeps; the source's tags, read with one more request, are written once the block
         exits → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the
         block, with any condition it needs; a failure of the parts or of that completion aborts it.
+
+        Raises:
+            S3LateTagError: If the tag write after the completion fails.
         """
         create = _replace_args(src, metadata)
         tags = self._tag_set(src)
@@ -679,9 +695,15 @@ class S3Client:
             # Not a `Tagging` header: with the metadata and the content and storage headers it
             # can pass S3's 8 KB of request headers. After the completion, so nothing is left to
             # abort if it fails.
-            self._client.put_object_tagging(
-                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": tags}
-            )
+            try:
+                self._client.put_object_tagging(
+                    Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": tags}
+                )
+            except S3_BACKEND_ERRORS as exc:
+                raise S3LateTagError(
+                    f"S3 tag write to {src.bucket}/{dst_key} failed after its copy landed: {exc}",
+                    src.write_acl,
+                ) from exc
 
     def _copy_parts(
         self, src: CopySource, dst_key: str, upload_id: str

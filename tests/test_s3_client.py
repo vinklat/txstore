@@ -15,11 +15,12 @@ from urllib.parse import urlencode
 import pytest
 from botocore.exceptions import ClientError
 from botocore.loaders import create_loader
-from helpers.s3 import client_error, patch_head
+from helpers.s3 import client_error, patch_head, tag_write_failures
 
 from txstore import ObjectCannedACL, _s3_client
 from txstore._s3_client import (
     S3Client,
+    S3LateTagError,
     canned_acl_from_grants,
     grants_all_users_read,
 )
@@ -619,7 +620,7 @@ def _assert_untouched(client: S3Client, bucket: str) -> None:
     assert not _object_exists(client, bucket, "dst")
 
 
-def _raising(error: ClientError) -> Callable[..., None]:
+def _raising(error: Exception) -> Callable[..., None]:
     def call(**_: object) -> None:
         raise error
 
@@ -772,8 +773,14 @@ def test_multipart_copy_writes_the_tags_after_the_completion(
 
 
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
+@pytest.mark.parametrize("failure", tag_write_failures())
 def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged(
-    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp, key: str
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    key: str,
+    failure: Exception,
 ) -> None:
     """The completed copy or rewrite stays, without the tags; nothing is left to abort.
 
@@ -782,11 +789,10 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     _large_object(client, bucket, monkeypatch)
     _tag(client, bucket, "big", _LONG_TAGS)
     real_tag_write = client._client.put_object_tagging
-    denied = client_error("AccessDenied", 403, op="PutObjectTagging")
-    monkeypatch.setattr(client._client, "put_object_tagging", _raising(denied))
-    with pytest.raises(ClientError) as info:
+    monkeypatch.setattr(client._client, "put_object_tagging", _raising(failure))
+    with pytest.raises(S3LateTagError) as info:
         op(client, bucket)
-    assert info.value is denied
+    assert info.value.__cause__ is failure
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
     assert _tags(client, bucket, key) == []
 

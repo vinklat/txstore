@@ -1816,7 +1816,7 @@ def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
 def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
     storage: TxnStorage, failure: type[BaseException], raised: type[BaseException]
 ) -> None:
-    """A PUT footmark the failed copy created would be applied by commit."""
+    """A PUT footmark the failed copy created would be applied by commit, and kept by a retry."""
     storage.put("a.txt", b"orig")
     storage.transaction_begin()
     copy = storage._obj_copy
@@ -1832,8 +1832,9 @@ def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
         storage.copy("a.txt", "b.txt")
 
     assert not storage._obj_exists(_footmark(storage, "b.txt", ObjectOperation.PUT))
+    storage.copy("a.txt", "b.txt")
     storage.transaction_commit()
-    assert not storage.exists("b.txt")
+    assert storage.get("b.txt") == b"orig"
 
 
 def test_a_failed_copy_keeps_the_destination_already_staged(storage: TxnStorage) -> None:

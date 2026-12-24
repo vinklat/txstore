@@ -290,6 +290,70 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
     assert not is_public(storage, "a.txt")
 
 
+# Ten tags of 256 two-byte characters: over the multipart tag header budget, so written late.
+_LONG_TAGS: list[Any] = [{"Key": f"k{i}", "Value": "é" * 256} for i in range(10)]
+
+
+def _stage_public_with_failing_late_tags(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, tagged: str | None
+) -> str:
+    """Stage ``pub.bin`` public-read and make every copy multipart, failing its late tag write.
+
+    `tagged` is the path given tags over the header budget, the staged ``pub.bin`` when None;
+    returns the staged footmark's key.
+    """
+    client = storage._s3_client._client
+    storage.transaction_begin()
+    storage.put("pub.bin", b"public", acl="public-read")
+    [footmark] = _hidden_keys(storage)
+    target = storage._obj_full(tagged or footmark)
+    client.put_object_tagging(Bucket=storage.bucket, Key=target, Tagging={"TagSet": _LONG_TAGS})
+    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    denied = client_error("AccessDenied", 403, op="PutObjectTagging")
+
+    def refuse(**_: object) -> None:
+        raise denied
+
+    monkeypatch.setattr(client, "put_object_tagging", refuse)
+    return storage._obj_full(footmark)
+
+
+def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy replaced the staged public bytes, so commit must not re-apply their ACL."""
+    storage.put("private.bin", b"PRIVATE", acl="private")
+    footmark = _stage_public_with_failing_late_tags(storage, monkeypatch, "private.bin")
+    with pytest.raises(StorageException):
+        storage.copy("private.bin", "pub.bin")
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default. The
+    # commit copy is then a single one, as moto reads its ACL back.
+    storage._s3_client._client.put_object_acl(Bucket=storage.bucket, Key=footmark, ACL="private")
+    monkeypatch.undo()
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
+
+
+def test_add_metadata_failing_its_late_tag_write_records_its_explicit_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rewrite landed private, so commit must not widen it back to the staged public ACL."""
+    _stage_public_with_failing_late_tags(storage, monkeypatch, None)
+    with pytest.raises(StorageException, match="Error writing metadata pub.bin"):
+        storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["private"]
+    assert not is_public(storage, "pub.bin")
+
+
 def test_transaction_forget_batches_the_s3_deletes(storage: StorageS3) -> None:
     """Every footmark of a reclaim goes out in one `DeleteObjects` call, not one delete per key."""
     first = commit_transaction(storage, "a.deb")

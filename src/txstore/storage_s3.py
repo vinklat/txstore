@@ -37,6 +37,7 @@ from txstore._s3_client import (
 from txstore._s3_errors import (
     found,
     is_s3_bucket_not_found,
+    is_s3_late_tag_failure,
     is_s3_metadata_too_large,
     is_s3_precondition_failed,
     retry_bare_etag,
@@ -301,16 +302,17 @@ class StorageS3(FootmarkMixin, Storage):
                 → [STORAGE.md](STORAGE.md#s3-copies).
         """
         in_txn = self.in_transaction()
+        requested = self._acls.get(src_full) if in_txn else None
         try:
-            acl = self._s3_client.object_copy(
-                self.bucket,
-                src_full,
-                dst_full,
-                acl=self._acls.get(src_full) if in_txn else None,
-            )
+            acl = self._s3_client.object_copy(self.bucket, src_full, dst_full, acl=requested)
         except ClientError as exc:
             if is_s3_precondition_failed(exc):
                 raise OSError(f"S3 source {src_full} changed during copy") from exc
+            if in_txn and is_s3_late_tag_failure(exc):
+                # The copy landed with `requested`, or without one with the source's group ACL,
+                # which commit reads back from the destination's grants
+                # → [STORAGE.md](STORAGE.md#s3-acl-rules).
+                self._record_acl(dst_full, requested)
             raise
         if in_txn:
             self._record_acl(dst_full, acl)
@@ -639,27 +641,40 @@ class StorageS3(FootmarkMixin, Storage):
 
         logger.debug("S3 add metadata keys %s to %s (acl=%s)...", sorted(metadata), full_key, acl)
         message = f"Error writing metadata {path}"
+        # Recorded once the rewrite landed, a late tag failure included, and only an explicit
+        # ACL: unlike a content write, a rewrite without `acl` keeps the key's sidecar entry,
+        # whichever write recorded it → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        record = acl is not None and self.in_transaction()
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
             src = self._s3_client.object_copy_source(self.bucket, full_key, acl)
-            # Lowercased before the merge, as `src.metadata` is: the last entry for a key wins.
-            new = {key.lower(): value for key, value in metadata.items()}
             try:
-                self._rewrite_metadata(src, {**src.metadata, **new})
+                self._merge_metadata(path, src, metadata)
             except ClientError as exc:
-                if not is_s3_metadata_too_large(exc):
-                    raise
-                logger.warning(
-                    "Merged metadata of %s exceeds the S3 limit; replacing it with keys %s",
-                    path,
-                    sorted(new),
-                )
-                # The same source: no second HEAD or ACL read, and the same ETag condition.
-                self._rewrite_metadata(src, new)
-        # Recorded once the rewrite landed, and only an explicit ACL: unlike a content write, a
-        # rewrite without `acl` keeps the key's sidecar entry, whichever write recorded it
-        # → [STORAGE.md](STORAGE.md#s3-acl-rules).
-        if acl is not None and self.in_transaction():
+                if record and is_s3_late_tag_failure(exc):
+                    self._record_acl(full_key, acl)
+                raise
+        if record:
             self._record_acl(full_key, acl)
+
+    def _merge_metadata(self, path: str, src: CopySource, metadata: dict[str, str]) -> None:
+        """Rewrite `src` with `metadata` merged in, or with `metadata` alone past the S3 limit.
+
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+        """
+        # Lowercased before the merge, as `src.metadata` is: the last entry for a key wins.
+        new = {key.lower(): value for key, value in metadata.items()}
+        try:
+            self._rewrite_metadata(src, {**src.metadata, **new})
+        except ClientError as exc:
+            if not is_s3_metadata_too_large(exc):
+                raise
+            logger.warning(
+                "Merged metadata of %s exceeds the S3 limit; replacing it with keys %s",
+                path,
+                sorted(new),
+            )
+            # The same source: no second HEAD or ACL read, and the same ETag condition.
+            self._rewrite_metadata(src, new)
 
     # =========================================================================
     # Object Operations - Delete

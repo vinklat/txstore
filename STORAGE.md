@@ -449,6 +449,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Other grants | Not carried by a copy without a sidecar entry → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
+| Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
 | Probe refused | Any 403 is final and not retried → `StorageException`. |

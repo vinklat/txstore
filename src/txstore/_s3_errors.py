@@ -134,6 +134,15 @@ def is_s3_metadata_too_large(exc: ClientError) -> bool:
     return code in _S3_METADATA_TOO_LARGE_CODES
 
 
+def is_s3_late_tag_failure(exc: ClientError) -> bool:
+    """Return True iff *exc* is a failed late tag write, so the copy or rewrite before it landed.
+
+    `S3Client._multipart_copy` sends the only ``PutObjectTagging``, after the completion
+    → [STORAGE.md](STORAGE.md#s3-copies).
+    """
+    return exc.operation_name == "PutObjectTagging"
+
+
 def _bare_etag(etag: str) -> str | None:
     """Return *etag* without its surrounding double quotes, or ``None`` when it has none.
 

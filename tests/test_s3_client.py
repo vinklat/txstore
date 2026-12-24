@@ -921,6 +921,53 @@ def test_an_aborted_rewrite_of_a_key_rewritten_from_the_same_bytes_raises(
     assert client.object_get_metadata(bucket, "big") == {"a": "1", "b": "2"}
 
 
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_a_failed_completion_over_a_destination_that_already_matched_raises(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp
+) -> None:
+    """A repeat makes the ETag and metadata already there, but its upload is still pending."""
+    _large_object(client, bucket, monkeypatch)
+    op(client, bucket)
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
+    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    boom = client_error("500", op="CompleteMultipartUpload")
+    monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
+    with pytest.raises(ClientError) as info:
+        op(client, bucket)
+    assert info.value is boom
+    assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
+
+
+def test_a_failed_acl_only_rewrite_keeps_the_old_acl_and_raises(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unchanged metadata cannot tell the rewrite apart from the one before it."""
+    _large_object(client, bucket, monkeypatch)
+    _rewrite(client, bucket, "big", dict, acl="public-read")
+    monkeypatch.setattr(
+        client._client,
+        "complete_multipart_upload",
+        _raising(client_error("500", op="CompleteMultipartUpload")),
+    )
+    with pytest.raises(ClientError, match="CompleteMultipartUpload"):
+        _rewrite(client, bucket, "big", dict, acl="private")
+    assert grants_all_users_read(client.object_get_acl(bucket, "big"))
+
+
+def test_a_gone_upload_whose_part_etags_are_not_md5s_has_not_landed(
+    client: S3Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No multipart ETag can be computed, so a HEAD without one proves nothing."""
+    monkeypatch.setattr(
+        client._client,
+        "list_parts",
+        _raising(client_error("NoSuchUpload", 404, op="ListParts")),
+    )
+    monkeypatch.setattr(client._client, "head_object", lambda **_: {"Metadata": {"a": "1"}})
+    parts: list[Any] = [{"PartNumber": 1, "ETag": '"not-hex"'}]
+    assert not client._completion_landed("b", "k", "upload", parts, {"a": "1"})
+
+
 # Each large-object operation with the key it writes and the tags a retry after a failed late tag
 # write gives it: a copy reads its tagged source again, a rewrite the object it left untagged.
 _LARGE_RETRIES = [

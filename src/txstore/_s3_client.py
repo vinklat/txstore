@@ -709,7 +709,7 @@ class S3Client:
                     }
                 )
             except S3_BACKEND_ERRORS:
-                if not self._completion_landed(src.bucket, dst_key, parts, metadata):
+                if not self._completion_landed(src.bucket, dst_key, upload_id, parts, metadata):
                     raise
                 logger.warning(
                     "Multipart copy %s/%s completed though its completion failed",
@@ -744,24 +744,36 @@ class S3Client:
         self,
         bucket: str,
         key: str,
+        upload_id: str,
         parts: list[CompletedPartTypeDef],
         metadata: Mapping[str, str],
     ) -> bool:
-        """Return True iff `key` holds what the failed completion of `parts` would have written.
+        """Return True iff upload `upload_id` of `parts` to `key` is gone and `key` holds it.
 
-        Positive evidence only: the multipart ETag `parts` make, and the user `metadata` the
-        upload was given, since an upload aborted by another client or a lifecycle rule also
-        fails its completion. A key written before from the same bytes in the same ranges has
-        the same ETag, hence the metadata; a failed HEAD, or an ETag that is not an MD5, as
-        under SSE-KMS, counts as not landed → [STORAGE.md](STORAGE.md#s3-copies).
+        Positive evidence only. ``ListParts`` answering ``NoSuchUpload`` shows the upload is no
+        longer pending, so a destination that already matched before it cannot pass for it; then
+        a HEAD shows the multipart ETag `parts` make and the user `metadata` the upload was given,
+        since an upload aborted by another client or a lifecycle rule is gone too. An ETag that
+        is not an MD5, as under SSE-KMS, or any other answer counts as not landed
+        → [STORAGE.md](STORAGE.md#s3-copies).
         """
+        expected = _multipart_etag(parts)
+        if expected is None:
+            return False
+        try:
+            self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
+                return False
+        except S3_BACKEND_ERRORS:
+            return False
+        else:
+            return False
         try:
             head = self._client.head_object(Bucket=bucket, Key=key)
         except S3_BACKEND_ERRORS:
             return False
-        return head.get("ETag") == _multipart_etag(parts) and head.get("Metadata", {}) == dict(
-            metadata
-        )
+        return head.get("ETag") == expected and head.get("Metadata", {}) == dict(metadata)
 
     def _copy_parts(
         self, src: CopySource, dst_key: str, upload_id: str

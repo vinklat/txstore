@@ -825,8 +825,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _copy_to_new_footmark(self, message: str, src_full: str, footmark_full: str) -> None:
         """Copy `src_full` to the footmark `footmark_full`, which the caller found absent.
 
-        A copy can fail after it wrote, as an S3 copy whose late tag write fails does; the
-        footmark it left is removed, so a retry copies the source again instead of keeping it
+        A copy can fail or be interrupted after it wrote, as an S3 copy whose late tag write
+        fails does; the footmark it left is removed, so a retry or commit does not apply it
         → [STORAGE.md](STORAGE.md#lifecycle).
 
         Raises:
@@ -834,7 +834,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         try:
             self._wrap(message, self._obj_copy, src_full, footmark_full)
-        except StorageException:
+        except BaseException:
             try:
                 self._obj_delete(footmark_full)
             except Exception as exc:  # the copy's own failure is the one raised

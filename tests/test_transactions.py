@@ -1761,6 +1761,13 @@ def test_metadata_change_whose_staging_copy_fails_leaves_the_original(
     assert storage.get_metadata("a.txt")[KEY] == "old"
 
 
+# What a copy that wrote raises, and what reaches the caller: an interrupt passes unwrapped.
+_LATE_COPY_FAILURES = [
+    pytest.param(OSError, StorageException, id="error"),
+    pytest.param(KeyboardInterrupt, KeyboardInterrupt, id="interrupt"),
+]
+
+
 @pytest.mark.parametrize(
     ("failing_call", "operation"),
     [
@@ -1768,8 +1775,13 @@ def test_metadata_change_whose_staging_copy_fails_leaves_the_original(
         pytest.param(2, ObjectOperation.PUT, id="staged-copy"),
     ],
 )
+@pytest.mark.parametrize(("failure", "raised"), _LATE_COPY_FAILURES)
 def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
-    with_metadata: TxnStorage, failing_call: int, operation: ObjectOperation
+    with_metadata: TxnStorage,
+    failing_call: int,
+    operation: ObjectOperation,
+    failure: type[BaseException],
+    raised: type[BaseException],
 ) -> None:
     """A copy can fail once written, as an S3 copy whose late tag write fails does.
 
@@ -1786,11 +1798,11 @@ def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
         calls += 1
         copy(src_full, dst_full)
         if calls == failing_call:
-            raise OSError("late failure")
+            raise failure("late failure")
 
     with (
         patch.object(storage, "_obj_copy", side_effect=written_then_failing),
-        pytest.raises(StorageException),
+        pytest.raises(raised),
     ):
         storage.add_metadata("a.txt", {KEY: "new"})
 
@@ -1800,8 +1812,9 @@ def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
     assert storage.get_metadata("a.txt")[KEY] == "new"
 
 
+@pytest.mark.parametrize(("failure", "raised"), _LATE_COPY_FAILURES)
 def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
-    storage: TxnStorage,
+    storage: TxnStorage, failure: type[BaseException], raised: type[BaseException]
 ) -> None:
     """A PUT footmark the failed copy created would be applied by commit."""
     storage.put("a.txt", b"orig")
@@ -1810,11 +1823,11 @@ def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
 
     def written_then_failing(src_full: str, dst_full: str) -> None:
         copy(src_full, dst_full)
-        raise OSError("late failure")
+        raise failure("late failure")
 
     with (
         patch.object(storage, "_obj_copy", side_effect=written_then_failing),
-        pytest.raises(StorageException, match="Failed to copy"),
+        pytest.raises(raised),
     ):
         storage.copy("a.txt", "b.txt")
 

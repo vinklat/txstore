@@ -19,6 +19,7 @@ copy limit and are copied with a multipart copy → [STORAGE.md](STORAGE.md#s3-c
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Iterator, Mapping
@@ -37,7 +38,6 @@ if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client as BotoS3Client
     from mypy_boto3_s3.service_resource import S3ServiceResource
     from mypy_boto3_s3.type_defs import (
-        CompletedMultipartUploadTypeDef,
         CompletedPartTypeDef,
         CopySourceTypeDef,
         GrantTypeDef,
@@ -291,15 +291,6 @@ class S3LateTagError(OSError):
     def __init__(self, message: str, acl: ObjectCannedACL | None) -> None:
         super().__init__(message)
         self.acl = acl
-
-
-class _CompleteArgs(TypedDict):
-    """The request that completes a multipart copy, less any condition the caller adds."""
-
-    Bucket: str
-    Key: str
-    UploadId: str
-    MultipartUpload: CompletedMultipartUploadTypeDef
 
 
 _ALL_USERS_URI = "http://acs.amazonaws.com/groups/global/AllUsers"
@@ -614,12 +605,7 @@ class S3Client:
             )
         else:
             # Unconditional: only the source is guarded, so the copy replaces `dst_key`.
-            self._multipart_copy(
-                src,
-                dst_key,
-                src.metadata,
-                lambda request: self._client.complete_multipart_upload(**request),
-            )
+            self._multipart_copy(src, dst_key, src.metadata, if_match=None)
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -658,15 +644,7 @@ class S3Client:
             )
             return
         # `IfMatch` keeps a write that lands on the object after the last part.
-        self._multipart_copy(
-            src,
-            src.key,
-            metadata,
-            lambda request: if_match(
-                lambda etag: self._client.complete_multipart_upload(**request, IfMatch=etag),
-                src.etag,
-            ),
-        )
+        self._multipart_copy(src, src.key, metadata, if_match=if_match)
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -679,15 +657,17 @@ class S3Client:
         src: CopySource,
         dst_key: str,
         metadata: Mapping[str, str],
-        complete: Callable[[_CompleteArgs], object],
+        *,
+        if_match: IfMatchRunner | None,
     ) -> None:
-        """Copy large `src` to `dst_key` in its bucket, `complete` sending the completion.
+        """Copy large `src` to `dst_key` in its bucket.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a single
-        copy keeps; the source's tags, read with one more request, are written once `complete`
-        returns → [STORAGE.md](STORAGE.md#s3-copies). `complete` adds any condition the caller
-        needs; a failure of the parts or of `complete` aborts the upload, unless the destination
-        shows the upload landed and only its response was lost → `_completion_landed`.
+        copy keeps; the source's tags, read with one more request, are written once the
+        completion returns → [STORAGE.md](STORAGE.md#s3-copies). The completion carries
+        `src.etag` as ``IfMatch`` through `if_match`, and no condition without it. A failure of
+        the parts or of the completion aborts the upload, unless the destination shows the upload
+        landed and only its response was lost → `_completion_landed`.
 
         Raises:
             S3LateTagError: If the tag write after the completion fails.
@@ -699,15 +679,18 @@ class S3Client:
         ]
         try:
             parts = self._copy_parts(src, dst_key, upload_id)
+            complete = functools.partial(
+                self._client.complete_multipart_upload,
+                Bucket=src.bucket,
+                Key=dst_key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+            )
             try:
-                complete(
-                    {
-                        "Bucket": src.bucket,
-                        "Key": dst_key,
-                        "UploadId": upload_id,
-                        "MultipartUpload": {"Parts": parts},
-                    }
-                )
+                if if_match is None:
+                    complete()
+                else:
+                    if_match(lambda etag: complete(IfMatch=etag), src.etag)
             except S3_BACKEND_ERRORS:
                 if not self._completion_landed(src.bucket, dst_key, upload_id, parts, metadata):
                     raise

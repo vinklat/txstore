@@ -1340,6 +1340,8 @@ def test_a_source_change_that_keeps_the_etag_passes_the_copy_guard(
     call(storage)
 
     assert storage.get_metadata("b.txt") == {"v": copied}
+    # A move deletes the changed source unconditionally.
+    assert storage.exists("a.txt") is (call is not _COPY_VERBS[1].values[0])
 
 
 def test_a_commit_copy_refused_by_its_source_condition_keeps_the_step_context(

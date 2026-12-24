@@ -343,22 +343,55 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
 
 
 @pytest.mark.parametrize("failure", tag_write_failures())
-def test_add_metadata_failing_its_late_tag_write_records_its_explicit_acl(
+def test_a_copy_failing_its_late_tag_write_records_the_acl_recorded_for_its_source(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """The rewrite landed private, so commit must not widen it back to the staged public ACL."""
+    """A non-group ACL only the sidecar carries reaches the commit copy of the landed copy."""
+    _stage_public(storage)
+    storage.put("src.bin", b"SRC", acl="bucket-owner-full-control")
+    [src_footmark] = [key for key in _hidden_keys(storage) if "src.bin" in key]
+    _tag_long(storage, storage._obj_full(src_footmark))
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException):
+            storage.copy("src.bin", "pub.bin")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[2]: c.kwargs["acl"] for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+
+
+@pytest.mark.parametrize("failure", tag_write_failures())
+@pytest.mark.parametrize(
+    ("acl", "committed", "public"),
+    [
+        pytest.param("private", "private", False, id="explicit"),
+        pytest.param(None, "public-read", True, id="none-keeps-the-recorded"),
+    ],
+)
+def test_add_metadata_failing_its_late_tag_write_records_only_an_explicit_acl(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    acl: ObjectCannedACL | None,
+    committed: str,
+    public: bool,
+) -> None:
+    """A rewrite that landed private must not be widened back; one without `acl` keeps it."""
     footmark = _stage_public(storage)
     _tag_long(storage, footmark)
     with monkeypatch.context() as m:
         _fail_late_tags(m, storage, failure)
         with pytest.raises(StorageException, match="Error writing metadata pub.bin"):
-            storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
+            storage.add_metadata("pub.bin", {"k": "v"}, acl=acl)
 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["private"]
-    assert not is_public(storage, "pub.bin")
+    assert [c.kwargs["acl"] for c in spy.call_args_list] == [committed]
+    assert is_public(storage, "pub.bin") is public
 
 
 def test_transaction_forget_batches_the_s3_deletes(storage: StorageS3) -> None:

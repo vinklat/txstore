@@ -881,10 +881,17 @@ def test_object_copy_lands_with_the_group_acl(
     assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
 
 
+@pytest.mark.parametrize("multipart", _COPY_PATHS)
 @pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
 def test_object_copy_returns_the_acl_it_copied_with(
-    client: S3Client, bucket: str, acl: ObjectCannedACL, expected: str | None
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    acl: ObjectCannedACL,
+    expected: str | None,
+    multipart: bool,
 ) -> None:
+    _copy_path(monkeypatch, multipart)
     client.object_put(bucket, "src", b"data", acl=acl)
     assert client.object_copy(bucket, "src", "dst") == expected
 

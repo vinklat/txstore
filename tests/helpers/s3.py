@@ -46,6 +46,34 @@ def tag_write_failures() -> list[Any]:
     ]
 
 
+# Ten tags of 256 two-byte characters, the longest set S3 takes: 15,399 bytes encoded, over S3's
+# 8 KB of request headers.
+LONG_TAGS = [(f"k{i}", "é" * 256) for i in range(10)]
+
+
+def tag_object(boto: Any, bucket: str, key: str, tags: list[tuple[str, str]]) -> None:
+    """Replace the tags of `key` with `tags`, given as name and value pairs."""
+    boto.put_object_tagging(
+        Bucket=bucket,
+        Key=key,
+        Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags]},
+    )
+
+
+def object_tags(boto: Any, bucket: str, key: str) -> list[tuple[str, str]]:
+    """Return the tags of `key` as sorted name and value pairs."""
+    tag_set = boto.get_object_tagging(Bucket=bucket, Key=key)["TagSet"]
+    return sorted((tag["Key"], tag["Value"]) for tag in tag_set)
+
+
+def set_default_acl(boto: Any, bucket: str, key: str) -> None:
+    """Give `key` the ``private`` ACL S3 applies to an object sent none.
+
+    moto 5.2 fails the ACL read of a multipart upload sent no ACL, so a later copy of it would.
+    """
+    boto.put_object_acl(Bucket=bucket, Key=key, ACL="private")
+
+
 def bare_if_match_only(real: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a boto3 call to refuse a quoted ``IfMatch`` with 412, as Ceph RGW does.
 

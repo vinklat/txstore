@@ -17,7 +17,16 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
-from helpers.s3 import client_error, is_public, s3_bucket, s3_storage, tag_write_failures
+from helpers.s3 import (
+    LONG_TAGS,
+    client_error,
+    is_public,
+    s3_bucket,
+    s3_storage,
+    set_default_acl,
+    tag_object,
+    tag_write_failures,
+)
 from helpers.storage import (
     abandon_transaction,
     commit_transaction,
@@ -290,10 +299,6 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
     assert not is_public(storage, "a.txt")
 
 
-# Ten tags of 256 two-byte characters, the longest set S3 takes.
-_LONG_TAGS: list[Any] = [{"Key": f"k{i}", "Value": "é" * 256} for i in range(10)]
-
-
 def _stage_public(storage: StorageS3) -> str:
     """Begin a transaction staging ``pub.bin`` public-read; return its footmark's key."""
     storage.transaction_begin()
@@ -304,9 +309,7 @@ def _stage_public(storage: StorageS3) -> str:
 
 def _tag_long(storage: StorageS3, key: str) -> None:
     """Give the object at full `key` tags, so a multipart copy of it writes them late."""
-    storage._s3_client._client.put_object_tagging(
-        Bucket=storage.bucket, Key=key, Tagging={"TagSet": _LONG_TAGS}
-    )
+    tag_object(storage._s3_client._client, storage.bucket, key, LONG_TAGS)
 
 
 def _fail_late_tags(m: pytest.MonkeyPatch, storage: StorageS3, failure: BaseException) -> None:
@@ -331,8 +334,7 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
         _fail_late_tags(m, storage, failure)
         with pytest.raises(StorageException):
             storage.copy("private.bin", "pub.bin")
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    storage._s3_client._client.put_object_acl(Bucket=storage.bucket, Key=footmark, ACL="private")
+    set_default_acl(storage._s3_client._client, storage.bucket, footmark)
 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
@@ -447,8 +449,7 @@ def test_a_copy_interrupted_in_its_late_tag_write_drops_the_stale_acl(
         _fail_late_tags(m, storage, interrupt())
         with pytest.raises(interrupt):
             storage.copy("private.bin", "pub.bin")
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    storage._s3_client._client.put_object_acl(Bucket=storage.bucket, Key=footmark, ACL="private")
+    set_default_acl(storage._s3_client._client, storage.bucket, footmark)
 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()

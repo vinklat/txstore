@@ -19,8 +19,10 @@ not copied here.
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
 - Build moto-backed storages with `s3_bucket` / `s3_storage`, botocore errors with `client_error`, a
   breakable S3 lock body with `expired_lock_body`, endpoints that match `IfMatch` in only one ETag
-  form with `bare_if_match_only` / `quoted_if_match_only`, and another endpoint's HEAD with
-  `patch_head`, all from `tests/helpers/s3.py`.
+  form with `bare_if_match_only` / `quoted_if_match_only`, another endpoint's HEAD with
+  `patch_head`, tags with `tag_object` / `object_tags` and the over-header set `LONG_TAGS`, and the
+  ACL moto 5.2 leaves a multipart upload without with `set_default_acl`, all from
+  `tests/helpers/s3.py`.
 - Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
 - Take hostile redirect `Location` values, each with its refusal reason, from `HOSTILE_LOCATIONS` in
   `tests/helpers/http.py`.

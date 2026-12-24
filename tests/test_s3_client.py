@@ -17,7 +17,15 @@ from urllib.parse import urlencode
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.loaders import create_loader
-from helpers.s3 import client_error, patch_head, tag_write_failures
+from helpers.s3 import (
+    LONG_TAGS,
+    client_error,
+    object_tags,
+    patch_head,
+    set_default_acl,
+    tag_object,
+    tag_write_failures,
+)
 
 from txstore import ObjectCannedACL, _s3_client
 from txstore._s3_client import (
@@ -709,11 +717,6 @@ def test_multipart_copy_raises_a_tag_read_failure_before_the_upload(
     _assert_untouched(client, bucket)
 
 
-def _tags(client: S3Client, bucket: str, key: str) -> list[tuple[str, str]]:
-    tag_set = client._client.get_object_tagging(Bucket=bucket, Key=key)["TagSet"]
-    return sorted((tag["Key"], tag["Value"]) for tag in tag_set)
-
-
 # Tag characters a ``Tagging`` value has to encode: space, `=`, `/`, `+`, non-ASCII; sorted.
 _TAGS = [("a b", "x=y"), ("město", "žluť"), ("path", "/c+d")]
 
@@ -731,12 +734,10 @@ def test_large_object_rewrite_keeps_tags(
     )
     tag_writes = _spy(monkeypatch, client, "put_object_tagging")
     _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
-    assert _tags(client, bucket, "big") == (_TAGS if tagged else [])
+    assert object_tags(client._client, bucket, "big") == (_TAGS if tagged else [])
     assert len(tag_writes) == tagged
 
 
-# Ten tags of 256 two-byte characters: 15,399 bytes encoded, over S3's 8 KB request headers.
-_LONG_TAGS = [(f"k{i}", "é" * 256) for i in range(10)]
 # Each large-object operation with the key it writes.
 _LARGE_TARGETS = [
     pytest.param(*op.values, key, id=op.id)
@@ -744,17 +745,9 @@ _LARGE_TARGETS = [
 ]
 
 
-def _tag(client: S3Client, bucket: str, key: str, tags: list[tuple[str, str]]) -> None:
-    client._client.put_object_tagging(
-        Bucket=bucket,
-        Key=key,
-        Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags]},
-    )
-
-
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
 @pytest.mark.parametrize(
-    "tags", [pytest.param(_TAGS, id="short"), pytest.param(_LONG_TAGS, id="long")]
+    "tags", [pytest.param(_TAGS, id="short"), pytest.param(LONG_TAGS, id="long")]
 )
 def test_multipart_copy_writes_the_tags_after_the_completion(
     client: S3Client,
@@ -766,11 +759,11 @@ def test_multipart_copy_writes_the_tags_after_the_completion(
 ) -> None:
     """moto takes any header size, so the request that carried the tags is checked."""
     _large_object(client, bucket, monkeypatch)
-    _tag(client, bucket, "big", tags)
+    tag_object(client._client, bucket, "big", tags)
     creates = _spy(monkeypatch, client, "create_multipart_upload")
     tag_writes = _spy(monkeypatch, client, "put_object_tagging")
     op(client, bucket)
-    assert _tags(client, bucket, key) == tags
+    assert object_tags(client._client, bucket, key) == tags
     assert "Tagging" not in creates[0]
     assert [call["Key"] for call in tag_writes] == [key]
 
@@ -787,13 +780,13 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
 ) -> None:
     """The completed copy or rewrite stays, without the tags; nothing is left to abort."""
     _large_object(client, bucket, monkeypatch)
-    _tag(client, bucket, "big", _LONG_TAGS)
+    tag_object(client._client, bucket, "big", LONG_TAGS)
     monkeypatch.setattr(client._client, "put_object_tagging", _raising(failure))
     with pytest.raises(S3LateTagError) as info:
         op(client, bucket)
     assert info.value.__cause__ is failure
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
-    assert _tags(client, bucket, key) == []
+    assert object_tags(client._client, bucket, key) == []
 
 
 # A completion response lost after it landed: botocore's retries exhausted, or a resent completion
@@ -817,7 +810,7 @@ def test_a_completion_that_landed_with_its_response_lost_writes_the_tags(
 ) -> None:
     """The upload is gone, so it completed: aborting it and raising would drop the tags."""
     _large_object(client, bucket, monkeypatch)
-    _tag(client, bucket, "big", _TAGS)
+    tag_object(client._client, bucket, "big", _TAGS)
     real = client._client.complete_multipart_upload
 
     def landed_then_failing(**kwargs: Any) -> None:
@@ -829,7 +822,7 @@ def test_a_completion_that_landed_with_its_response_lost_writes_the_tags(
     with caplog.at_level(logging.WARNING):
         op(client, bucket)
     assert aborts == []
-    assert _tags(client, bucket, key) == _TAGS
+    assert object_tags(client._client, bucket, key) == _TAGS
     assert "completed though its completion failed" in caplog.text
 
 
@@ -909,7 +902,7 @@ def test_a_completion_of_an_upload_aborted_elsewhere_raises(
     """Its completion fails as a lost response's can, but nothing landed: no success claimed."""
     _large_object(client, bucket, monkeypatch)
     if tagged:
-        _tag(client, bucket, "big", _TAGS)
+        tag_object(client._client, bucket, "big", _TAGS)
     _abort_then_complete(client, monkeypatch)
     with pytest.raises(ClientError):
         op(client, bucket)
@@ -922,8 +915,7 @@ def test_an_aborted_rewrite_of_a_key_rewritten_from_the_same_bytes_raises(
     """The same bytes in the same ranges make the same ETag, so the metadata decides."""
     _large_object(client, bucket, monkeypatch)
     _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    set_default_acl(client._client, bucket, "big")
     _abort_then_complete(client, monkeypatch)
     with pytest.raises(ClientError, match="CompleteMultipartUpload"):
         _rewrite(client, bucket, "big", lambda meta: {**meta, "c": "3"})
@@ -937,8 +929,7 @@ def test_a_failed_completion_over_a_destination_that_already_matched_raises(
     """A repeat makes the ETag and metadata already there, but its upload is still pending."""
     _large_object(client, bucket, monkeypatch)
     op(client, bucket)
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    set_default_acl(client._client, bucket, "big")
     boom = client_error("500", op="CompleteMultipartUpload")
     monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
     with pytest.raises(ClientError) as info:
@@ -1023,7 +1014,7 @@ def test_a_failed_completion_whose_list_parts_fails_raises(
 # write gives it: a copy reads its tagged source again, a rewrite the object it left untagged.
 _LARGE_RETRIES = [
     pytest.param(*op.values, key, tags, id=op.id)
-    for op, key, tags in zip(_LARGE_OPS, ("big", "dst"), ([], _LONG_TAGS), strict=True)
+    for op, key, tags in zip(_LARGE_OPS, ("big", "dst"), ([], LONG_TAGS), strict=True)
 ]
 
 
@@ -1037,18 +1028,17 @@ def test_a_retry_after_a_late_tag_failure_reads_its_source_again(
     retried_tags: list[tuple[str, str]],
 ) -> None:
     _large_object(client, bucket, monkeypatch)
-    _tag(client, bucket, "big", _LONG_TAGS)
+    tag_object(client._client, bucket, "big", LONG_TAGS)
     denied = client_error("AccessDenied", 403, op="PutObjectTagging")
     with monkeypatch.context() as m:
         m.setattr(client._client, "put_object_tagging", _raising(denied))
         with pytest.raises(S3LateTagError):
             op(client, bucket)
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    set_default_acl(client._client, bucket, "big")
 
     op(client, bucket)
 
-    assert _tags(client, bucket, key) == retried_tags
+    assert object_tags(client._client, bucket, key) == retried_tags
 
 
 # Copies
@@ -1141,7 +1131,7 @@ def test_object_copy_keeps_tags(
     _copy_path(monkeypatch, multipart)
     client._client.put_object(Bucket=bucket, Key="src", Body=b"x" * 10, Tagging=urlencode(_TAGS))
     client.object_copy(bucket, "src", "dst")
-    assert _tags(client, bucket, "dst") == _TAGS
+    assert object_tags(client._client, bucket, "dst") == _TAGS
 
 
 @pytest.mark.parametrize("multipart", _COPY_PATHS)

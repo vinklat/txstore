@@ -1317,6 +1317,50 @@ def test_copy_onto_itself_sends_no_copy_and_keeps_the_tags(
     assert boto.get_object_tagging(Bucket=storage.bucket, Key="a.txt")["TagSet"] == tags
 
 
+def test_a_move_whose_upload_was_aborted_elsewhere_keeps_its_source(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completion that met an upload another client aborted copied nothing: no delete."""
+    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x")
+    boto = storage._s3_client._client
+    real = boto.complete_multipart_upload
+
+    def aborted(**kwargs: Any) -> object:
+        boto.abort_multipart_upload(
+            Bucket=kwargs["Bucket"], Key=kwargs["Key"], UploadId=kwargs["UploadId"]
+        )
+        return real(**kwargs)
+
+    monkeypatch.setattr(boto, "complete_multipart_upload", aborted)
+    with pytest.raises(StorageException):
+        storage.move("a.txt", "b.txt")
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+
+
+def test_a_copy_that_landed_then_met_a_changed_source_reports_the_refusal(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resend refused after the first copy landed: the destination holds the HEAD's version.
+
+    → [ROADMAP.md](ROADMAP.md#known-deviations).
+    """
+    storage.put("a.txt", b"src")
+    storage.put("b.txt", b"dst")
+    boto = storage._s3_client._client
+    real = boto.copy_object
+
+    def landed_then_refused(**kwargs: Any) -> object:
+        real(**kwargs)
+        raise client_error("PreconditionFailed", 412, op="CopyObject")
+
+    monkeypatch.setattr(boto, "copy_object", landed_then_refused)
+    with pytest.raises(StorageException, match="changed during copy"):
+        storage.copy("a.txt", "b.txt")
+    assert storage.get("b.txt") == b"src"
+
+
 @pytest.mark.parametrize(("call", "source_kept"), _COPY_VERBS_SOURCE_KEPT)
 @pytest.mark.parametrize(
     ("large", "copied"),

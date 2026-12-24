@@ -487,8 +487,9 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before the copy writes anything; staging steps already taken → [Lifecycle](#lifecycle). |
-| Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
-| Copy failure | Any other error before the copy completes → `StorageException` with the destination unchanged. |
+| Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged unless its response was lost (Lost copy response); a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
+| Copy failure | Any other error before the copy completes → `StorageException` with the destination unchanged unless its response was lost (Lost copy response). |
+| Lost copy response | A single copy that lands while its response is lost, then fails on botocore's resend, a 412 from a source changed meanwhile included, raises with the destination holding the source version the HEAD read → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
 | Large-object ranges | 256 MiB; the last range holds the remainder. |
@@ -499,7 +500,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Tags off the header | No tags go on `CreateMultipartUpload`: with the user metadata and the content and storage headers they could pass S3's 8 KB of request headers. |
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure of a part or of the completion aborts the upload, unless the completion landed → `StorageException`. |
-| Lost completion response | A completion that fails while its upload is gone, as `ListParts` answers with `NoSuchUpload`, landed: it is not aborted and the tags are written, as on success → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Lost completion response | A completion that fails while a HEAD of the destination shows the multipart ETag its parts make and the metadata it was given landed: it is not aborted and the tags are written, as on success → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Completion of an aborted upload | Any other failed completion, an upload another client or a lifecycle rule aborted included, is aborted and raised, so a `move` keeps its source. |
 | Failed abort | An abort that fails is logged as a warning; the original error is raised and the incomplete upload stays until a bucket lifecycle rule removes it. |
 | Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |

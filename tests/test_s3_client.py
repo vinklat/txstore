@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -22,6 +23,7 @@ from txstore import ObjectCannedACL, _s3_client
 from txstore._s3_client import (
     S3Client,
     S3LateTagError,
+    _multipart_etag,
     canned_acl_from_grants,
     grants_all_users_read,
 )
@@ -833,28 +835,90 @@ def test_a_completion_that_landed_with_its_response_lost_writes_the_tags(
 
 @pytest.mark.parametrize("op", _LARGE_OPS)
 @pytest.mark.parametrize(
-    "probe_failure",
+    "head_failure",
     [
-        pytest.param(client_error("AccessDenied", 403, op="ListParts"), id="refused"),
+        pytest.param(client_error("AccessDenied", 403, op="HeadObject"), id="refused"),
         pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="lost"),
     ],
 )
-def test_a_completion_failure_whose_probe_fails_aborts(
+def test_a_completion_failure_whose_head_fails_aborts(
     client: S3Client,
     bucket: str,
     monkeypatch: pytest.MonkeyPatch,
     op: _LargeOp,
-    probe_failure: Exception,
+    head_failure: Exception,
 ) -> None:
-    """A probe that cannot tell counts as not completed, so the upload is aborted as before."""
+    """A HEAD that cannot tell counts as not landed, so the upload is aborted as before."""
     _large_object(client, bucket, monkeypatch)
     boom = client_error("500", op="CompleteMultipartUpload")
-    monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
-    monkeypatch.setattr(client._client, "list_parts", _raising(probe_failure))
-    with pytest.raises(ClientError) as info:
-        op(client, bucket)
+
+    with monkeypatch.context() as m:
+
+        def failing(**_: object) -> None:
+            m.setattr(client._client, "head_object", _raising(head_failure))
+            raise boom
+
+        m.setattr(client._client, "complete_multipart_upload", failing)
+        with pytest.raises(ClientError) as info:
+            op(client, bucket)
     assert info.value is boom
     _assert_untouched(client, bucket)
+
+
+def test_multipart_etag_is_the_md5_of_the_part_md5s_with_the_part_count() -> None:
+    parts: list[Any] = [
+        {"PartNumber": 1, "ETag": '"' + hashlib.md5(b"a").hexdigest() + '"'},
+        {"PartNumber": 2, "ETag": '"' + hashlib.md5(b"b").hexdigest() + '"'},
+    ]
+    digests = hashlib.md5(b"a").digest() + hashlib.md5(b"b").digest()
+    assert _multipart_etag(parts) == f'"{hashlib.md5(digests).hexdigest()}-2"'
+
+
+def test_multipart_etag_of_a_part_etag_that_is_not_an_md5_is_none() -> None:
+    """Under SSE-C, for one, a part ETag need not be hex, so no landed upload can be proven."""
+    assert _multipart_etag([{"PartNumber": 1, "ETag": '"not-hex"'}]) is None
+
+
+def _abort_then_complete(client: S3Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every completion meet an upload another client aborted after its last part."""
+    real = client._client.complete_multipart_upload
+
+    def aborted(**kwargs: Any) -> object:
+        client._client.abort_multipart_upload(
+            Bucket=kwargs["Bucket"], Key=kwargs["Key"], UploadId=kwargs["UploadId"]
+        )
+        return real(**kwargs)
+
+    monkeypatch.setattr(client._client, "complete_multipart_upload", aborted)
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+@pytest.mark.parametrize("tagged", [False, True], ids=["untagged", "tagged"])
+def test_a_completion_of_an_upload_aborted_elsewhere_raises(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp, tagged: bool
+) -> None:
+    """Its completion fails as a lost response's can, but nothing landed: no success claimed."""
+    _large_object(client, bucket, monkeypatch)
+    if tagged:
+        _tag(client, bucket, "big", _TAGS)
+    _abort_then_complete(client, monkeypatch)
+    with pytest.raises(ClientError):
+        op(client, bucket)
+    _assert_untouched(client, bucket)
+
+
+def test_an_aborted_rewrite_of_a_key_rewritten_from_the_same_bytes_raises(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same bytes in the same ranges make the same ETag, so the metadata decides."""
+    _large_object(client, bucket, monkeypatch)
+    _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
+    client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+    _abort_then_complete(client, monkeypatch)
+    with pytest.raises(ClientError, match="CompleteMultipartUpload"):
+        _rewrite(client, bucket, "big", lambda meta: {**meta, "c": "3"})
+    assert client.object_get_metadata(bucket, "big") == {"a": "1", "b": "2"}
 
 
 # Each large-object operation with the key it writes and the tags a retry after a failed late tag

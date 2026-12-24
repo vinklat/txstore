@@ -19,6 +19,7 @@ copy limit and are copied with a multipart copy → [STORAGE.md](STORAGE.md#s3-c
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -246,6 +247,18 @@ def _source_args(src: CopySource) -> _SourceArgs:
 def _resent_args(src: CopySource) -> dict[str, Any]:
     """Return what every copy resets and so passes again from `src`: storage headers and ACL."""
     return {**src.storage_headers, **_acl_args(src.write_acl)}
+
+
+def _multipart_etag(parts: list[CompletedPartTypeDef]) -> str | None:
+    """Return the ETag S3 gives a completed upload of `parts`, or None if one is not an MD5.
+
+    The MD5 of the parts' binary MD5s, then ``-`` and the part count, quoted as S3 sends it.
+    """
+    try:
+        digests = b"".join(bytes.fromhex(part["ETag"].strip('"')) for part in parts)
+    except ValueError:
+        return None
+    return f'"{hashlib.md5(digests, usedforsecurity=False).hexdigest()}-{len(parts)}"'
 
 
 def _replace_args(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
@@ -673,8 +686,8 @@ class S3Client:
         A multipart upload starts empty, so it is given `metadata` and everything else a single
         copy keeps; the source's tags, read with one more request, are written once `complete`
         returns → [STORAGE.md](STORAGE.md#s3-copies). `complete` adds any condition the caller
-        needs; a failure of the parts or of `complete` aborts the upload, unless the upload is
-        gone, so the completion landed and only its response was lost.
+        needs; a failure of the parts or of `complete` aborts the upload, unless the destination
+        shows the upload landed and only its response was lost → `_completion_landed`.
 
         Raises:
             S3LateTagError: If the tag write after the completion fails.
@@ -696,7 +709,7 @@ class S3Client:
                     }
                 )
             except S3_BACKEND_ERRORS:
-                if not self._upload_completed(src.bucket, dst_key, upload_id):
+                if not self._completion_landed(src.bucket, dst_key, parts, metadata):
                     raise
                 logger.warning(
                     "Multipart copy %s/%s completed though its completion failed",
@@ -727,19 +740,28 @@ class S3Client:
                     src.write_acl,
                 ) from exc
 
-    def _upload_completed(self, bucket: str, key: str, upload_id: str) -> bool:
-        """Return True iff upload `upload_id` is gone, so a failed completion of it landed.
+    def _completion_landed(
+        self,
+        bucket: str,
+        key: str,
+        parts: list[CompletedPartTypeDef],
+        metadata: Mapping[str, str],
+    ) -> bool:
+        """Return True iff `key` holds what the failed completion of `parts` would have written.
 
-        Nothing has aborted it yet, so ``NoSuchUpload`` means it completed; a probe that fails
-        otherwise counts as not completed → [STORAGE.md](STORAGE.md#s3-copies).
+        Positive evidence only: the multipart ETag `parts` make, and the user `metadata` the
+        upload was given, since an upload aborted by another client or a lifecycle rule also
+        fails its completion. A key written before from the same bytes in the same ranges has
+        the same ETag, hence the metadata; a failed HEAD, or an ETag that is not an MD5, as
+        under SSE-KMS, counts as not landed → [STORAGE.md](STORAGE.md#s3-copies).
         """
         try:
-            self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)
-        except ClientError as exc:
-            return exc.response.get("Error", {}).get("Code") == "NoSuchUpload"
+            head = self._client.head_object(Bucket=bucket, Key=key)
         except S3_BACKEND_ERRORS:
             return False
-        return False
+        return head.get("ETag") == _multipart_etag(parts) and head.get("Metadata", {}) == dict(
+            metadata
+        )
 
     def _copy_parts(
         self, src: CopySource, dst_key: str, upload_id: str

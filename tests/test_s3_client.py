@@ -537,6 +537,17 @@ def test_metadata_keys_read_lowercase_from_an_endpoint_that_keeps_their_case(
     assert client.object_copy_source(bucket, "k").metadata == {"mixed-case": "1"}
 
 
+def test_a_large_copy_writes_the_metadata_keys_lowercase(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The multipart upload is given the HEAD's keys lowercased, as a rewrite's are."""
+    _large_object(client, bucket, monkeypatch)
+    patch_head(monkeypatch, client._client, lambda head: {**head, "Metadata": {"Mixed-Case": "1"}})
+    created = _spy(monkeypatch, client, "create_multipart_upload")
+    client.object_copy(bucket, "big", "dst")
+    assert [call["Metadata"] for call in created] == [{"mixed-case": "1"}]
+
+
 def test_large_object_metadata_rewrite_uses_multipart_copy(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -876,7 +887,7 @@ def test_multipart_etag_is_the_md5_of_the_part_md5s_with_the_part_count() -> Non
     assert _multipart_etag(parts) == f'"{hashlib.md5(digests).hexdigest()}-2"'
 
 
-def test_multipart_etag_of_a_part_etag_that_is_not_an_md5_is_none() -> None:
+def test_multipart_etag_of_a_part_etag_that_is_not_hex_is_none() -> None:
     """Under SSE-C, for one, a part ETag need not be hex, so no landed upload can be proven."""
     assert _multipart_etag([{"PartNumber": 1, "ETag": '"not-hex"'}]) is None
 
@@ -952,9 +963,10 @@ def test_a_failed_acl_only_rewrite_keeps_the_old_acl_and_raises(
     with pytest.raises(ClientError, match="CompleteMultipartUpload"):
         _rewrite(client, bucket, "big", dict, acl="private")
     assert grants_all_users_read(client.object_get_acl(bucket, "big"))
+    assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
 
 
-def test_a_gone_upload_whose_part_etags_are_not_md5s_has_not_landed(
+def test_a_gone_upload_whose_part_etags_are_not_hex_has_not_landed(
     client: S3Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No multipart ETag can be computed, so a HEAD without one proves nothing."""
@@ -966,6 +978,30 @@ def test_a_gone_upload_whose_part_etags_are_not_md5s_has_not_landed(
     monkeypatch.setattr(client._client, "head_object", lambda **_: {"Metadata": {"a": "1"}})
     parts: list[Any] = [{"PartNumber": 1, "ETag": '"not-hex"'}]
     assert not client._completion_landed("b", "k", "upload", parts, {"a": "1"})
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+def test_a_failed_completion_whose_part_etags_are_not_hex_aborts(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, op: _LargeOp
+) -> None:
+    """Without a multipart ETag to compare, the upload is aborted before `ListParts` is asked."""
+    _large_object(client, bucket, monkeypatch)
+    real_part = client._client.upload_part_copy
+
+    def part_not_hex(**kwargs: Any) -> Any:
+        response = real_part(**kwargs)
+        response["CopyPartResult"]["ETag"] = '"not-hex"'
+        return response
+
+    monkeypatch.setattr(client._client, "upload_part_copy", part_not_hex)
+    boom = client_error("500", op="CompleteMultipartUpload")
+    monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
+    asked = _spy(monkeypatch, client, "list_parts")
+    with pytest.raises(ClientError) as info:
+        op(client, bucket)
+    assert info.value is boom
+    assert asked == []
+    _assert_untouched(client, bucket)
 
 
 def test_an_acl_only_rewrite_of_an_upload_aborted_elsewhere_raises(
@@ -1005,9 +1041,11 @@ def test_a_failed_completion_whose_list_parts_fails_raises(
 
     monkeypatch.setattr(client._client, "complete_multipart_upload", landed_then_failing)
     monkeypatch.setattr(client._client, "list_parts", _raising(list_failure))
+    aborts = _spy(monkeypatch, client, "abort_multipart_upload")
     with pytest.raises(ClientError) as info:
         op(client, bucket)
     assert info.value is boom
+    assert len(aborts) == 1
 
 
 # Each large-object operation with the key it writes and the tags a retry after a failed late tag

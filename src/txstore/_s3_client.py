@@ -250,7 +250,7 @@ def _copy_args(src: CopySource) -> dict[str, Any]:
 
 
 def _multipart_etag(parts: list[CompletedPartTypeDef]) -> str | None:
-    """Return the ETag S3 gives a completed upload of `parts`, or None if one is not an MD5.
+    """Return the ETag S3 gives a completed upload of `parts`, or None if one is not hex.
 
     The MD5 of the parts' binary MD5s, then ``-`` and the part count, quoted as S3 sends it.
     """
@@ -737,8 +737,9 @@ class S3Client:
         Positive evidence only. ``ListParts`` answering ``NoSuchUpload`` shows the upload is no
         longer pending, so a destination that already matched before it cannot pass for it; then
         a HEAD shows the multipart ETag `parts` make and the user `metadata` the upload was given,
-        since an upload aborted by another client or a lifecycle rule is gone too. An ETag that
-        is not an MD5, as under SSE-KMS, or any other answer counts as not landed
+        since an upload aborted by another client or a lifecycle rule is gone too. A part ETag
+        that is not hex, one that is not an MD5 (as under SSE-KMS, so no HEAD shows the computed
+        ETag), or any other answer counts as not landed
         → [STORAGE.md](STORAGE.md#s3-copies).
         """
         expected = _multipart_etag(parts)

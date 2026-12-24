@@ -45,9 +45,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
   `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
-  `copy` and `move` reuse the ACL the source was written with in that transaction; otherwise they
-  carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is
-  sent, so the bucket's policy and ownership settings decide access; a public mirror passes
+  `copy` and `move` reuse the ACL the source was written with in that transaction, unless a failed
+  copy onto it or a failed `add_metadata` with `acl=` dropped it; otherwise, and in those cases,
+  they carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL
+  is sent, so the bucket's policy and ownership settings decide access; a public mirror passes
   `s3_default_acl="public-read"`. A bucket created with `create_path=True` gets no ACL unless
   `s3_bucket_acl` names one; a canned bucket ACL grants more than the same object ACL →
   [STORAGE.md](../../STORAGE.md#construction).
@@ -68,16 +69,20 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   object not yet restored, those of commit and revert included. A restored `GLACIER` or
   `DEEP_ARCHIVE` object, copied or given new metadata by `add_metadata`, `delete_metadata`, or
   `delete_metadata_fields`, lands in the endpoint's default class (`STANDARD` on AWS). At or above 5
-  GiB they, and the three metadata calls, also need `s3:GetObjectTagging`, and `s3:PutObjectTagging`
-  when the source has tags → [STORAGE.md](../../STORAGE.md#s3-copies).
+  GiB they, and the three metadata calls, also need `s3:GetObjectTagging`, `s3:PutObjectTagging`
+  when the source has tags, and `s3:ListMultipartUploadParts`, without which a copy whose last
+  request landed but whose answer was lost fails as below →
+  [STORAGE.md](../../STORAGE.md#s3-copies).
 - At or above 5 GiB, tags are written in a second request once a copy or metadata call has copied
   the object, so it is briefly untagged; mind bucket policies, lifecycle rules, or replication
-  filtered by tags. If that request fails, for example without `s3:PutObjectTagging`, the call
-  raises `StorageException` and the object stays untagged. Retrying a `copy` or `move` copies the
-  tags again. Retrying a metadata call does not, since the tags are gone and txstore does not report
-  them; re-apply them from your own records. Inside a transaction a failed metadata call, or a
-  `copy` or `move` onto a path the transaction already wrote, can leave the staged object untagged,
-  and commit would apply it; discard the transaction and run it again →
+  filtered by tags. If that request fails, for example without `s3:PutObjectTagging`, or a landed
+  copy is not recognized as landed, for example without `s3:ListMultipartUploadParts`, the call
+  raises `StorageException` and the object stays untagged; a transaction's backup, staged metadata
+  copy, or new `copy` or `move` destination is removed instead. Retrying a `copy` or `move` copies
+  the tags again. Retrying a metadata call does not, since the tags are gone and txstore does not
+  report them; re-apply them from your own records. Inside a transaction a failed metadata call, or
+  a `copy` or `move` onto a path the transaction already wrote, can leave the staged object
+  untagged, and commit would apply it; discard the transaction and run it again →
   [STORAGE.md](../../STORAGE.md#s3-copies).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
@@ -98,13 +103,18 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
   lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
-  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites). A `copy`, `move`, or
+  transaction copy of 5 GiB or more writes the source's keys lowercase too, on an endpoint that
+  keeps their case → [STORAGE.md](../../STORAGE.md#s3-copies).
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
   another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
   changes the source before they finish reading it (a later change leaves the destination with the
   version they started from, and `move` then deletes the changed source; a change that keeps the
-  ETag, such as new metadata on an unencrypted or SSE-S3 object, is not noticed at all). The
-  metadata or destination is unchanged, so retry the failed call, commit, or revert; inside
+  ETag, such as new metadata on an unencrypted or SSE-S3 object, is not noticed at all: a copy of 5
+  GiB or more carries the metadata it first read, so a `move` loses the change). The metadata or
+  destination is unchanged, unless the copy landed but its answer was lost and the resent request
+  failed: a `copy` or `move` destination then holds the source as first read, and an object given
+  new metadata holds that metadata; either way, retry the failed call, commit, or revert; inside
   `maybe_transaction`, which discards or abandons the transaction on a failure, rerun the whole
   block. A failed commit may already have applied other objects →
   [STORAGE.md](../../STORAGE.md#lifecycle), [STORAGE.md](../../STORAGE.md#failure-semantics). An

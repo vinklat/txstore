@@ -1,7 +1,7 @@
 # Storage contract
 
 Owns: the `Storage` ABI and backend primitives, backends and construction, transaction, footmark,
-timestamp, and history semantics, S3 ACL and metadata rules, and digests. Routing →
+timestamp, and history semantics, and digests; S3 copy, ACL, and metadata rules. Routing →
 [AGENTS.md](AGENTS.md#canonical-sources).
 
 Callers import from the `txstore` façade, never from a submodule →
@@ -435,7 +435,7 @@ non-conforming endpoint → the table below.
 
 `S3Client.object_copy` copies with the canned ACL it is given, else with the source's group canned
 ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the active transaction
-(its ACL sidecar), so `_obj_copy` hands it to the copy.
+(its ACL sidecar), so `_copy_with_acl` hands it to the copy.
 
 | Situation | ACL / behavior |
 | -- | -- |
@@ -445,16 +445,16 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Bucket creation | `bucket_acl` from construction. |
 | History and lock objects | `private` when a `default_acl` is set; no ACL under `NO_ACL`, and `bucket-owner-full-control` under that default, since a bucket that enforces bucket-owner ownership refuses every other ACL. |
 | Copy in a transaction | The ACL the sidecar recorded for the source wins and is recorded for the destination; covers `_backup`, the staged metadata copy, commit of a PUT footmark, and `copy`. |
-| Copy without a sidecar entry | Outside a transaction, or for a key not written in it, the copy carries the source's group grants as one canned ACL. |
+| Copy without a sidecar entry | Outside a transaction, for a key not written in it, or for one whose entry a failed copy or rewrite dropped, the copy carries the source's group grants as one canned ACL. |
 | Group-grant mapping | The broadest canned ACL the grants make up, in any order: AllUsers WRITE → `public-read-write`, else AllUsers READ → `public-read`, else AuthenticatedUsers READ → `authenticated-read`. |
 | Other grants | Not carried by a copy without a sidecar entry → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
 | Sidecar on delete | A single-key delete in the transaction, such as of a staged write's footmark a `delete` drops or of a failed staging copy's footmark, drops its entry. |
-| Sidecar after footmark removal | The batched footmark removal of commit, discard, and forget may leave the entries until the next transaction begins. |
+| Sidecar after footmark removal | The batched footmark removal of discard and forget may leave the entries until the next transaction begins. |
 | Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
-| Sidecar after a failed copy | A copy that fails otherwise, or is interrupted, drops the destination's entry, since it may have landed; commit then copies the destination with its group grants → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise, or is interrupted, drops the key's entry for the same reason; one without `acl` keeps it. |
+| Sidecar after a failed copy | A copy that fails otherwise, or is interrupted, drops the destination's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise after its source HEAD, or is interrupted there, drops the key's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
 | Probe refused | Any 403 is final and not retried → `StorageException`. |
@@ -477,37 +477,39 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | KMS key policy | A key policy that refuses the copy → `StorageException`. |
 | KMS encryption context | Not carried over → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Storage class | A `StorageClass` other than `STANDARD` and the archive classes is passed again; otherwise none is sent and the copy takes the endpoint's default class (`STANDARD` on AWS). |
-| Archive classes | `GLACIER` and `DEEP_ARCHIVE` are not passed, so no copy lands archived. |
+| Archive classes | `GLACIER` and `DEEP_ARCHIVE`; with none sent, no copy lands archived. |
 | Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source's ETag changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites), passes the guard → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Copy after a kept-ETag change | The copy carries the storage headers its HEAD read; below 5 GiB the source's current user metadata and content headers, at or above 5 GiB the HEAD's. |
+| Kept-ETag storage headers | After a source change that keeps the ETag, a copy carries the storage headers its HEAD read. |
+| Kept-ETag single copy | The single copy carries the source's current user metadata and content headers. |
+| Kept-ETag multipart copy | The multipart copy carries the user metadata and content headers its HEAD read. |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
-| Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
+| Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Destination | A copy onto another key is not conditional: it replaces whatever the destination holds. |
 | Incomplete HEAD | A HEAD without an ETag or content length → `StorageException` before the copy writes anything; staging steps already taken → [Lifecycle](#lifecycle). |
-| Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged unless its response was lost (Lost copy response); a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
-| Copy failure | Any other error before the copy completes → `StorageException` with the destination unchanged unless its response was lost (Lost copy response). |
-| Lost copy response | A single copy that lands while its response is lost, then fails on botocore's resend, a 412 from a source changed meanwhile included, raises with the destination holding the source version the HEAD read → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Condition failure | A refused source condition (412) on `copy`, `move`, or a transaction copy → `StorageException` naming the changed source, with the destination unchanged unless the copy landed before a lost response, as below; a rewrite's → [S3 metadata rewrites](#s3-metadata-rewrites). |
+| Copy failure | Any other error before the copy completes → `StorageException` with the destination unchanged; a multipart completion that landed unproven → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Lost copy response | A single copy whose response is lost and whose resend fails, a 412 included → `StorageException`, though the copy may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | SSE-C | A copy of an SSE-C object → `StorageException`; the HEAD carries no customer key. |
 | Large objects | At or above 5 GiB, the single-request copy limit, the copy is a multipart copy of serial ranges. |
 | Large-object ranges | 256 MiB; the last range holds the remainder. |
-| Part limit | A source that would need more than S3's 10,000 parts of 256 MiB is copied in ranges of its size divided by 10,000, rounded up. |
-| Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
+| Part limit | A source that would need more than S3's 10,000 parts of the default range size is copied in ranges of its size divided by 10,000, rounded up. |
+| Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, keys lowercased as a rewrite's are → [S3 metadata rewrites](#s3-metadata-rewrites), the new set on a rewrite) and the content headers. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging`, and writes them with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags off the header | No tags go on `CreateMultipartUpload`: with the user metadata and the content and storage headers they could pass S3's 8 KB of request headers. |
-| Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
-| Lost-completion permission | Telling a lost completion response from a failure needs `s3:ListMultipartUploadParts`; without it, every failed completion is aborted and raised. |
-| Large-object failure | A failure of a part or of the completion aborts the upload, unless the completion landed → `StorageException`. |
-| Lost completion response | A completion that fails landed when `ListParts` answers `NoSuchUpload` for its upload and a HEAD of the destination then shows the multipart ETag its parts make and the metadata it was given: it is not aborted and the tags are written, as on success → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Pending upload after a failed completion | An upload `ListParts` still lists has not landed, even when the destination already holds the same ETag and metadata, as after an earlier identical copy or an ACL-only rewrite: it is aborted and raised. |
-| Completion of an aborted upload | Any other failed completion, an upload another client or a lifecycle rule aborted included, is aborted and raised, so a `move` keeps its source. |
-| Failed abort | An abort that fails is logged as a warning; the original error is raised and the incomplete upload stays until a bucket lifecycle rule removes it. |
+| Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags. |
+| Lost-completion permission | Telling a lost completion response from a failure needs `s3:ListMultipartUploadParts`; without it, no failed completion counts as landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large-object failure | A failure of a part, or a completion not shown to have landed, an upload another client or a lifecycle rule aborted included, aborts the upload → `StorageException`, so a `move` keeps its source. |
+| Lost completion response | A failed completion is shown to have landed when `ListParts` answers `NoSuchUpload` for its upload and a HEAD of the destination then shows the multipart ETag its parts make and the metadata it was given → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Landed completion | A completion shown to have landed is not aborted, and the tags are written, as on success. |
+| Pending upload after a failed completion | An upload `ListParts` still lists has not landed, even when the destination already holds the same ETag and metadata, as after an earlier identical copy or an ACL-only rewrite. |
+| Failed abort | An abort that fails is logged as a warning, and the incomplete upload stays until a bucket lifecycle rule removes it → [ROADMAP.md](ROADMAP.md#known-deviations); the part or completion failure still → `StorageException`. |
 | Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |
-| Rewrite retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags. |
+| Rewrite retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Copy retry after a late tag failure | A retried `copy` or `move` reads its source again. |
 | Late tag failure while staging | Handled as a failed staging copy → [Lifecycle](#lifecycle). |
 | Late tag failure on a staged object | The staged copy a metadata change rewrites, or a staged `copy` or `move` destination kept → [Lifecycle](#lifecycle), stays untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -532,11 +534,12 @@ the object onto itself with `MetadataDirective="REPLACE"`; source HEAD → [S3 c
 | Tags | Kept → [S3 copies](#s3-copies). |
 | Read guard | The source guard → [S3 copies](#s3-copies). |
 | Write guard | `IfMatch` with the HEAD's ETag on the single copy and on the multipart completion fails the write, on an endpoint that enforces it, if the object changed during the copy → [S3 conditional writes](#s3-conditional-writes). |
-| Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged. |
+| Condition failure | A refused condition (412) → `StorageException` with the metadata unchanged, unless the rewrite landed before a lost response, as below. |
+| Lost rewrite response | A single copy that landed with its response lost and whose resend failed, a 412 included, or a multipart completion landed unproven → `StorageException` with the new metadata stored → [ROADMAP.md](ROADMAP.md#known-deviations); a completion shown to have landed succeeds → [S3 copies](#s3-copies). |
 | Kept ETag | A rewrite that changes only metadata can keep the ETag, so it need not trip the condition → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Over the size limit | When the merge in `add_metadata` exceeds the S3 user-metadata limit (`MetadataTooLarge`), the existing keys are dropped and only the new entries are written in one rewrite, with a warning. |
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
-| Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged, except a failed late tag write → [S3 copies](#s3-copies). |
+| Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged, except after a lost response, as above, or a failed late tag write → [S3 copies](#s3-copies). |
 | Large objects | The rewrite's single or multipart copy, and the threshold between them → [S3 copies](#s3-copies). |
 | Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 

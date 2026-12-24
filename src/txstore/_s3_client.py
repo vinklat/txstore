@@ -24,7 +24,6 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
-from urllib.parse import quote, urlencode
 
 import botocore.session
 from boto3.s3.transfer import TransferConfig
@@ -75,11 +74,6 @@ LARGE_OBJECT_THRESHOLD = 5 * GIB
 MULTIPART_COPY_PART_SIZE = 256 * MIB
 # Most parts S3 accepts in one multipart upload.
 MULTIPART_MAX_PARTS = 10_000
-# Longest encoded tag set a multipart copy sends as the `Tagging` header. S3 caps all request
-# headers at 8 KB; 2 KiB is a conservative share of it that leaves room for up to 2 KB of user
-# metadata, the content and storage headers, and the signature. A longer set is written after the
-# completion.
-MULTIPART_TAGGING_HEADER_MAX = 2 * KIB
 
 _TIMEOUT_S = 60
 _POOL_SIZE = 10
@@ -654,17 +648,12 @@ class S3Client:
         """Copy large `src` to `dst_key` in its bucket, yielding the request that completes it.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a single
-        copy keeps, the source's tags included, read with one more request; tags that encode to
-        more than `MULTIPART_TAGGING_HEADER_MAX` are written once the block exits instead
-        → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the block,
-        with any condition it needs; a failure of the parts or of that completion aborts it.
+        copy keeps; the source's tags, read with one more request, are written once the block
+        exits → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the
+        block, with any condition it needs; a failure of the parts or of that completion aborts it.
         """
         create = _replace_args(src, metadata)
         tags = self._tag_set(src)
-        tagging = urlencode([(tag["Key"], tag["Value"]) for tag in tags], quote_via=quote)
-        late_tags = tags if len(tagging) > MULTIPART_TAGGING_HEADER_MAX else []
-        if tags and not late_tags:
-            create["Tagging"] = tagging
         upload_id = self._client.create_multipart_upload(Bucket=src.bucket, Key=dst_key, **create)[
             "UploadId"
         ]
@@ -686,10 +675,12 @@ class S3Client:
                     "Abort of multipart copy %s/%s failed: %s", src.bucket, dst_key, abort_exc
                 )
             raise
-        if late_tags:
-            # After the completion, so nothing is left to abort if it fails.
+        if tags:
+            # Not a `Tagging` header: with the metadata and the content and storage headers it
+            # can pass S3's 8 KB of request headers. After the completion, so nothing is left to
+            # abort if it fails.
             self._client.put_object_tagging(
-                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": late_tags}
+                Bucket=src.bucket, Key=dst_key, Tagging={"TagSet": tags}
             )
 
     def _copy_parts(

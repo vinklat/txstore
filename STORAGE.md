@@ -490,8 +490,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Part limit | A source that would need more than S3's 10,000 parts of 256 MiB is copied in ranges of its size divided by 10,000, rounded up. |
 | Large-object metadata | A multipart upload starts empty, so it is given the user metadata (the source's on a copy, the new set on a rewrite) and the content headers. |
 | Large-object checksum | The multipart copy sends no `ChecksumAlgorithm` → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging` and passes them on `CreateMultipartUpload` when they encode to 2 KiB or less → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Long tag sets | Tags that encode to more than 2 KiB, which with the user metadata could pass S3's 8 KB of request headers, are written with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging`, and writes them with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Tags off the header | No tags go on `CreateMultipartUpload`: with the user metadata and the content and storage headers they could pass S3's 8 KB of request headers. |
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
 | Large-object failure | A failure of a part or of the completion aborts the upload → `StorageException`. |
 | Failed abort | An abort that fails is logged as a warning; the original error is raised and the incomplete upload stays until a bucket lifecycle rule removes it. |

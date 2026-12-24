@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 import pytest
 from botocore.exceptions import ClientError
@@ -725,10 +725,10 @@ def test_large_object_rewrite_keeps_tags(
     client._client.put_object(
         Bucket=bucket, Key="big", Body=b"x" * 10, Tagging=urlencode(_TAGS if tagged else [])
     )
-    creates = _spy(monkeypatch, client, "create_multipart_upload")
+    tag_writes = _spy(monkeypatch, client, "put_object_tagging")
     _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
     assert _tags(client, bucket, "big") == (_TAGS if tagged else [])
-    assert ("Tagging" in creates[0]) is tagged
+    assert len(tag_writes) == tagged
 
 
 # Ten tags of 256 two-byte characters: 15,399 bytes encoded, over S3's 8 KB request headers.
@@ -750,17 +750,15 @@ def _tag(client: S3Client, bucket: str, key: str, tags: list[tuple[str, str]]) -
 
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
 @pytest.mark.parametrize(
-    ("tags", "in_header"),
-    [pytest.param(_TAGS, True, id="short"), pytest.param(_LONG_TAGS, False, id="long")],
+    "tags", [pytest.param(_TAGS, id="short"), pytest.param(_LONG_TAGS, id="long")]
 )
-def test_multipart_copy_writes_tags_over_the_header_budget_after_the_completion(
+def test_multipart_copy_writes_the_tags_after_the_completion(
     client: S3Client,
     bucket: str,
     monkeypatch: pytest.MonkeyPatch,
     op: _LargeOp,
     key: str,
     tags: list[tuple[str, str]],
-    in_header: bool,
 ) -> None:
     """moto takes any header size, so the request that carried the tags is checked."""
     _large_object(client, bucket, monkeypatch)
@@ -769,33 +767,8 @@ def test_multipart_copy_writes_tags_over_the_header_budget_after_the_completion(
     tag_writes = _spy(monkeypatch, client, "put_object_tagging")
     op(client, bucket)
     assert _tags(client, bucket, key) == tags
-    assert ("Tagging" in creates[0]) is in_header
-    assert [call["Key"] for call in tag_writes] == ([] if in_header else [key])
-
-
-@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
-@pytest.mark.parametrize(
-    ("over", "in_header"),
-    [pytest.param(0, True, id="at-budget"), pytest.param(1, False, id="one-over")],
-)
-def test_a_tag_set_at_the_header_budget_still_goes_in_the_header(
-    client: S3Client,
-    bucket: str,
-    monkeypatch: pytest.MonkeyPatch,
-    op: _LargeOp,
-    key: str,
-    over: int,
-    in_header: bool,
-) -> None:
-    """The budget is inclusive: only a set encoding to more than it is written late."""
-    _large_object(client, bucket, monkeypatch)
-    _tag(client, bucket, "big", _TAGS)
-    encoded = len(urlencode(_TAGS, quote_via=quote))
-    monkeypatch.setattr(_s3_client, "MULTIPART_TAGGING_HEADER_MAX", encoded - over)
-    creates = _spy(monkeypatch, client, "create_multipart_upload")
-    op(client, bucket)
-    assert ("Tagging" in creates[0]) is in_header
-    assert _tags(client, bucket, key) == _TAGS
+    assert "Tagging" not in creates[0]
+    assert [call["Key"] for call in tag_writes] == [key]
 
 
 @pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)

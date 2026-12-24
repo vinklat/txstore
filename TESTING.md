@@ -74,8 +74,8 @@ not copied here.
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
 | S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, tags, and the canned ACL kept; on the metadata rewrite: content and storage headers, storage class, and the canned ACL kept → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 untagged rewrite | A multipart metadata rewrite of an untagged source sends no `Tagging` → [STORAGE.md](STORAGE.md#s3-copies). |
-| S3 long tag sets | On the multipart copy and rewrite: tags within the header budget, one encoding to exactly it included, sent on `CreateMultipartUpload`, and longer ones written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 untagged rewrite | A multipart metadata rewrite of an untagged source writes no tags → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 multipart tags | On the multipart copy and rewrite: no `Tagging` on `CreateMultipartUpload`, and the tags, a set over S3's 8 KB encoded included, written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure | On the multipart copy and rewrite: a failed late tag write raised with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure ACL | In a transaction, a `copy` onto a staged public-read destination and an `add_metadata` with `acl` whose late tag write fails: commit applies the ACL the write landed with → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |

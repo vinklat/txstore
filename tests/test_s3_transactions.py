@@ -290,7 +290,7 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
     assert not is_public(storage, "a.txt")
 
 
-# Ten tags of 256 two-byte characters: over the multipart tag header budget, so written late.
+# Ten tags of 256 two-byte characters, the longest set S3 takes.
 _LONG_TAGS: list[Any] = [{"Key": f"k{i}", "Value": "é" * 256} for i in range(10)]
 
 
@@ -299,7 +299,7 @@ def _stage_public_with_failing_late_tags(
 ) -> str:
     """Stage ``pub.bin`` public-read and make every copy multipart, failing its late tag write.
 
-    `tagged` is the path given tags over the header budget, the staged ``pub.bin`` when None;
+    `tagged` is the path given tags, the staged ``pub.bin`` when None;
     returns the staged footmark's key.
     """
     client = storage._s3_client._client

@@ -25,6 +25,10 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   nothing staged → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - An exception in the body discards the staged footmarks and re-raises unchanged; a failing discard
   is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard).
+- A BACKUP, a staged metadata copy, or a copy to a new destination PUT footmark goes through
+  `_copy_to_new_footmark`, which deletes the footmark if the copy fails or is interrupted after it
+  wrote, so a retry copies again; a failed delete is logged. `_copy_existing` first probes the
+  destination and keeps a PUT footmark already staged → [STORAGE.md](../../STORAGE.md#lifecycle).
 - A metadata verb on a DELETE-marked object raises and stages nothing; `_stage_for_metadata_change`
   checks the marker first → [STORAGE.md](../../STORAGE.md#footmarks).
 - Commit leaves the footmarks in place: they are what revert uses to restore originals. Retention

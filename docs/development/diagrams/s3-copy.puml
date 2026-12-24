@@ -28,6 +28,7 @@ else the copy, a part, or the completion fails
   S3Client --> StorageS3 : error
   StorageS3 -> StorageS3 : a 412 → OSError (changed during copy); either wrapped by the copying step
 else PutObjectTagging fails
-  S3Client --> StorageS3 : error, the destination left untagged
+  S3Client --> StorageS3 : S3LateTagError carrying the canned ACL, the destination left untagged
+  StorageS3 -> StorageS3 : in a transaction, record that ACL for dst as a success does; re-raise
 end
 @enduml

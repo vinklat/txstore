@@ -1294,6 +1294,29 @@ def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
     assert client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
 
 
+@pytest.mark.parametrize("large", [False, True], ids=["single", "multipart"])
+def test_copy_onto_itself_sends_no_copy_and_keeps_the_tags(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool
+) -> None:
+    """S3 refuses a plain copy onto itself, and a large one would rewrite the object."""
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x")
+    boto = storage._s3_client._client
+    tags: list[Any] = [{"Key": "k", "Value": "v"}]
+    boto.put_object_tagging(Bucket=storage.bucket, Key="a.txt", Tagging={"TagSet": tags})
+
+    with (
+        patch.object(boto, "copy_object") as single,
+        patch.object(boto, "create_multipart_upload") as multipart,
+    ):
+        storage.copy("a.txt", "a.txt")
+
+    single.assert_not_called()
+    multipart.assert_not_called()
+    assert boto.get_object_tagging(Bucket=storage.bucket, Key="a.txt")["TagSet"] == tags
+
+
 @pytest.mark.parametrize(("call", "source_kept"), _COPY_VERBS_SOURCE_KEPT)
 @pytest.mark.parametrize(
     ("large", "copied"),

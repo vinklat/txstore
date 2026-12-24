@@ -474,6 +474,29 @@ def test_move_onto_itself_keeps_the_object(
     assert peer.get("f.txt") == b"data"
 
 
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["direct", "staged"])
+def test_copy_onto_itself_keeps_the_object(
+    storage: TxnStorage, peer: TxnStorage, in_transaction: bool
+) -> None:
+    """A copy onto itself writes nothing, staged or not."""
+    storage.put("f.txt", b"data")
+    if in_transaction:
+        storage.transaction_begin()
+    with patch.object(storage, "_obj_copy") as copy:
+        storage.copy("f.txt", "f.txt")
+    copy.assert_not_called()
+    if in_transaction:
+        storage.transaction_commit()
+
+    assert peer.get("f.txt") == b"data"
+
+
+def test_copy_of_a_missing_object_onto_itself_raises(storage: TxnStorage) -> None:
+    """The source check runs before the no-op."""
+    with pytest.raises(StorageNotFoundException):
+        storage.copy("gone.txt", "gone.txt")
+
+
 def test_recorded_transaction_counts_only_its_public_write(storage: TxnStorage) -> None:
     """History reads and writes are not user I/O → STORAGE.md#storage-abi."""
     for _ in range(2):  # the first finds no history, the second reads and rewrites it

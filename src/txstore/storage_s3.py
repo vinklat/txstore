@@ -740,6 +740,8 @@ class StorageS3(FootmarkMixin, Storage):
     def copy(self, path_src: str, path_dst: str) -> None:
         """Copy an object within the bucket, with its canned ACL.
 
+        Copying a key onto itself is a no-op → [STORAGE.md](STORAGE.md#storage-abi).
+
         Raises:
             StorageNotFoundException: If `path_src` does not exist.
         """

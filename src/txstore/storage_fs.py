@@ -630,7 +630,8 @@ class StorageFS(FootmarkMixin, Storage):
         """Copy `path_src` to `path_dst` within the storage.
 
         A missing parent of `path_dst` is created after the source check when the instance
-        `auto_mkdir` is set, as for `put` → [STORAGE.md](STORAGE.md#storage-abi).
+        `auto_mkdir` is set, as for `put` → [STORAGE.md](STORAGE.md#storage-abi). Paths that
+        name one file make it a no-op.
 
         Raises:
             StorageException: If `path_dst` is reserved, the root, or a directory

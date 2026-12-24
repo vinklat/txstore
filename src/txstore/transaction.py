@@ -311,7 +311,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
 
         An alias or a hard link counts; a missing one → False. Defaults to False, since S3 keys
-        have no aliases; `_is_self_move` handles equal keys itself.
+        have no aliases; `_names_one_object` handles equal keys itself.
         """
         del full_a, full_b
         return False
@@ -660,6 +660,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _copy_object(self, src_rel: str, dst_rel: str) -> None:
         """Copy `src_rel` to `dst_rel`, both as the active transaction sees them.
 
+        Onto itself a no-op → `_names_one_object`: a large S3 copy would rewrite the object,
+        and lose its tags for good if the late tag write failed.
+
         Args:
             src_rel: Relative source path.
             dst_rel: Relative destination path.
@@ -673,6 +676,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(dst_rel)
         self._obj_check_transfer("copy", src_rel, dst_rel)
         src_full = self._existing_source(src_rel)
+        if self._names_one_object(src_rel, dst_rel):
+            return
         self._copy_existing(src_rel, src_full, dst_rel)
 
     def _copy_existing(self, src_rel: str, src_full: str, dst_rel: str) -> None:
@@ -693,7 +698,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _move_object(self, src_rel: str, dst_rel: str) -> None:
         """Move `src_rel` to `dst_rel`, both as the active transaction sees them.
 
-        Onto itself a no-op → `_is_self_move`. Outside a transaction `_obj_rename` may rename
+        Onto itself a no-op → `_names_one_object`. Outside a transaction `_obj_rename` may rename
         natively; otherwise this is `_copy_object` then `_stage_delete`, so both legs are tracked
         with footmarks.
 
@@ -710,7 +715,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(dst_rel)
         self._obj_check_transfer("move", src_rel, dst_rel)
         src_full = self._existing_source(src_rel)
-        if self._is_self_move(src_rel, dst_rel):
+        if self._names_one_object(src_rel, dst_rel):
             return
         renamed = False
         if not self.in_transaction():
@@ -724,13 +729,13 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # A move removes its source whichever way it ran → metrics.py.
         self.metrics.delete_objects_inc()
 
-    def _is_self_move(self, src_rel: str, dst_rel: str) -> bool:
-        """Return True iff `src_rel` and `dst_rel` name one object, so `move` is a no-op.
+    def _names_one_object(self, src_rel: str, dst_rel: str) -> bool:
+        """Return True iff `src_rel` and `dst_rel` name one object, so `copy` or `move` is a no-op.
 
         Copy-then-delete onto itself would stage a DELETE over the copy and lose the object
         on commit → [STORAGE.md](STORAGE.md#storage-abi). Inside a transaction the two must
         name one object as it sees them: a staged write on one alias, or a staged delete of
-        the destination, makes the move real.
+        the destination, makes the copy or move real.
         """
         src_full = self._obj_full(src_rel)
         dst_full = self._obj_full(dst_rel)

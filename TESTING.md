@@ -52,6 +52,7 @@ not copied here.
 | -- | -- |
 | Storage backends | Shared `Storage` contract, backend-specific behavior, the error mapping of every library failure with its metric, and the transaction lifecycle (begin, commit, discard, revert, staged metadata) where supported, including a primitive failing mid-commit, mid-revert, mid-discard, and mid-staging. |
 | Failed staging copy | A BACKUP, staged metadata copy, or new copy destination failing or interrupted after it wrote: no footmark left, and a retry and commit succeed; a destination already staged kept; a failed removal logged → [STORAGE.md](STORAGE.md#lifecycle). |
+| Copy onto itself | On every backend, in and out of a transaction: nothing copied and the object kept; a missing source still refused; on S3 a tagged large object sending no copy and keeping its tags → [STORAGE.md](STORAGE.md#storage-abi). |
 | Stream reads | A failure while a `get_stream` body is read, and seeking where the backend seeks → [STORAGE.md](STORAGE.md#storage-abi). |
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |

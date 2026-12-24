@@ -851,17 +851,26 @@ def test_a_completion_failure_whose_head_fails_aborts(
     """A HEAD that cannot tell counts as not landed, so the upload is aborted as before."""
     _large_object(client, bucket, monkeypatch)
     boom = client_error("500", op="CompleteMultipartUpload")
+    heads: list[object] = []
+
+    def head(**kwargs: object) -> None:
+        heads.append(kwargs)
+        raise head_failure
 
     with monkeypatch.context() as m:
 
         def failing(**_: object) -> None:
-            m.setattr(client._client, "head_object", _raising(head_failure))
+            # The upload reads as gone, so only the HEAD can tell whether it landed.
+            gone = client_error("NoSuchUpload", 404, op="ListParts")
+            m.setattr(client._client, "list_parts", _raising(gone))
+            m.setattr(client._client, "head_object", head)
             raise boom
 
         m.setattr(client._client, "complete_multipart_upload", failing)
         with pytest.raises(ClientError) as info:
             op(client, bucket)
     assert info.value is boom
+    assert len(heads) == 1
     _assert_untouched(client, bucket)
 
 
@@ -966,6 +975,48 @@ def test_a_gone_upload_whose_part_etags_are_not_md5s_has_not_landed(
     monkeypatch.setattr(client._client, "head_object", lambda **_: {"Metadata": {"a": "1"}})
     parts: list[Any] = [{"PartNumber": 1, "ETag": '"not-hex"'}]
     assert not client._completion_landed("b", "k", "upload", parts, {"a": "1"})
+
+
+def test_an_acl_only_rewrite_of_an_upload_aborted_elsewhere_raises(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The metadata is unchanged, so only the ETag tells the old object from the upload."""
+    _large_object(client, bucket, monkeypatch)
+    _abort_then_complete(client, monkeypatch)
+    with pytest.raises(ClientError, match="CompleteMultipartUpload"):
+        _rewrite(client, bucket, "big", dict, acl="public-read")
+    assert not grants_all_users_read(client.object_get_acl(bucket, "big"))
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+@pytest.mark.parametrize(
+    "list_failure",
+    [
+        pytest.param(client_error("AccessDenied", 403, op="ListParts"), id="refused"),
+        pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="lost"),
+    ],
+)
+def test_a_failed_completion_whose_list_parts_fails_raises(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    list_failure: Exception,
+) -> None:
+    """Without ``ListParts`` no upload can be shown gone, so even one that landed raises."""
+    _large_object(client, bucket, monkeypatch)
+    real = client._client.complete_multipart_upload
+    boom = client_error("500", op="CompleteMultipartUpload")
+
+    def landed_then_failing(**kwargs: Any) -> None:
+        real(**kwargs)
+        raise boom
+
+    monkeypatch.setattr(client._client, "complete_multipart_upload", landed_then_failing)
+    monkeypatch.setattr(client._client, "list_parts", _raising(list_failure))
+    with pytest.raises(ClientError) as info:
+        op(client, bucket)
+    assert info.value is boom
 
 
 # Each large-object operation with the key it writes and the tags a retry after a failed late tag

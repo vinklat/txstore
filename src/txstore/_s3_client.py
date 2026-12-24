@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
 
@@ -601,9 +600,13 @@ class S3Client:
                 Bucket=bucket, Key=dst_key, **_source_args(src), **_resent_args(src)
             )
         else:
-            with self._multipart_copy(src, dst_key, src.metadata) as complete:
-                # Unconditional: only the source is guarded, so the copy replaces `dst_key`.
-                self._client.complete_multipart_upload(**complete)
+            # Unconditional: only the source is guarded, so the copy replaces `dst_key`.
+            self._multipart_copy(
+                src,
+                dst_key,
+                src.metadata,
+                lambda request: self._client.complete_multipart_upload(**request),
+            )
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -641,12 +644,16 @@ class S3Client:
                 src.etag,
             )
             return
-        with self._multipart_copy(src, src.key, metadata) as complete:
-            # `IfMatch` keeps a write that lands on the object after the last part.
-            if_match(
-                lambda etag: self._client.complete_multipart_upload(**complete, IfMatch=etag),
+        # `IfMatch` keeps a write that lands on the object after the last part.
+        self._multipart_copy(
+            src,
+            src.key,
+            metadata,
+            lambda request: if_match(
+                lambda etag: self._client.complete_multipart_upload(**request, IfMatch=etag),
                 src.etag,
-            )
+            ),
+        )
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -654,16 +661,19 @@ class S3Client:
             self._client.get_object_tagging(Bucket=src.bucket, Key=src.key).get("TagSet", [])
         )
 
-    @contextmanager
     def _multipart_copy(
-        self, src: CopySource, dst_key: str, metadata: Mapping[str, str]
-    ) -> Iterator[_CompleteArgs]:
-        """Copy large `src` to `dst_key` in its bucket, yielding the request that completes it.
+        self,
+        src: CopySource,
+        dst_key: str,
+        metadata: Mapping[str, str],
+        complete: Callable[[_CompleteArgs], object],
+    ) -> None:
+        """Copy large `src` to `dst_key` in its bucket, `complete` sending the completion.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a single
-        copy keeps; the source's tags, read with one more request, are written once the block
-        exits → [STORAGE.md](STORAGE.md#s3-copies). The caller completes the upload inside the
-        block, with any condition it needs; a failure of the parts or of that completion aborts it.
+        copy keeps; the source's tags, read with one more request, are written once `complete`
+        returns → [STORAGE.md](STORAGE.md#s3-copies). `complete` adds any condition the caller
+        needs; a failure of the parts or of `complete` aborts the upload.
 
         Raises:
             S3LateTagError: If the tag write after the completion fails.
@@ -675,12 +685,14 @@ class S3Client:
         ]
         try:
             parts = self._copy_parts(src, dst_key, upload_id)
-            yield {
-                "Bucket": src.bucket,
-                "Key": dst_key,
-                "UploadId": upload_id,
-                "MultipartUpload": {"Parts": parts},
-            }
+            complete(
+                {
+                    "Bucket": src.bucket,
+                    "Key": dst_key,
+                    "UploadId": upload_id,
+                    "MultipartUpload": {"Parts": parts},
+                }
+            )
         except BaseException:
             try:
                 self._client.abort_multipart_upload(

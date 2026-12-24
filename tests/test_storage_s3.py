@@ -1708,15 +1708,23 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             None,
             id="delete",
         ),
+        # `copy` prepares its source before copying, so both calls are failure points.
         pytest.param(
-            "object_copy",
+            "object_copy_source",
+            lambda s: s.copy("a.txt", "b.txt"),
+            "Failed to copy a.txt -> b.txt",
+            None,
+            id="copy-head",
+        ),
+        pytest.param(
+            "object_copy_from",
             lambda s: s.copy("a.txt", "b.txt"),
             "Failed to copy a.txt -> b.txt",
             None,
             id="copy",
         ),
         pytest.param(
-            "object_copy",
+            "object_copy_from",
             lambda s: s.move("a.txt", "b.txt"),
             "Failed to copy a.txt -> b.txt",
             None,

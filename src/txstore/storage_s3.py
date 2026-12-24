@@ -309,17 +309,18 @@ class StorageS3(FootmarkMixin, Storage):
         """Copy `src_full` to `dst_full`, keeping the destination's sidecar entry in step.
 
         Inside a transaction the ACL recorded for the source wins and is recorded for the
-        destination, and any other failure drops the destination's entry; otherwise the copy
-        carries the source's group canned ACL → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        destination, and any failure after the source's HEAD drops the destination's entry;
+        otherwise the copy carries the source's group canned ACL
+        → [STORAGE.md](STORAGE.md#s3-acl-rules).
         """
         in_txn = self.in_transaction()
+        # Prepared before the handler: a failed HEAD or ACL read writes nothing, so the
+        # destination keeps its entry.
+        src = self._s3_client.object_copy_source(
+            self.bucket, src_full, self._acls.get(src_full) if in_txn else None
+        )
         try:
-            acl = self._s3_client.object_copy(
-                self.bucket,
-                src_full,
-                dst_full,
-                acl=self._acls.get(src_full) if in_txn else None,
-            )
+            acl = self._s3_client.object_copy_from(src, dst_full)
         except S3LateTagError as exc:
             # The copy landed, so its ACL is recorded as a success records it
             # → [STORAGE.md](STORAGE.md#s3-acl-rules).

@@ -433,9 +433,9 @@ non-conforming endpoint → the table below.
 
 ## S3 ACL rules
 
-`S3Client.object_copy` copies with the canned ACL it is given, else with the source's group canned
-ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the active transaction
-(its ACL sidecar), so `_copy_with_acl` hands it to the copy.
+`S3Client.object_copy_source` prepares a copy with the canned ACL it is given, else with the
+source's group canned ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the
+active transaction (its ACL sidecar), so `_copy_with_acl` hands it to the copy.
 
 | Situation | ACL / behavior |
 | -- | -- |
@@ -453,7 +453,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Sidecar on delete | A single-key delete in the transaction, such as of a staged write's footmark a `delete` drops or of a failed staging copy's footmark, drops its entry. |
 | Sidecar after footmark removal | The batched footmark removal of discard and forget may leave the entries until the next transaction begins. |
 | Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
-| Sidecar after a failed copy | A copy that fails otherwise, or is interrupted, drops the destination's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Sidecar after a failed copy | A copy that fails otherwise after its source HEAD, or is interrupted there, drops the destination's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise after its source HEAD, or is interrupted there, drops the key's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
@@ -467,7 +467,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 ## S3 copies
 
 `copy`, `move`, and every transaction copy (backup, staged metadata change, commit, revert) go
-through `S3Client.object_copy` in `txstore/_s3_client.py`, after one HEAD of the source that
+through `S3Client.object_copy_from` in `txstore/_s3_client.py`, after one HEAD of the source that
 supplies the ETag, size, user metadata, and headers; a metadata rewrite starts from the same HEAD.
 
 | Rule | Behavior |

@@ -68,9 +68,9 @@ def _hidden_keys(s: StorageS3) -> list[str]:
 
 
 def _copy_acls(storage: StorageS3) -> Any:
-    """Spy on `S3Client.object_copy`; each call's ``acl`` is the ACL the copy was made with."""
+    """Spy on `S3Client.object_copy_from`; each call's ``args`` are its source and destination."""
     return patch.object(
-        storage._s3_client, "object_copy", side_effect=storage._s3_client.object_copy
+        storage._s3_client, "object_copy_from", side_effect=storage._s3_client.object_copy_from
     )
 
 
@@ -87,7 +87,7 @@ def test_commit_copies_the_put_footmark_with_the_requested_acl(storage: StorageS
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
 def test_copy_in_a_transaction_uses_the_acl_recorded_for_the_staged_source(
@@ -99,7 +99,7 @@ def test_copy_in_a_transaction_uses_the_acl_recorded_for_the_staged_source(
     with _copy_acls(storage) as spy:
         storage.copy("b.txt", "c.txt")
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["authenticated-read"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["authenticated-read"]
 
 
 def test_copy_outside_a_transaction_derives_the_acl_from_the_source_grants(
@@ -110,7 +110,7 @@ def test_copy_outside_a_transaction_derives_the_acl_from_the_source_grants(
     with _copy_acls(storage) as spy:
         storage.copy("src.txt", "dst.txt")
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["public-read"]
     assert is_public(storage, "dst.txt")
 
 
@@ -176,7 +176,7 @@ def test_add_metadata_records_an_explicit_acl_for_commit(storage: StorageS3) -> 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
 def test_add_metadata_preserves_source_acl_without_explicit_acl(
@@ -201,7 +201,7 @@ def test_add_metadata_keeps_the_acl_a_staged_put_recorded(storage: StorageS3) ->
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
 @pytest.mark.parametrize("storage_class", ["GLACIER", "DEEP_ARCHIVE"])
@@ -339,7 +339,7 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
     assert storage.get("pub.bin") == b"PRIVATE"
     assert not is_public(storage, "pub.bin")
 
@@ -395,7 +395,7 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_recorded_for_its_sour
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    acls = {c.args[2]: c.kwargs["acl"] for c in spy.call_args_list}
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
     assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
 
 
@@ -426,7 +426,7 @@ def test_add_metadata_failing_its_late_tag_write_records_only_an_explicit_acl(
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [committed]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [committed]
     assert is_public(storage, "pub.bin") is public
 
 
@@ -454,7 +454,7 @@ def test_a_copy_interrupted_in_its_late_tag_write_drops_the_stale_acl(
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
     assert storage.get("pub.bin") == b"PRIVATE"
     assert not is_public(storage, "pub.bin")
 
@@ -474,7 +474,7 @@ def test_add_metadata_interrupted_in_its_late_tag_write_drops_the_stale_acl(
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
     assert not is_public(storage, "pub.bin")
 
 
@@ -493,6 +493,33 @@ def test_a_copy_failing_before_it_landed_drops_the_destination_acl(storage: Stor
     assert footmark not in storage._acls
     storage.transaction_commit()
     assert is_public(storage, "pub.bin")
+
+
+# The source is staged without an ACL, so its preparation reads the source's ACL too.
+@pytest.mark.parametrize("read", ["object_copy_source", "object_get_acl"])
+def test_a_copy_failing_its_source_read_keeps_the_destination_acl(
+    storage: StorageS3, read: str
+) -> None:
+    """A failed source HEAD or ACL read writes nothing, so commit still applies the staged ACL."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    unavailable = client_error("ServiceUnavailable", 503)
+
+    with (
+        patch.object(storage._s3_client, read, side_effect=unavailable),
+        pytest.raises(StorageException),
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert storage._acls[storage._obj_full(footmark)] == "bucket-owner-full-control"
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+    assert storage.get("pub.bin") == b"staged"
 
 
 def test_a_copy_refused_with_a_412_after_it_landed_drops_the_destination_acl(

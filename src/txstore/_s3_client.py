@@ -598,7 +598,15 @@ class S3Client:
         Returns:
             The canned ACL the copy was made with, or None when it carries none.
         """
-        src = self.object_copy_source(bucket, src_key, acl)
+        return self.object_copy_from(self.object_copy_source(bucket, src_key, acl), dst_key)
+
+    def object_copy_from(self, src: CopySource, dst_key: str) -> ObjectCannedACL | None:
+        """Copy the version of `src` its HEAD read to `dst_key` in its bucket, as `object_copy`.
+
+        Returns:
+            `src.write_acl`, the canned ACL the copy was made with.
+        """
+        bucket = src.bucket
         # Unconditional on `dst_key`: only the source is guarded, so either copy replaces it.
         if src.size < LARGE_OBJECT_THRESHOLD:
             # The default `COPY` directives keep the metadata, content headers, and tags.

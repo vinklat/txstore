@@ -3,15 +3,16 @@ participant StorageS3
 participant S3Client
 database Backend
 
-StorageS3 -> S3Client : object_copy(src, dst, acl)
+StorageS3 -> S3Client : object_copy_source(src, acl)
 S3Client -> Backend : HEAD src (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
 alt source read succeeds
   S3Client -> S3Client : CopySource
 else HEAD (no ETag or size → OSError) or ACL read fails
   S3Client --> StorageS3 : error, nothing written
-  StorageS3 -> StorageS3 : in a transaction, drop dst's sidecar entry; nothing below runs
+  StorageS3 -> StorageS3 : dst's sidecar entry kept; nothing below runs
 end
+StorageS3 -> S3Client : object_copy_from(CopySource, dst)
 alt size < 5 GiB
   S3Client -> Backend : CopyObject src → dst, storage headers, ACL, CopySourceIfMatch=ETag
 else size >= 5 GiB

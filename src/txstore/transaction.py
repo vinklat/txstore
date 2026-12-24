@@ -660,8 +660,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _copy_object(self, src_rel: str, dst_rel: str) -> None:
         """Copy `src_rel` to `dst_rel`, both as the active transaction sees them.
 
-        Onto itself a no-op → `_names_one_object`: a large S3 copy would rewrite the object,
-        and lose its tags for good if the late tag write failed.
+        Onto itself a no-op → `_names_one_object`: a backend's copy may rewrite the object, as a
+        large S3 copy does, losing its tags for good if its late tag write fails.
 
         Args:
             src_rel: Relative source path.

@@ -451,7 +451,7 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
 | Sidecar on delete | A single-key delete in the transaction, such as of a staged write's footmark a `delete` drops or of a failed staging copy's footmark, drops its entry. |
-| Sidecar after footmark removal | The batched footmark removal of commit, discard, and forget leaves the entries until the next transaction begins. |
+| Sidecar after footmark removal | The batched footmark removal of commit, discard, and forget may leave the entries until the next transaction begins. |
 | Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
 | Sidecar after a failed copy | A copy that fails otherwise, or is interrupted, drops the destination's entry, since it may have landed; commit then copies the destination with its group grants → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise, or is interrupted, drops the key's entry for the same reason; one without `acl` keeps it. |

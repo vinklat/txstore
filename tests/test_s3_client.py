@@ -9,11 +9,12 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.loaders import create_loader
 from helpers.s3 import client_error, patch_head, tag_write_failures
 
@@ -791,6 +792,69 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     assert info.value.__cause__ is failure
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
     assert _tags(client, bucket, key) == []
+
+
+# A completion response lost after it landed: botocore's retries exhausted, or a resent completion
+# refused once the first had replaced the ETag its `IfMatch` named.
+_LOST_COMPLETIONS = [
+    pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="lost"),
+    pytest.param(client_error("PreconditionFailed", 412, op="CompleteMultipartUpload"), id="412"),
+]
+
+
+@pytest.mark.parametrize(("op", "key"), _LARGE_TARGETS)
+@pytest.mark.parametrize("failure", _LOST_COMPLETIONS)
+def test_a_completion_that_landed_with_its_response_lost_writes_the_tags(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op: _LargeOp,
+    key: str,
+    failure: Exception,
+) -> None:
+    """The upload is gone, so it completed: aborting it and raising would drop the tags."""
+    _large_object(client, bucket, monkeypatch)
+    _tag(client, bucket, "big", _TAGS)
+    real = client._client.complete_multipart_upload
+
+    def landed_then_failing(**kwargs: Any) -> None:
+        real(**kwargs)
+        raise failure
+
+    monkeypatch.setattr(client._client, "complete_multipart_upload", landed_then_failing)
+    aborts = _spy(monkeypatch, client, "abort_multipart_upload")
+    with caplog.at_level(logging.WARNING):
+        op(client, bucket)
+    assert aborts == []
+    assert _tags(client, bucket, key) == _TAGS
+    assert "completed though its completion failed" in caplog.text
+
+
+@pytest.mark.parametrize("op", _LARGE_OPS)
+@pytest.mark.parametrize(
+    "probe_failure",
+    [
+        pytest.param(client_error("AccessDenied", 403, op="ListParts"), id="refused"),
+        pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="lost"),
+    ],
+)
+def test_a_completion_failure_whose_probe_fails_aborts(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    probe_failure: Exception,
+) -> None:
+    """A probe that cannot tell counts as not completed, so the upload is aborted as before."""
+    _large_object(client, bucket, monkeypatch)
+    boom = client_error("500", op="CompleteMultipartUpload")
+    monkeypatch.setattr(client._client, "complete_multipart_upload", _raising(boom))
+    monkeypatch.setattr(client._client, "list_parts", _raising(probe_failure))
+    with pytest.raises(ClientError) as info:
+        op(client, bucket)
+    assert info.value is boom
+    _assert_untouched(client, bucket)
 
 
 # Each large-object operation with the key it writes and the tags a retry after a failed late tag

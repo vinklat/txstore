@@ -498,7 +498,8 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Large-object tags | Before the upload, a multipart copy reads the source's tags with `GetObjectTagging`, and writes them with `PutObjectTagging` after the completion → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Tags off the header | No tags go on `CreateMultipartUpload`: with the user metadata and the content and storage headers they could pass S3's 8 KB of request headers. |
 | Large-object permissions | A multipart copy needs `s3:GetObjectTagging`, and `s3:PutObjectTagging` when the source has tags; a missing one → `StorageException`. |
-| Large-object failure | A failure of a part or of the completion aborts the upload → `StorageException`. |
+| Large-object failure | A failure of a part or of the completion aborts the upload, unless the completion landed → `StorageException`. |
+| Lost completion response | A completion that fails while its upload is gone, as `ListParts` answers with `NoSuchUpload`, landed: it is not aborted and the tags are written, as on success → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Failed abort | An abort that fails is logged as a warning; the original error is raised and the incomplete upload stays until a bucket lifecycle rule removes it. |
 | Late tag write failure | A `PutObjectTagging` after the completion that fails, with any backend error, a lost connection included → `StorageException`, with the copy's destination, or the rewritten object, left without tags. |
 | Late tag failure on a move | A `move` whose late tag write fails keeps its source. |

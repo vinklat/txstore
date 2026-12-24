@@ -78,6 +78,7 @@ not copied here.
 | S3 untagged rewrite | A multipart metadata rewrite of an untagged source writes no tags → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 multipart tags | On the multipart copy and rewrite: no `Tagging` on `CreateMultipartUpload`, and the tags, a set over S3's 8 KB encoded included, written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure | On the multipart copy and rewrite: a late tag write refused or losing its connection, raised chained with the object untagged → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 lost completion | On the multipart copy and rewrite: a completion that landed, then failed in transport or with a 412, neither aborted nor raised, with the tags written; one whose `ListParts` probe is refused or lost aborted and raised → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 late tag failure copy ACL | In a transaction, a `copy` onto a staged public-read destination, from a source with or without a recorded ACL, whose late tag write is refused or loses its connection: commit applies the ACL the copy landed with → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 late tag failure rewrite ACL | In a transaction, an `add_metadata` whose late tag write is refused or loses its connection: commit applies an explicit `acl`, and the recorded one without `acl` → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 late tag failure ACL outside a transaction | A late tag failure outside a transaction recording no entry → [STORAGE.md](STORAGE.md#s3-acl-rules). |

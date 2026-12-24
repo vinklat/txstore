@@ -673,7 +673,8 @@ class S3Client:
         A multipart upload starts empty, so it is given `metadata` and everything else a single
         copy keeps; the source's tags, read with one more request, are written once `complete`
         returns → [STORAGE.md](STORAGE.md#s3-copies). `complete` adds any condition the caller
-        needs; a failure of the parts or of `complete` aborts the upload.
+        needs; a failure of the parts or of `complete` aborts the upload, unless the upload is
+        gone, so the completion landed and only its response was lost.
 
         Raises:
             S3LateTagError: If the tag write after the completion fails.
@@ -685,14 +686,23 @@ class S3Client:
         ]
         try:
             parts = self._copy_parts(src, dst_key, upload_id)
-            complete(
-                {
-                    "Bucket": src.bucket,
-                    "Key": dst_key,
-                    "UploadId": upload_id,
-                    "MultipartUpload": {"Parts": parts},
-                }
-            )
+            try:
+                complete(
+                    {
+                        "Bucket": src.bucket,
+                        "Key": dst_key,
+                        "UploadId": upload_id,
+                        "MultipartUpload": {"Parts": parts},
+                    }
+                )
+            except S3_BACKEND_ERRORS:
+                if not self._upload_completed(src.bucket, dst_key, upload_id):
+                    raise
+                logger.warning(
+                    "Multipart copy %s/%s completed though its completion failed",
+                    src.bucket,
+                    dst_key,
+                )
         except BaseException:
             try:
                 self._client.abort_multipart_upload(
@@ -716,6 +726,20 @@ class S3Client:
                     f"S3 tag write to {src.bucket}/{dst_key} failed after its copy landed: {exc}",
                     src.write_acl,
                 ) from exc
+
+    def _upload_completed(self, bucket: str, key: str, upload_id: str) -> bool:
+        """Return True iff upload `upload_id` is gone, so a failed completion of it landed.
+
+        Nothing has aborted it yet, so ``NoSuchUpload`` means it completed; a probe that fails
+        otherwise counts as not completed → [STORAGE.md](STORAGE.md#s3-copies).
+        """
+        try:
+            self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)
+        except ClientError as exc:
+            return exc.response.get("Error", {}).get("Code") == "NoSuchUpload"
+        except S3_BACKEND_ERRORS:
+            return False
+        return False
 
     def _copy_parts(
         self, src: CopySource, dst_key: str, upload_id: str

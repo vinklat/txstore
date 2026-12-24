@@ -733,7 +733,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff `src_rel` and `dst_rel` name one object, so `copy` or `move` is a no-op.
 
         Copy-then-delete onto itself would stage a DELETE over the copy and lose the object
-        on commit → [STORAGE.md](STORAGE.md#storage-abi). Inside a transaction the two must
+        on commit → [STORAGE.md](STORAGE.md#storage-abi); a copy onto itself would rewrite it
+        for nothing → `_copy_object`. Inside a transaction the two must
         name one object as it sees them: a staged write on one alias, or a staged delete of
         the destination, makes the copy or move real.
         """

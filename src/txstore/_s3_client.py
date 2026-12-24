@@ -244,7 +244,7 @@ def _source_args(src: CopySource) -> _SourceArgs:
     return {"CopySource": {"Bucket": src.bucket, "Key": src.key}, "CopySourceIfMatch": src.etag}
 
 
-def _resent_args(src: CopySource) -> dict[str, Any]:
+def _copy_args(src: CopySource) -> dict[str, Any]:
     """Return what every copy resets and so passes again from `src`: storage headers and ACL."""
     return {**src.storage_headers, **_acl_args(src.write_acl)}
 
@@ -261,14 +261,14 @@ def _multipart_etag(parts: list[CompletedPartTypeDef]) -> str | None:
     return f'"{hashlib.md5(digests, usedforsecurity=False).hexdigest()}-{len(parts)}"'
 
 
-def _replace_args(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
-    """Return `metadata` and the `src` fields a ``REPLACE`` copy or multipart upload resends.
+def _new_object_args(src: CopySource, metadata: Mapping[str, str]) -> dict[str, Any]:
+    """Return `metadata` and the `src` fields of a write that starts its object anew.
 
-    Neither keeps the content headers either, so they are passed again on top of `_resent_args`
-    → [STORAGE.md](STORAGE.md#s3-copies). Tags are not included: a ``REPLACE`` copy keeps them
-    and `S3Client._multipart_copy` adds them.
+    A ``REPLACE`` copy and a multipart upload keep no content headers either, so they are passed
+    again on top of `_copy_args` → [STORAGE.md](STORAGE.md#s3-copies). Tags are not included: a
+    ``REPLACE`` copy keeps them and `S3Client._multipart_copy` adds them.
     """
-    return {"Metadata": dict(metadata), **src.content_headers, **_resent_args(src)}
+    return {"Metadata": dict(metadata), **src.content_headers, **_copy_args(src)}
 
 
 def _copy_part_size(size: int) -> int:
@@ -277,6 +277,7 @@ def _copy_part_size(size: int) -> int:
     `MULTIPART_COPY_PART_SIZE`, grown when the source would need more than
     `MULTIPART_MAX_PARTS` parts → [STORAGE.md](STORAGE.md#s3-copies).
     """
+    # ceil(size / MULTIPART_MAX_PARTS) in integers: a float is inexact past 2**53.
     return max(MULTIPART_COPY_PART_SIZE, -(-size // MULTIPART_MAX_PARTS))
 
 
@@ -598,13 +599,13 @@ class S3Client:
             The canned ACL the copy was made with, or None when it carries none.
         """
         src = self.object_copy_source(bucket, src_key, acl)
+        # Unconditional on `dst_key`: only the source is guarded, so either copy replaces it.
         if src.size < LARGE_OBJECT_THRESHOLD:
             # The default `COPY` directives keep the metadata, content headers, and tags.
             self._client.copy_object(
-                Bucket=bucket, Key=dst_key, **_source_args(src), **_resent_args(src)
+                Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_args(src)
             )
         else:
-            # Unconditional: only the source is guarded, so the copy replaces `dst_key`.
             self._multipart_copy(src, dst_key, src.metadata, if_match=None)
         return src.write_acl
 
@@ -625,7 +626,7 @@ class S3Client:
         carry `src.etag` as ``IfMatch``.
         """
         if src.size < LARGE_OBJECT_THRESHOLD:
-            replace = _replace_args(src, metadata)
+            rewrite_args = _new_object_args(src, metadata)
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
             # lands while the copy runs is not overwritten. Only `IfMatch` goes through
             # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
@@ -638,7 +639,7 @@ class S3Client:
                     **_source_args(src),
                     IfMatch=etag,
                     MetadataDirective="REPLACE",
-                    **replace,
+                    **rewrite_args,
                 ),
                 src.etag,
             )
@@ -672,11 +673,11 @@ class S3Client:
         Raises:
             S3LateTagError: If the tag write after the completion fails.
         """
-        create = _replace_args(src, metadata)
+        upload_args = _new_object_args(src, metadata)
         tags = self._tag_set(src)
-        upload_id = self._client.create_multipart_upload(Bucket=src.bucket, Key=dst_key, **create)[
-            "UploadId"
-        ]
+        upload_id = self._client.create_multipart_upload(
+            Bucket=src.bucket, Key=dst_key, **upload_args
+        )["UploadId"]
         try:
             parts = self._copy_parts(src, dst_key, upload_id)
             complete = functools.partial(

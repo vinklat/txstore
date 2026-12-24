@@ -294,27 +294,29 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
 _LONG_TAGS: list[Any] = [{"Key": f"k{i}", "Value": "é" * 256} for i in range(10)]
 
 
-def _stage_public_with_failing_late_tags(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, tagged: str | None, failure: Exception
-) -> str:
-    """Stage ``pub.bin`` public-read and make every copy multipart, its late tag write raising.
-
-    `tagged` is the path given tags, the staged ``pub.bin`` when None; `failure` is what the tag
-    write raises. Returns the staged footmark's key.
-    """
-    client = storage._s3_client._client
+def _stage_public(storage: StorageS3) -> str:
+    """Begin a transaction staging ``pub.bin`` public-read; return its footmark's key."""
     storage.transaction_begin()
     storage.put("pub.bin", b"public", acl="public-read")
     [footmark] = _hidden_keys(storage)
-    target = storage._obj_full(tagged or footmark)
-    client.put_object_tagging(Bucket=storage.bucket, Key=target, Tagging={"TagSet": _LONG_TAGS})
-    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    return storage._obj_full(footmark)
+
+
+def _tag_long(storage: StorageS3, key: str) -> None:
+    """Give the object at full `key` tags, so a multipart copy of it writes them late."""
+    storage._s3_client._client.put_object_tagging(
+        Bucket=storage.bucket, Key=key, Tagging={"TagSet": _LONG_TAGS}
+    )
+
+
+def _fail_late_tags(m: pytest.MonkeyPatch, storage: StorageS3, failure: Exception) -> None:
+    """Make every copy multipart, its late tag write raising `failure`."""
+    m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
 
     def refuse(**_: object) -> None:
         raise failure
 
-    monkeypatch.setattr(client, "put_object_tagging", refuse)
-    return storage._obj_full(footmark)
+    m.setattr(storage._s3_client._client, "put_object_tagging", refuse)
 
 
 @pytest.mark.parametrize("failure", tag_write_failures())
@@ -323,13 +325,14 @@ def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
 ) -> None:
     """The copy replaced the staged public bytes, so commit must not re-apply their ACL."""
     storage.put("private.bin", b"PRIVATE", acl="private")
-    footmark = _stage_public_with_failing_late_tags(storage, monkeypatch, "private.bin", failure)
-    with pytest.raises(StorageException):
-        storage.copy("private.bin", "pub.bin")
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default. The
-    # commit copy is then a single one, as moto reads its ACL back.
+    _tag_long(storage, storage._obj_full("private.bin"))
+    footmark = _stage_public(storage)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException):
+            storage.copy("private.bin", "pub.bin")
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
     storage._s3_client._client.put_object_acl(Bucket=storage.bucket, Key=footmark, ACL="private")
-    monkeypatch.undo()
 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
@@ -344,9 +347,12 @@ def test_add_metadata_failing_its_late_tag_write_records_its_explicit_acl(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     """The rewrite landed private, so commit must not widen it back to the staged public ACL."""
-    _stage_public_with_failing_late_tags(storage, monkeypatch, None, failure)
-    with pytest.raises(StorageException, match="Error writing metadata pub.bin"):
-        storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException, match="Error writing metadata pub.bin"):
+            storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()

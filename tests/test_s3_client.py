@@ -782,13 +782,9 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     key: str,
     failure: Exception,
 ) -> None:
-    """The completed copy or rewrite stays, without the tags; nothing is left to abort.
-
-    A retry reads its source again, which a rewrite left untagged.
-    """
+    """The completed copy or rewrite stays, without the tags; nothing is left to abort."""
     _large_object(client, bucket, monkeypatch)
     _tag(client, bucket, "big", _LONG_TAGS)
-    real_tag_write = client._client.put_object_tagging
     monkeypatch.setattr(client._client, "put_object_tagging", _raising(failure))
     with pytest.raises(S3LateTagError) as info:
         op(client, bucket)
@@ -796,11 +792,37 @@ def test_multipart_copy_raises_a_late_tag_write_failure_with_the_object_untagged
     assert client._client.list_multipart_uploads(Bucket=bucket).get("Uploads", []) == []
     assert _tags(client, bucket, key) == []
 
-    monkeypatch.setattr(client._client, "put_object_tagging", real_tag_write)
+
+# Each large-object operation with the key it writes and the tags a retry after a failed late tag
+# write gives it: a copy reads its tagged source again, a rewrite the object it left untagged.
+_LARGE_RETRIES = [
+    pytest.param(*op.values, key, tags, id=op.id)
+    for op, key, tags in zip(_LARGE_OPS, ("big", "dst"), ([], _LONG_TAGS), strict=True)
+]
+
+
+@pytest.mark.parametrize(("op", "key", "retried_tags"), _LARGE_RETRIES)
+def test_a_retry_after_a_late_tag_failure_reads_its_source_again(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    op: _LargeOp,
+    key: str,
+    retried_tags: list[tuple[str, str]],
+) -> None:
+    _large_object(client, bucket, monkeypatch)
+    _tag(client, bucket, "big", _LONG_TAGS)
+    denied = client_error("AccessDenied", 403, op="PutObjectTagging")
+    with monkeypatch.context() as m:
+        m.setattr(client._client, "put_object_tagging", _raising(denied))
+        with pytest.raises(S3LateTagError):
+            op(client, bucket)
     # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
     client._client.put_object_acl(Bucket=bucket, Key="big", ACL="private")
+
     op(client, bucket)
-    assert _tags(client, bucket, key) == ([] if key == "big" else _LONG_TAGS)
+
+    assert _tags(client, bucket, key) == retried_tags
 
 
 # Copies
@@ -823,9 +845,40 @@ def test_object_copy_carries_group_acl(
     assert client.object_get_stream(bucket, "dst").read() == b"data"
     assert client.object_get_metadata(bucket, "dst") == {"m": "1"}
     assert [call.get("ACL") for call in writes] == [expected]
-    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
-    if expected is not None or not multipart:
-        assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
+
+
+@pytest.mark.parametrize(
+    ("multipart", "acl", "expected"),
+    [
+        pytest.param(False, "public-read", "public-read", id="single-public"),
+        pytest.param(False, "private", None, id="single-private"),
+        pytest.param(True, "public-read", "public-read", id="multipart-public"),
+        pytest.param(
+            True,
+            "private",
+            None,
+            id="multipart-private",
+            marks=pytest.mark.xfail(
+                raises=ClientError,
+                strict=True,
+                reason="moto 5.2 fails the ACL read of a multipart upload sent no ACL",
+            ),
+        ),
+    ],
+)
+def test_object_copy_lands_with_the_group_acl(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    multipart: bool,
+    acl: ObjectCannedACL,
+    expected: str | None,
+) -> None:
+    """Read back from the copy's grants; the request each copy sent is checked above."""
+    _copy_path(monkeypatch, multipart)
+    client.object_put(bucket, "src", b"data", acl=acl)
+    client.object_copy(bucket, "src", "dst")
+    assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == expected
 
 
 @pytest.mark.parametrize(("acl", "expected"), [("public-read", "public-read"), ("private", None)])
@@ -842,10 +895,9 @@ def test_object_copy_with_an_explicit_acl_skips_the_grant_read(
 ) -> None:
     _copy_path(monkeypatch, multipart)
     client.object_put(bucket, "src", b"data", acl="private")
-    monkeypatch.setattr(client, "object_get_acl", lambda *_: pytest.fail("grant read"))
-
-    assert client.object_copy(bucket, "src", "dst", acl="public-read") == "public-read"
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(client, "object_get_acl", lambda *_: pytest.fail("grant read"))
+        assert client.object_copy(bucket, "src", "dst", acl="public-read") == "public-read"
     assert canned_acl_from_grants(client.object_get_acl(bucket, "dst")) == "public-read"
 
 

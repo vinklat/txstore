@@ -77,6 +77,22 @@ _BUCKET_ACL_CHOICES: frozenset[str] = frozenset(get_args(BucketCannedACL))
 _OBJECT_ACL_CHOICES: frozenset[str] = frozenset(get_args(ObjectCannedACL))
 
 
+class _SendFlag:
+    """An `on_send` callback that records whether a copy sent its write.
+
+    A copy or rewrite that fails before sending it wrote nothing, so its destination keeps
+    its sidecar entry → [STORAGE.md](STORAGE.md#s3-acl-rules).
+    """
+
+    __slots__ = ("sent",)
+
+    def __init__(self) -> None:
+        self.sent = False
+
+    def __call__(self) -> None:
+        self.sent = True
+
+
 def _changed_during_rewrite(message: str) -> str:
     """Return the message of a metadata rewrite whose ETag condition was refused.
 
@@ -309,7 +325,7 @@ class StorageS3(FootmarkMixin, Storage):
         """Copy `src_full` to `dst_full`, keeping the destination's sidecar entry in step.
 
         Inside a transaction the ACL recorded for the source wins and is recorded for the
-        destination, and any failure after the source's HEAD drops the destination's entry;
+        destination, and a failure once the copy sent its write drops the destination's entry;
         otherwise the copy carries the source's group canned ACL
         → [STORAGE.md](STORAGE.md#s3-acl-rules).
         """
@@ -319,8 +335,9 @@ class StorageS3(FootmarkMixin, Storage):
         src = self._s3_client.object_copy_source(
             self.bucket, src_full, self._acls.get(src_full) if in_txn else None
         )
+        sent = _SendFlag()
         try:
-            acl = self._s3_client.object_copy_from(src, dst_full)
+            acl = self._s3_client.object_copy_from(src, dst_full, on_send=sent)
         except S3LateTagError as exc:
             # The copy landed, so its ACL is recorded as a success records it
             # → [STORAGE.md](STORAGE.md#s3-acl-rules).
@@ -328,10 +345,10 @@ class StorageS3(FootmarkMixin, Storage):
                 self._record_acl(dst_full, exc.acl)
             raise
         except BaseException:
-            # Whether the copy landed is unknown, a 412 after a lost response or an interrupt
-            # included, so commit reads the destination's own grants
+            # Once the write was sent, whether the copy landed is unknown, a 412 after a lost
+            # response or an interrupt included, so commit reads the destination's own grants
             # → [STORAGE.md](STORAGE.md#s3-acl-rules).
-            if in_txn:
+            if in_txn and sent.sent:
                 self._acls.pop(dst_full, None)
             raise
         if in_txn:
@@ -634,12 +651,16 @@ class StorageS3(FootmarkMixin, Storage):
             raise StorageException(f"Error reading the stream for S3 object {path}: {exc}") from exc
         return counter.count if size is None else size
 
-    def _rewrite_metadata(self, src: CopySource, metadata: dict[str, str]) -> None:
+    def _rewrite_metadata(
+        self, src: CopySource, metadata: dict[str, str], on_send: Callable[[], None] = lambda: None
+    ) -> None:
         """Rewrite `src` with `metadata`, retrying its ``IfMatch`` with the bare ETag on a 412.
 
         → [STORAGE.md](STORAGE.md#s3-conditional-writes).
         """
-        self._s3_client.object_rewrite_metadata(src, metadata, if_match=retry_bare_etag)
+        self._s3_client.object_rewrite_metadata(
+            src, metadata, if_match=retry_bare_etag, on_send=on_send
+        )
 
     def add_metadata(
         self,
@@ -671,21 +692,24 @@ class StorageS3(FootmarkMixin, Storage):
         record = acl is not None and self.in_transaction()
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
             src = self._s3_client.object_copy_source(self.bucket, full_key, acl)
+            sent = _SendFlag()
             try:
-                self._merge_metadata(path, src, metadata)
+                self._merge_metadata(path, src, metadata, sent)
             except S3LateTagError:
                 if record:
                     self._record_acl(full_key, acl)
                 raise
             except BaseException:
-                # The rewrite may have landed with `acl`, so the entry it replaces goes.
-                if record:
+                # Once sent, the rewrite may have landed with `acl`, so the entry it replaces goes.
+                if record and sent.sent:
                     self._acls.pop(full_key, None)
                 raise
         if record:
             self._record_acl(full_key, acl)
 
-    def _merge_metadata(self, path: str, src: CopySource, metadata: dict[str, str]) -> None:
+    def _merge_metadata(
+        self, path: str, src: CopySource, metadata: dict[str, str], on_send: Callable[[], None]
+    ) -> None:
         """Rewrite `src` with `metadata` merged in, or with `metadata` alone past the S3 limit.
 
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
@@ -693,7 +717,7 @@ class StorageS3(FootmarkMixin, Storage):
         # Lowercased before the merge, as `src.metadata` is: the last entry for a key wins.
         new = {key.lower(): value for key, value in metadata.items()}
         try:
-            self._rewrite_metadata(src, {**src.metadata, **new})
+            self._rewrite_metadata(src, {**src.metadata, **new}, on_send)
         except ClientError as exc:
             if not is_s3_metadata_too_large(exc):
                 raise
@@ -703,7 +727,7 @@ class StorageS3(FootmarkMixin, Storage):
                 sorted(new),
             )
             # The same source: no second HEAD or ACL read, and the same ETag condition.
-            self._rewrite_metadata(src, new)
+            self._rewrite_metadata(src, new, on_send)
 
     # =========================================================================
     # Object Operations - Delete

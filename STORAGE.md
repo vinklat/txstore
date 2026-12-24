@@ -453,8 +453,9 @@ active transaction (its ACL sidecar), so `_copy_with_acl` hands it to the copy.
 | Sidecar on delete | A single-key delete in the transaction, such as of a staged write's footmark a `delete` drops or of a failed staging copy's footmark, drops its entry. |
 | Sidecar after footmark removal | The batched footmark removal of discard and forget may leave the entries until the next transaction begins. |
 | Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
-| Sidecar after a failed copy | A copy that fails otherwise after its source HEAD, or is interrupted there, drops the destination's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise after its source HEAD, or is interrupted there, drops the key's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Sidecar after a failed copy | A copy that fails otherwise once it sent its write, the `CopyObject` or at or above 5 GiB the multipart completion, or is interrupted there, drops the destination's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Sidecar before a copy's write | A copy or a metadata rewrite that fails or is interrupted before sending its write, in its source HEAD, ACL or tag read, upload start, or a part, wrote nothing, so it keeps the entry. |
+| Sidecar after a failed rewrite | A metadata rewrite with `acl` that fails otherwise once it sent its write, or is interrupted there, drops the key's entry, since it may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
 | Probe refused | Any 403 is final and not retried → `StorageException`. |

@@ -28,15 +28,16 @@ else size >= 5 GiB
 end
 alt copy succeeds
   S3Client --> StorageS3 : canned ACL the copy set
-else tag read or CreateMultipartUpload fails (multipart only)
-  S3Client --> StorageS3 : error, nothing written, no upload to abort
-  StorageS3 -> StorageS3 : in a transaction, drop dst's sidecar entry
+else tag read, CreateMultipartUpload, or a part fails (multipart only; on_send not called)
+  S3Client -> Backend : AbortMultipartUpload (after a part fails; a failed abort is logged)
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> StorageS3 : dst's sidecar entry kept
 else the completion fails, but is shown landed (multipart only)
   S3Client -> Backend : ListParts upload → NoSuchUpload
   S3Client -> Backend : HEAD dst → the parts' multipart ETag and the metadata given
   S3Client -> Backend : PutObjectTagging dst (when the source has tags)
   S3Client --> StorageS3 : canned ACL the copy set; a warning is logged
-else the copy, a part, or the completion fails (a part ETag is not hex, ListParts still lists the upload, or it or the HEAD fails or mismatches)
+else the copy or the completion fails, once on_send was called (a part ETag is not hex, ListParts still lists the upload, or it or the HEAD fails or mismatches)
   S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)
   S3Client --> StorageS3 : error
   StorageS3 -> StorageS3 : in a transaction, drop dst's sidecar entry, since the copy may have landed

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -520,6 +520,64 @@ def test_a_copy_failing_its_source_read_keeps_the_destination_acl(
     acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
     assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
     assert storage.get("pub.bin") == b"staged"
+
+
+def _copy_or_rewrite(storage: StorageS3, call: str) -> None:
+    """Copy onto staged ``pub.bin``, or rewrite its metadata with the ACL it was staged with."""
+    if call == "copy":
+        storage.copy("src.bin", "pub.bin")
+    else:
+        storage.add_metadata("pub.bin", {"k": "v"}, acl="bucket-owner-full-control")
+
+
+def _fail_large_copy_call(m: pytest.MonkeyPatch, storage: StorageS3, op: str) -> None:
+    """Make every copy multipart, and its client call `op` refuse with a 503."""
+    m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    unavailable = client_error("ServiceUnavailable", 503, op=op)
+    m.setattr(storage._s3_client._client, op, Mock(side_effect=unavailable))
+
+
+@pytest.mark.parametrize("call", ["copy", "add_metadata"])
+@pytest.mark.parametrize(
+    "op", ["get_object_tagging", "create_multipart_upload", "upload_part_copy"]
+)
+def test_a_large_copy_failing_before_its_completion_keeps_the_destination_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: str, op: str
+) -> None:
+    """Nothing reaches the destination before the completion, so commit applies the staged ACL."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    with monkeypatch.context() as m:
+        _fail_large_copy_call(m, storage, op)
+        with pytest.raises(StorageException):
+            _copy_or_rewrite(storage, call)
+
+    assert storage._acls[storage._obj_full(footmark)] == "bucket-owner-full-control"
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+    assert storage.get("pub.bin") == b"staged"
+
+
+@pytest.mark.parametrize("call", ["copy", "add_metadata"])
+def test_a_large_copy_failing_its_completion_drops_the_destination_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A failed completion not shown to have landed may have, so the staged entry goes."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    with monkeypatch.context() as m:
+        _fail_large_copy_call(m, storage, "complete_multipart_upload")
+        with pytest.raises(StorageException):
+            _copy_or_rewrite(storage, call)
+
+    assert storage._obj_full(footmark) not in storage._acls
 
 
 def test_a_copy_refused_with_a_412_after_it_landed_drops_the_destination_acl(

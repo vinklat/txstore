@@ -184,6 +184,10 @@ def _storage_headers(head: Mapping[str, Any]) -> dict[str, Any]:
     return params
 
 
+def _no_op() -> None:
+    """Do nothing; the default `on_send` of a copy."""
+
+
 class IfMatchRunner(Protocol):
     """Runs a request conditional on an ETag (``IfMatch``), given as `call(etag)`.
 
@@ -600,8 +604,16 @@ class S3Client:
         """
         return self.object_copy_from(self.object_copy_source(bucket, src_key, acl), dst_key)
 
-    def object_copy_from(self, src: CopySource, dst_key: str) -> ObjectCannedACL | None:
+    def object_copy_from(
+        self, src: CopySource, dst_key: str, on_send: Callable[[], None] = _no_op
+    ) -> ObjectCannedACL | None:
         """Copy the version of `src` its HEAD read to `dst_key` in its bucket, as `object_copy`.
+
+        Args:
+            src: The source as `object_copy_source` read it.
+            dst_key: Destination key.
+            on_send: Called just before the request that writes `dst_key` is sent, the
+                ``CopyObject`` or the multipart completion; a failure before it wrote nothing.
 
         Returns:
             `src.write_acl`, the canned ACL the copy was made with.
@@ -609,12 +621,13 @@ class S3Client:
         bucket = src.bucket
         # Unconditional on `dst_key`: only the source is guarded, so either copy replaces it.
         if src.size < LARGE_OBJECT_THRESHOLD:
+            on_send()
             # The default `COPY` directives keep the metadata, content headers, and tags.
             self._client.copy_object(
                 Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_args(src)
             )
         else:
-            self._multipart_copy(src, dst_key, src.metadata, if_match=None)
+            self._multipart_copy(src, dst_key, src.metadata, if_match=None, on_send=on_send)
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -623,6 +636,7 @@ class S3Client:
         metadata: Mapping[str, str],
         *,
         if_match: IfMatchRunner,
+        on_send: Callable[[], None] = _no_op,
     ) -> None:
         """Replace the user metadata of `src` with `metadata`, keys as given.
 
@@ -631,10 +645,11 @@ class S3Client:
 
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
-        carry `src.etag` as ``IfMatch``.
+        carry `src.etag` as ``IfMatch``; `on_send` is called as `object_copy_from` calls it.
         """
         if src.size < LARGE_OBJECT_THRESHOLD:
             rewrite_args = _new_object_args(src, metadata)
+            on_send()
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
             # lands while the copy runs is not overwritten. Only `IfMatch` goes through
             # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
@@ -653,7 +668,7 @@ class S3Client:
             )
             return
         # `IfMatch` keeps a write that lands on the object after the last part.
-        self._multipart_copy(src, src.key, metadata, if_match=if_match)
+        self._multipart_copy(src, src.key, metadata, if_match=if_match, on_send=on_send)
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -668,6 +683,7 @@ class S3Client:
         metadata: Mapping[str, str],
         *,
         if_match: IfMatchRunner | None,
+        on_send: Callable[[], None] = _no_op,
     ) -> None:
         """Copy large `src` to `dst_key` in its bucket.
 
@@ -676,7 +692,8 @@ class S3Client:
         completion returns → [STORAGE.md](STORAGE.md#s3-copies). The completion carries
         `src.etag` as ``IfMatch`` through `if_match`, and no condition without it. A failure of
         the parts or of the completion aborts the upload, unless the destination shows the upload
-        landed and only its response was lost → `_completion_landed`.
+        landed and only its response was lost → `_completion_landed`. Nothing reaches `dst_key`
+        before the completion, so `on_send` is called just before it.
 
         Raises:
             S3LateTagError: If the tag write after the completion fails.
@@ -695,6 +712,7 @@ class S3Client:
                 UploadId=upload_id,
                 MultipartUpload={"Parts": parts},
             )
+            on_send()
             try:
                 if if_match is None:
                     complete()

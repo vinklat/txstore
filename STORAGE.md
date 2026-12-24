@@ -153,7 +153,8 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Staged footmarks | Kept on the instance, the only stager of its transaction, and empty at `transaction_begin`. |
 | Staging per verb | A write or metadata change stages its PUT and BACKUP; a delete drops its PUT and, for an original, stages its DELETE and BACKUP. |
 | Staging cut short | A call refused by a check stages nothing, since its checks precede its first write; one failing later keeps the steps it completed: its BACKUP, a delete's dropped PUT (losing that staged write), or a move's copy leg. |
-| Failed staging copy | A BACKUP, a staged metadata copy, or a copy destination's new PUT footmark whose copy fails or is interrupted, even after it wrote, is removed, so a retry copies again; a removal that fails is logged as a warning and the footmark stays → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Failed staging copy | A BACKUP, a staged metadata copy, or a copy destination's new PUT footmark whose copy fails or is interrupted, even after it wrote, is removed, so a retry copies again. |
+| Failed footmark removal | A removal of a failed staging copy's footmark that fails is logged as a warning, and the footmark stays → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Failed copy onto a staged write | A `copy` or `move` that fails onto a PUT footmark already staged keeps it, since it may still hold the staged write. |
 | Staged footmark under an alias | A footmark staged under one spelling and listed under another that the backend folds to it (a case or Unicode alias on `fs` → [Storage ABI](#storage-abi)) counts as present; dropping it under either spelling unstages both. |
 | Staged footmark gone at staging | A metadata change whose staged PUT is gone, or any staging call whose staged BACKUP is gone → `StorageException` before the original is copied, since that copy would replace the staged change. |
@@ -449,7 +450,8 @@ ACL. `StorageS3` remembers the verbatim canned ACL written to each key in the ac
 | Other grants | Not carried by a copy without a sidecar entry → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Sidecar lifetime | Recorded only while a transaction is active; cleared when the next transaction begins. |
 | Sidecar overwrite | A later content write of the same key without a canned ACL drops its entry, so commit copies it with the bucket default, as outside a transaction; a metadata rewrite with `acl` records it, and one without keeps the entry. |
-| Sidecar on delete | Deleting a key, such as a staged write's footmark a `delete` drops or a failed staging copy's footmark, drops its entry. |
+| Sidecar on delete | A single-key delete in the transaction, such as of a staged write's footmark a `delete` drops or of a failed staging copy's footmark, drops its entry. |
+| Sidecar after footmark removal | The batched footmark removal of commit, discard, and forget leaves the entries until the next transaction begins. |
 | Sidecar after a late tag failure | A copy or a metadata rewrite whose late tag write fails has landed, so it updates the sidecar as a success does → [S3 copies](#s3-copies). |
 | Public probe | After `put` / `put_stream` only (inside a transaction, on the staged footmark), when the effective ACL is `public-read` or `public-read-write`; a non-public grant → `StorageException`. The `StorageS3` argument `verify_public_acl=False` turns it off; `make_storage` keeps it on. |
 | Probe retries | The probe tries 3 times, sleeping 0.5 s then 1 s; exhaustion → `StorageException`. |
@@ -477,7 +479,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Archived source | A copy of a source still archived, a commit or revert included → `StorageException`. |
 | ACL | → [S3 ACL rules](#s3-acl-rules). |
 | Source guard | `CopySourceIfMatch` with the HEAD's ETag on the copy and on every multipart part fails the copy, on an endpoint that enforces it, if the source's ETag changes before the copy's last read of it → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite of an unencrypted or SSE-S3 object, passes the guard → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Kept source ETag | A source change that keeps the ETag, such as a metadata rewrite → [S3 metadata rewrites](#s3-metadata-rewrites), passes the guard → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Copy after a kept-ETag change | The copy carries the storage headers its HEAD read; below 5 GiB the source's current user metadata and content headers, at or above 5 GiB the HEAD's. |
 | Late source change | A change after the copy's last read of the source leaves the copy with the version the HEAD read. |
 | Late change on a move | A `move` deletes its source unconditionally after the copy, so a change that landed after the copy's last read of it is lost. |
@@ -501,7 +503,7 @@ supplies the ETag, size, user metadata, and headers; a metadata rewrite starts f
 | Rewrite retry after a late tag failure | A retried rewrite reads the object it left untagged, so it does not restore the tags. |
 | Copy retry after a late tag failure | A retried `copy` or `move` reads its source again. |
 | Late tag failure while staging | Handled as a failed staging copy → [Lifecycle](#lifecycle). |
-| Late tag failure on a staged object | The staged copy a metadata change rewrites, or a `copy` or `move` destination already staged, stays untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Late tag failure on a staged object | The staged copy a metadata change rewrites, or a staged `copy` or `move` destination kept → [Lifecycle](#lifecycle), stays untagged, and commit applies it → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ## S3 metadata rewrites
 

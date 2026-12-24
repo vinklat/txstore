@@ -1,4 +1,4 @@
-"""Thin boto3 wrapper with the S3 operations `StorageS3` needs.
+"""boto3 wrapper with the S3 operations `StorageS3` needs, its copy protocol included.
 
 ACL arguments are `ObjectCannedACL` names: `StorageS3` parses the plain strings the `Storage` ABI
 passes before they reach this module.
@@ -741,22 +741,29 @@ class S3Client:
         → [STORAGE.md](STORAGE.md#s3-copies).
         """
         expected = _multipart_etag(parts)
-        if expected is None:
-            return False
-        try:
-            self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
-                return False
-        except S3_BACKEND_ERRORS:
-            return False
-        else:
+        if expected is None or not self._upload_gone(bucket, key, upload_id):
             return False
         try:
             head = self._client.head_object(Bucket=bucket, Key=key)
         except S3_BACKEND_ERRORS:
             return False
         return head.get("ETag") == expected and head.get("Metadata", {}) == dict(metadata)
+
+    def _upload_gone(self, bucket: str, key: str, upload_id: str) -> bool:
+        """Return True iff ``ListParts`` answers ``NoSuchUpload`` for upload `upload_id` of `key`.
+
+        A pending upload, a refusal, or a lost response counts as not gone. The code is matched
+        exactly, not through the `_s3_errors` classifiers: a missing bucket is a 404 as well, and
+        this module is a leaf that imports no `txstore` module
+        → [STRUCTURE.md](STRUCTURE.md#dependencies).
+        """
+        try:
+            self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)
+        except ClientError as exc:
+            return exc.response.get("Error", {}).get("Code") == "NoSuchUpload"
+        except S3_BACKEND_ERRORS:
+            return False
+        return False
 
     def _copy_parts(
         self, src: CopySource, dst_key: str, upload_id: str

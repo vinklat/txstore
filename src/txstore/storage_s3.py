@@ -293,8 +293,8 @@ class StorageS3(FootmarkMixin, Storage):
         """Copy `src_full` to `dst_full`, carrying the source's canned ACL.
 
         Inside a transaction the ACL recorded for the source wins and is recorded for the
-        destination; otherwise the copy carries the source's group canned ACL
-        → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        destination, and any other failure drops the destination's entry; otherwise the copy
+        carries the source's group canned ACL → [STORAGE.md](STORAGE.md#s3-acl-rules).
 
         Raises:
             OSError: If the source changed since the copy's HEAD (a refused condition, 412),
@@ -316,8 +316,12 @@ class StorageS3(FootmarkMixin, Storage):
             if in_txn:
                 self._record_acl(dst_full, exc.acl)
             raise
-        except ClientError as exc:
-            if is_s3_precondition_failed(exc):
+        except BaseException as exc:
+            # Whether the copy landed is unknown, an interrupt included, so commit reads the
+            # destination's own grants → [STORAGE.md](STORAGE.md#s3-acl-rules).
+            if in_txn:
+                self._acls.pop(dst_full, None)
+            if isinstance(exc, ClientError) and is_s3_precondition_failed(exc):
                 raise OSError(f"S3 source {src_full} changed during copy") from exc
             raise
         if in_txn:
@@ -662,6 +666,11 @@ class StorageS3(FootmarkMixin, Storage):
             except S3LateTagError:
                 if record:
                     self._record_acl(full_key, acl)
+                raise
+            except BaseException:
+                # The rewrite may have landed with `acl`, so the entry it replaces goes.
+                if record:
+                    self._acls.pop(full_key, None)
                 raise
         if record:
             self._record_acl(full_key, acl)

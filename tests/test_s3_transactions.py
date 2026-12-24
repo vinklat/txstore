@@ -309,7 +309,7 @@ def _tag_long(storage: StorageS3, key: str) -> None:
     )
 
 
-def _fail_late_tags(m: pytest.MonkeyPatch, storage: StorageS3, failure: Exception) -> None:
+def _fail_late_tags(m: pytest.MonkeyPatch, storage: StorageS3, failure: BaseException) -> None:
     """Make every copy multipart, its late tag write raising `failure`."""
     m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
 
@@ -426,6 +426,72 @@ def test_add_metadata_failing_its_late_tag_write_records_only_an_explicit_acl(
 
     assert [c.kwargs["acl"] for c in spy.call_args_list] == [committed]
     assert is_public(storage, "pub.bin") is public
+
+
+# Interrupts a caller may catch before committing by hand; `maybe_transaction` discards on them.
+_INTERRUPTS = [
+    pytest.param(KeyboardInterrupt, id="keyboard-interrupt"),
+    pytest.param(SystemExit, id="system-exit"),
+]
+
+
+@pytest.mark.parametrize("interrupt", _INTERRUPTS)
+def test_a_copy_interrupted_in_its_late_tag_write_drops_the_stale_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    """The copy replaced the staged public bytes, so commit must not re-apply their ACL."""
+    storage.put("private.bin", b"PRIVATE", acl="private")
+    _tag_long(storage, storage._obj_full("private.bin"))
+    footmark = _stage_public(storage)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, interrupt())
+        with pytest.raises(interrupt):
+            storage.copy("private.bin", "pub.bin")
+    # moto 5.2 fails the ACL read of a multipart upload sent no ACL; S3 applies its default.
+    storage._s3_client._client.put_object_acl(Bucket=storage.bucket, Key=footmark, ACL="private")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
+
+
+@pytest.mark.parametrize("interrupt", _INTERRUPTS)
+def test_add_metadata_interrupted_in_its_late_tag_write_drops_the_stale_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    """A rewrite that may have landed private must not be widened back by the old entry."""
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, interrupt())
+        with pytest.raises(interrupt):
+            storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert not is_public(storage, "pub.bin")
+
+
+def test_a_copy_failing_before_it_landed_drops_the_destination_acl(storage: StorageS3) -> None:
+    """Whether a failed copy landed is unknown, so commit reads the destination's own grants."""
+    footmark = _stage_public(storage)
+    storage.put("src.bin", b"SRC")
+    refused = client_error("AccessDenied", 403, op="CopyObject")
+
+    with (
+        patch.object(storage._s3_client._client, "copy_object", side_effect=refused),
+        pytest.raises(StorageException),
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert footmark not in storage._acls
+    storage.transaction_commit()
+    assert is_public(storage, "pub.bin")
 
 
 def test_transaction_forget_batches_the_s3_deletes(storage: StorageS3) -> None:

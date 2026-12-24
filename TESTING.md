@@ -87,6 +87,7 @@ not copied here.
 | S3 late tag failure ACL outside a transaction | A late tag failure outside a transaction recording no entry → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 interrupted late tag ACL | In a transaction, a `copy` onto a staged public-read destination and an `add_metadata` with `acl="private"`, interrupted by `KeyboardInterrupt` or `SystemExit` in the late tag write: the stale entry dropped, so commit leaves the object private → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 failed copy ACL | A copy onto a staged destination refused before it landed dropping the destination's entry, with commit applying its group grants → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 refused landed copy ACL | A private copy onto a staged public-read destination that landed, then met a 412 on its resend: the entry dropped, so commit leaves the object private → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 sidecar on delete | A staged delete, and the removal of a new copy destination after its late tag failure, leaving no entry for the deleted footmark → [STORAGE.md](STORAGE.md#s3-acl-rules). |
 | S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 copy requests | One HEAD and no tag read below the threshold → [STORAGE.md](STORAGE.md#s3-copies). |

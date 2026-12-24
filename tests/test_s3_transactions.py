@@ -494,6 +494,32 @@ def test_a_copy_failing_before_it_landed_drops_the_destination_acl(storage: Stor
     assert is_public(storage, "pub.bin")
 
 
+def test_a_copy_refused_with_a_412_after_it_landed_drops_the_destination_acl(
+    storage: StorageS3,
+) -> None:
+    """A resent copy meets a 412 once the first landed, so the staged public entry must go."""
+    footmark = _stage_public(storage)
+    storage.put("src.bin", b"PRIVATE", acl="private")
+    client = storage._s3_client._client
+    real = client.copy_object
+
+    def landed_then_refused(**kwargs: Any) -> object:
+        real(**kwargs)
+        raise client_error("PreconditionFailed", 412, op="CopyObject")
+
+    with (
+        patch.object(client, "copy_object", side_effect=landed_then_refused),
+        pytest.raises(StorageException) as info,
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert isinstance(info.value.__cause__, OSError)
+    assert footmark not in storage._acls
+    storage.transaction_commit()
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
+
+
 def test_transaction_forget_batches_the_s3_deletes(storage: StorageS3) -> None:
     """Every footmark of a reclaim goes out in one `DeleteObjects` call, not one delete per key."""
     first = commit_transaction(storage, "a.deb")

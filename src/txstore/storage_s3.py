@@ -290,17 +290,27 @@ class StorageS3(FootmarkMixin, Storage):
             return found(lambda: self._s3_client.object_head(self.bucket, full)) is not None
 
     def _obj_copy(self, src_full: str, dst_full: str) -> None:
-        """Copy `src_full` to `dst_full`, carrying the source's canned ACL.
-
-        Inside a transaction the ACL recorded for the source wins and is recorded for the
-        destination, and any other failure drops the destination's entry; otherwise the copy
-        carries the source's group canned ACL → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        """Copy `src_full` to `dst_full`, carrying the source's canned ACL → `_copy_with_acl`.
 
         Raises:
             OSError: If the source changed since the copy's HEAD (a refused condition, 412),
                 chained from the `ClientError`; the caller wraps it with its own context
                 → [STORAGE.md](STORAGE.md#s3-copies).
             S3LateTagError: If the tag write after a large copy fails; the copy landed.
+        """
+        try:
+            self._copy_with_acl(src_full, dst_full)
+        except ClientError as exc:
+            if is_s3_precondition_failed(exc):
+                raise OSError(f"S3 source {src_full} changed during copy") from exc
+            raise
+
+    def _copy_with_acl(self, src_full: str, dst_full: str) -> None:
+        """Copy `src_full` to `dst_full`, keeping the destination's sidecar entry in step.
+
+        Inside a transaction the ACL recorded for the source wins and is recorded for the
+        destination, and any other failure drops the destination's entry; otherwise the copy
+        carries the source's group canned ACL → [STORAGE.md](STORAGE.md#s3-acl-rules).
         """
         in_txn = self.in_transaction()
         try:
@@ -316,13 +326,12 @@ class StorageS3(FootmarkMixin, Storage):
             if in_txn:
                 self._record_acl(dst_full, exc.acl)
             raise
-        except BaseException as exc:
-            # Whether the copy landed is unknown, an interrupt included, so commit reads the
-            # destination's own grants → [STORAGE.md](STORAGE.md#s3-acl-rules).
+        except BaseException:
+            # Whether the copy landed is unknown, a 412 after a lost response or an interrupt
+            # included, so commit reads the destination's own grants
+            # → [STORAGE.md](STORAGE.md#s3-acl-rules).
             if in_txn:
                 self._acls.pop(dst_full, None)
-            if isinstance(exc, ClientError) and is_s3_precondition_failed(exc):
-                raise OSError(f"S3 source {src_full} changed during copy") from exc
             raise
         if in_txn:
             self._record_acl(dst_full, acl)

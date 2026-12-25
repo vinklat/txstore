@@ -625,16 +625,31 @@ def test_copy_source_without_public_acl_does_not_grant_public(moto_server: str) 
         assert not is_public(s, "dst.txt")
 
 
-def test_add_metadata_without_acl_logs_the_kept_acl(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("put_acl", "add_acl", "logged"),
+    [
+        pytest.param("public-read", None, "public-read", id="kept-group-acl"),
+        pytest.param("private", None, "none (owner-only)", id="owner-only"),
+        pytest.param("private", "public-read", "public-read", id="explicit"),
+    ],
+)
+def test_add_metadata_logs_the_acl_the_rewrite_sends(
+    moto_server: str,
+    caplog: pytest.LogCaptureFixture,
+    put_acl: str,
+    add_acl: str | None,
+    logged: str,
 ) -> None:
-    storage.put("a.txt", b"x", acl="public-read")
-    with caplog.at_level(logging.DEBUG, logger="txstore.storage_s3"):
-        storage.add_metadata("a.txt", {"k": "v"})
-    assert "acl=None" not in caplog.text
-    assert "acl=kept" in caplog.text
-    assert "acl=public-read" in caplog.text
-    assert is_public(storage, "a.txt")
+    # A private bucket, so an owner-only object has no group canned ACL (issue #24).
+    with s3_bucket(moto_server) as s:
+        s.put("a.txt", b"x", acl=put_acl)
+        with caplog.at_level(logging.DEBUG, logger="txstore.storage_s3"):
+            s.add_metadata("a.txt", {"k": "v"}, acl=add_acl)
+    messages = [r.getMessage() for r in caplog.records if r.name == "txstore.storage_s3"]
+    assert messages == [
+        "S3 add metadata keys ['k'] to a.txt...",
+        f"S3 rewrite metadata of a.txt (acl={logged})...",
+    ]
 
 
 def test_put_records_acl_in_sidecar_inside_a_transaction(storage: StorageS3) -> None:

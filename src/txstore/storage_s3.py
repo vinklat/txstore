@@ -667,7 +667,9 @@ class StorageS3(FootmarkMixin, Storage):
         with s3_errors(message, precondition_failed=_changed_during_rewrite(message)):
             # Before the handler: a failed HEAD or ACL read writes nothing, so the entry stays.
             src = self._s3_client.object_copy_source(self.bucket, full_key, acl)
-            logger.debug("S3 rewrite metadata of %s with acl=%s", full_key, src.write_acl)
+            # No canned ACL sent leaves the copy owner-only → STORAGE.md#s3-acl-rules.
+            acl_label = src.write_acl or "none (owner-only)"
+            logger.debug("S3 rewrite metadata of %s (acl=%s)...", full_key, acl_label)
             sent = _SendFlag()
             try:
                 write(src, sent)
@@ -705,9 +707,7 @@ class StorageS3(FootmarkMixin, Storage):
         acl = None if acl is None else parse_object_acl(acl)
         full_key = self._metadata_target(path)
 
-        logger.debug(
-            "S3 add metadata keys %s to %s (acl=%s)...", sorted(metadata), full_key, acl or "kept"
-        )
+        logger.debug("S3 add metadata keys %s to %s...", sorted(metadata), full_key)
         self._rewrite_metadata(
             full_key,
             f"Error writing metadata {path}",

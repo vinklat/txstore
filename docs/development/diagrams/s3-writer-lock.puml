@@ -23,6 +23,15 @@ loop until acquired or the acquire timeout
       end
     end
   end
+  opt a write failed in transport or with a 5xx
+    Lock -> S3Client : object_get_with_etag()
+    S3Client -> Backend : GetObject (body + ETag)
+    alt body carries this acquire's owner id
+      Lock -> Lock : held: the write landed, its response was lost
+    else any other body, none, or unreadable
+      Lock -> StorageS3 : StorageException (the write's failure)
+    end
+  end
 end
 alt acquire timeout passed
   Lock -> StorageS3 : StorageLockTimeoutException(key)

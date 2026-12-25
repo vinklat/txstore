@@ -387,12 +387,14 @@ non-conforming endpoint → the table below.
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 4xx → `StorageException`. |
+| Lost write response | A write failing in transport or with a 5xx may have landed, so the lock is read back: an own body is held, as below; anything else → `StorageException` with the write's failure. |
+| Adoption read | A failing read after a lost write response is tried 3 times, 0.5 s apart, but not again after a 403 or past the acquire timeout; then → `StorageException` with the write's failure, and a warning names the key that may be left. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
-| Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
+| Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |

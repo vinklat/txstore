@@ -2,7 +2,8 @@
 
 `s3_lock` creates the lock object with ``IfNoneMatch=*``; a crashed holder is taken over after
 `LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
-step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. The client
+step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A write
+that may have landed with its response lost is read back and, when it did, held. The client
 retries a precondition refused against the quoted ETag once with the bare one, which some endpoints
 require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
@@ -25,6 +26,7 @@ from txstore._s3_client import (
     ObjectCannedACL,
     S3Client,
     is_s3_precondition_failed,
+    s3_code_and_status,
     s3_error_summary,
 )
 from txstore._s3_errors import (
@@ -48,6 +50,10 @@ LOCK_RETRY_SLEEP_S = 0.25
 # undeleted lock blocks every peer until the TTL expires, so retry the delete.
 LOCK_RELEASE_ATTEMPTS = 3
 LOCK_RELEASE_SLEEP_S = 0.5
+# Reads that settle whether a write with a lost response landed. Few, since the client already
+# retries each one: a dead endpoint must fail the acquire, not hang it.
+LOCK_ADOPT_ATTEMPTS = 3
+LOCK_ADOPT_SLEEP_S = 0.5
 
 
 class _LockObject(NamedTuple):
@@ -152,18 +158,25 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
         StorageLockTimeoutException: If the lock is not acquired within
             `LOCK_ACQUIRE_TIMEOUT_S`, chained from the most recent failed read or refused
             take-over that no later read retired, when there is one.
-        StorageException: If a write fails for a reason other than a lost race, or a lock read
-            is refused with a 403.
+        StorageException: If a write fails for a reason other than a lost race and is not found
+            to have landed, or a lock read is refused with a 403.
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
     acquire_log = _AcquireLog(key)
     while True:
-        etag = _try_write(lock, owner)
-        if etag is not None:
-            break
-        etag = _try_steal_breakable(lock, owner, acquire_log)
+        try:
+            etag = _try_write(lock, owner)
+            if etag is None:
+                etag = _try_steal_breakable(lock, owner, acquire_log)
+        except StorageException as exc:
+            # Only a write gets past this: the one read failure raised is a 403.
+            if not _write_may_have_landed(exc.__cause__):
+                raise
+            etag = _adopt_landed_write(lock, owner, deadline)
+            if etag is None:
+                raise
         if etag is not None:
             break
         if time.monotonic() >= deadline:
@@ -301,6 +314,61 @@ def _read_state(lock: _LockObject) -> _LockState | None:
     return _LockState(etag, data if isinstance(data, dict) else None)
 
 
+def _is_own(lock: _LockObject, state: _LockState, owner: str) -> bool:
+    """Return True, with a warning, if *state* carries *owner*: a write of this acquire landed."""
+    if state.body is None or state.body.get("owner") != owner:
+        return False
+    logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
+    return True
+
+
+def _write_may_have_landed(cause: BaseException | None) -> bool:
+    """Return True if a lock write that failed with *cause* may still have been stored.
+
+    A transport failure or a 5xx says nothing about the write; a 4xx refuses it. ``None`` is a
+    failure txstore raised itself, on a response without an ETag → `_etag_or_drop`.
+    """
+    if isinstance(cause, ClientError):
+        _, http = s3_code_and_status(cause)
+        return http is None or http >= 500
+    return cause is not None
+
+
+def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> str | None:
+    """Read the lock back after a write with a lost response; hold it if the write landed.
+
+    Without this the body would block every peer until `LOCK_TTL`. A failed read is retried up to
+    `LOCK_ADOPT_ATTEMPTS` reads in all, unless refused with a 403 or past *deadline*, a
+    ``time.monotonic`` value.
+
+    Returns:
+        The ETag when the lock carries *owner*, otherwise ``None``: the write did not land, or no
+        read could tell.
+    """
+    for attempt in range(1, LOCK_ADOPT_ATTEMPTS + 1):
+        try:
+            state = _read_state(lock)
+        except StorageException as exc:
+            if (
+                attempt < LOCK_ADOPT_ATTEMPTS
+                and not is_s3_access_denied(exc.__cause__)
+                and time.monotonic() < deadline
+            ):
+                time.sleep(LOCK_ADOPT_SLEEP_S)
+                continue
+            logger.warning(
+                "Cannot tell whether a failed write left S3 history lock %s behind: %s; if it did, "
+                "writers on this root stay blocked until the lock expires -- or, once no writer "
+                "is running, delete %s to recover sooner",
+                lock.key,
+                exc,
+                lock.key,
+            )
+            return None
+        return state.etag if state is not None and _is_own(lock, state, owner) else None
+    return None  # pragma: no cover - the last attempt always returns
+
+
 def _body_is_breakable(data: dict[str, object]) -> bool:
     """Return True if *data* is past ``expires_at`` or corrupt: no, unparseable, or over-cap."""
     expires_raw = data.get("expires_at")
@@ -348,9 +416,8 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     if state is None:
         acquire_log.read_succeeded(breakable=False)
         return None
-    if state.body is not None and state.body.get("owner") == owner:
+    if _is_own(lock, state, owner):
         # A retried write whose first attempt committed reads back as refused.
-        logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
         return state.etag
     breakable = state.body is None or _body_is_breakable(state.body)
     acquire_log.read_succeeded(breakable=breakable)

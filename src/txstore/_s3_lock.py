@@ -417,24 +417,6 @@ def _require_etag(lock: _LockObject, etag: str) -> str:
     return etag
 
 
-def _etag_or_drop(lock: _LockObject, etag: str) -> None:
-    """Require the ETag of an acquiring write, deleting the object when none was reported.
-
-    The write already happened, so raising here would abandon a lock body that is inside its
-    TTL and block every peer until it expires. The just-written body cannot be broken by anyone
-    yet, so an unconditional best-effort delete is safe and leaves the root usable.
-
-    Raises:
-        StorageException: If the endpoint omitted the ETag.
-    """
-    if not etag:
-        try:
-            lock.client.object_delete(lock.bucket, lock.key)
-        except Exception:
-            logger.exception("Failed to drop un-taggable S3 history lock %s", lock.key)
-    _require_etag(lock, etag)
-
-
 def _put_body(lock: _LockObject, owner: str, *, if_match: str | None) -> _Lease:
     """Send one conditional write of a fresh body for *owner*; ``None`` creates the object.
 
@@ -479,7 +461,7 @@ def _try_write(
 
     Raises:
         StorageException: On any other failure, including the connection errors botocore reports
-            as ``BotoCoreError``.
+            as ``BotoCoreError``, and if the endpoint omitted the ETag.
     """
     take_over = if_match is not None
     verb = "take over" if take_over else "acquire"
@@ -492,7 +474,11 @@ def _try_write(
                     on_lost(exc)
                 return None
             raise
-    _etag_or_drop(lock, lease.etag)
+    if not lease.etag:
+        # The body landed and would block every peer for its TTL. By now a peer may have taken it
+        # over, so only one still ours is deleted.
+        _release(lock._replace(client=lock.client.quick), owner)
+    _require_etag(lock, lease.etag)
     return lease
 
 

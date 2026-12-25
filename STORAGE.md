@@ -437,7 +437,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Retired read failure | A successful read retires a failed read. |
 | Retired refusal | A read finding the lock absent, live, or expired but still under watch retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock; the breaker judges it by its own, then by the watch period → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
+| Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is released best-effort before the failure surfaces rather than left to block peers, and one a peer took over meanwhile is kept. |
 | Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. |
 | Release of a lost lock | A lock known lost is not deleted. |
 | Release retries | A failed read, and a failed or refused delete, start again from the read, 3 tries in all, 0.5 s apart. |

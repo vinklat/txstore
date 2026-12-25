@@ -523,6 +523,25 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
     assert not storage.exists(LOCK_FILENAME)
 
 
+def test_s3_lock_untaggable_create_keeps_the_lock_a_peer_took_over(storage: StorageS3) -> None:
+    """A holder paused past its TTL before the cleanup must not delete its successor's lock."""
+    client = storage._s3_client._client
+    real_put = client.put_object
+
+    def put_without_etag_then_pause(**kwargs: Any) -> dict[str, object]:
+        real_put(**kwargs)
+        with patch.object(client, "put_object", real_put):
+            storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body("peer"))
+        return {}
+
+    with (
+        patch.object(client, "put_object", side_effect=put_without_etag_then_pause),
+        pytest.raises(StorageException, match="carried no ETag"),
+    ):
+        _try_write(_lock(storage), owner="untaggable")
+    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
+
+
 @pytest.mark.parametrize(
     ("code", "status"), [("SlowDown", 503), ("ConditionalRequestConflict", 409)], ids=["503", "409"]
 )
@@ -768,17 +787,26 @@ def test_s3_lock_refused_read_aborts_the_acquire(
 
 
 def test_s3_lock_untaggable_create_raises_even_when_the_drop_fails(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
     client = storage._s3_client._client
+    quick = storage._s3_client.quick._client
+    real_put = client.put_object
+
+    def put_without_etag(**kwargs: Any) -> dict[str, object]:
+        real_put(**kwargs)
+        return {}
+
     with (
-        patch.object(client, "put_object", return_value={}),
-        patch.object(client, "delete_object", side_effect=client_error("SlowDown", 503)),
+        patch.object(client, "put_object", side_effect=put_without_etag),
+        patch.object(quick, "delete_object", side_effect=client_error("SlowDown", 503)) as delete,
         caplog.at_level(logging.ERROR, logger="txstore._s3_lock"),
         pytest.raises(StorageException, match="carried no ETag"),
     ):
         _try_write(_lock(storage), owner="untaggable")
-    assert "Failed to drop un-taggable" in caplog.text
+    assert delete.call_count == lock_mod.LOCK_RELEASE_ATTEMPTS
+    assert "Failed to release S3 history lock" in caplog.text
 
 
 # --------------------------------------------------------------------------- #

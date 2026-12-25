@@ -25,10 +25,11 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   nothing staged → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - An exception in the body discards the staged footmarks and re-raises unchanged; a failing discard
   is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard). A
-  writer lock found lost right after the body discards too.
-- Commit checks the lock once, before its first write, since a stopped commit is half applied; a
-  lock lost later raises at the history write, with the commit applied but unrecorded →
-  [STORAGE.md](../../STORAGE.md#locking).
+  writer lock found lost right after the body discards too →
+  [STORAGE.md](../../STORAGE.md#failure-semantics).
+- Commit checks the lock once, before its first write, since a stopped commit is half applied →
+  [STORAGE.md](../../STORAGE.md#locking); a lock lost later raises at the history write, with the
+  commit applied but unrecorded → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - A BACKUP, a staged metadata copy, or a `copy` or `move` onto a path with no PUT footmark yet goes
   through `_copy_to_new_footmark`, which deletes the footmark whenever the copy fails or is
   interrupted, even after it wrote, so a retry copies again; a failed delete is logged and leaves
@@ -89,8 +90,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - Revert checks every original before its first write, as commit does, so a planted footmark fails
   it the same way with nothing changed.
 - Revert checks the writer lock before each step, not once as commit does: one stopped before its
-  cleanup keeps its footmarks and can be run again, while one that went on could overwrite a peer's
-  object and then delete the BACKUPs → [STORAGE.md](../../STORAGE.md#locking).
+  cleanup keeps its footmarks and can be run again → [STORAGE.md](../../STORAGE.md#lifecycle), while
+  one that went on could overwrite a peer's object and then delete the BACKUPs →
+  [STORAGE.md](../../STORAGE.md#locking).
 - Revert only copies from its BACKUP footmarks, so only those pass `_obj_checked_footmark` up front;
   a PUT footmark is never read, only deleted in the logged best-effort cleanup, where the same check
   refuses a symlink or non-regular one → [STORAGE.md](../../STORAGE.md#lifecycle).

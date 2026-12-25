@@ -1585,12 +1585,21 @@ def test_s3_lock_lease_is_timed_before_its_write(
 
 
 def test_s3_lock_is_released_when_its_renewal_cannot_start(storage: StorageS3) -> None:
+    real = threading.Thread.start
+
+    def start(thread: threading.Thread) -> None:
+        # The moto server starts a thread per request; only the renewal fails.
+        if thread.name == "txstore-s3-lock":
+            raise RuntimeError("can't start new thread")
+        real(thread)
+
     with (
-        patch.object(HeldLock, "start", side_effect=RuntimeError("can't start new thread")),
-        pytest.raises(RuntimeError, match="new thread"),
+        patch.object(threading.Thread, "start", start),
+        pytest.raises(StorageException, match="Cannot start renewing.*new thread") as raised,
         history_lock(storage),
     ):
         pass  # pragma: no cover - the renewal thread fails to start
+    assert isinstance(raised.value.__cause__, RuntimeError)
     assert not storage.exists(LOCK_FILENAME)
 
 

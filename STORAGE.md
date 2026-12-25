@@ -284,6 +284,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
 | Lost S3 lock | A writer lock found lost after the body → `StorageException`, with the staged footmarks discarded; lock checks → [Locking](#locking). |
 | S3 lock lost later | A writer lock found lost after that check, up to the history append → `StorageException`: a failed commit, or a commit applied with nothing recorded. |
+| Failed history write | One that fails after the commit for another reason → `StorageException`, with the commit applied and unrecorded, unless an unread write landed → [Locking](#locking). |
 | S3 lock lost before the auto-prune | The commit is recorded and the block succeeds → [Retention](#retention). |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
@@ -382,7 +383,7 @@ non-conforming endpoint → the table below.
 | `fs` | Exclusive `flock` on `.transactions.lock` under the root; a lock file that cannot be created or locked → `StorageException`. | Blocks until acquired. |
 | `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 240 s, renewed while held; acquire timeout 300 s → `StorageLockTimeoutException`; retry every 0.25 s. |
 | Non-transactional backends | No-op: they keep no history. | — |
-| Transactional backend without `_obj_lock`, `_obj_lock_check`, or `_obj_lock_identity` | Cannot be constructed (abstract primitive), so never an unlocked section or an unnoticed lost lock. | — |
+| Transactional backend without a lock primitive | Cannot be constructed → [Backend primitives](#backend-primitives), so never an unlocked section or an unnoticed lost lock. | — |
 
 | Re-entry | Behavior |
 | -- | -- |
@@ -405,6 +406,7 @@ non-conforming endpoint → the table below.
 | Expiry | Only a successful read of a corrupt or past-TTL body is breakable. |
 | Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however fast the waiter's clock runs or often a renewal failed. |
 | Renewal | A thread rewrites the body with a new `expires_at` every 30 s, by `put_object` with `IfMatch` on the held ETag. |
+| Renewal that cannot start | Its thread fails to start → `StorageException` before the locked section runs, and the lock is released. |
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
 | Refused renewal | Read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
 | Renewal without ETag | Counts as failed and deletes nothing, since the body just written is the holder's own; the next renewal reads it back. |

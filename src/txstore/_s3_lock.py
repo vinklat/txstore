@@ -222,8 +222,17 @@ class HeldLock:
         self._thread = threading.Thread(target=self._run, name="txstore-s3-lock", daemon=True)
 
     def start(self) -> None:
-        """Start renewing."""
-        self._thread.start()
+        """Start renewing.
+
+        Raises:
+            StorageException: If the renewal thread cannot start.
+        """
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            raise StorageException(
+                f"Cannot start renewing S3 history lock {self._lock.key}: {exc}"
+            ) from exc
 
     def check(self) -> None:
         """Refuse to go on once the lock is no longer surely held.
@@ -345,7 +354,7 @@ def s3_lock(
             `LOCK_ACQUIRE_TIMEOUT_S`, chained from the most recent failed read or refused
             take-over that no later read retired, when there is one.
         StorageException: If a write fails for a reason other than a lost race and is not found
-            to have landed, or a lock read is refused with a 403.
+            to have landed, a lock read is refused with a 403, or the renewal cannot start.
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())

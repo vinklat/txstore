@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import pytest
@@ -37,7 +37,6 @@ from txstore._s3_client import (
     canned_acl_from_grants,
     grants_all_users_read,
     is_s3_invalid_argument,
-    is_s3_metadata_too_large,
     is_s3_precondition_failed,
     retry_bare_etag,
     s3_error_summary,
@@ -395,8 +394,9 @@ def _rewrite(
     transform: Callable[[Mapping[str, str]], Mapping[str, str]],
     acl: ObjectCannedACL | None = None,
 ) -> None:
-    """Rewrite `key` with the one candidate `transform` gives."""
-    client.object_rewrite_metadata(bucket, key, lambda meta: (transform(meta),), acl)
+    """Rewrite `key` with what `transform` makes of its metadata, from one source read."""
+    src = client.object_copy_source(bucket, key, acl)
+    client.object_rewrite_metadata(src, transform(src.metadata))
 
 
 def _spy(monkeypatch: pytest.MonkeyPatch, client: S3Client, name: str) -> list[dict[str, object]]:
@@ -552,65 +552,6 @@ def test_rewrite_falls_back_to_the_bare_etag(
     guarded = parts if multipart else sent
     assert [call["CopySourceIfMatch"] for call in guarded] == [etag] * (1 if multipart else 2)
     assert client.object_get_metadata(bucket, "k") == {"a": "1", "b": "2"}
-
-
-def test_rewrite_tries_the_next_candidate_on_the_same_source(
-    client: S3Client,
-    bucket: str,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A candidate over the size limit gives way to the next: one HEAD, one ACL read, one ETag."""
-    client.object_put(bucket, "k", b"x", metadata={"old": "1"})
-    heads = _spy(monkeypatch, client, "head_object")
-    acls = _spy(monkeypatch, client, "get_object_acl")
-    real = client._client.copy_object
-    copies: list[dict[str, Any]] = []
-
-    def refuse_first(**kwargs: Any) -> Any:
-        copies.append(kwargs)
-        if len(copies) == 1:
-            raise client_error("MetadataTooLarge", status=400)
-        return real(**kwargs)
-
-    monkeypatch.setattr(client._client, "copy_object", refuse_first)
-    with caplog.at_level(logging.WARNING, logger="txstore._s3_client"):
-        client.object_rewrite_metadata(
-            bucket, "k", lambda meta: ({**meta, "new": "2"}, {"new": "2"})
-        )
-
-    assert (len(heads), len(acls)) == (1, 1)
-    assert [call["Metadata"] for call in copies] == [{"old": "1", "new": "2"}, {"new": "2"}]
-    assert len({call["IfMatch"] for call in copies}) == 1
-    assert "exceeds the S3 limit; replacing it with keys ['new']" in caplog.text
-    assert client.object_get_metadata(bucket, "k") == {"new": "2"}
-
-
-@pytest.mark.parametrize(
-    ("error", "copies"),
-    [
-        pytest.param(client_error("MetadataTooLarge", status=400), 2, id="last-too-large"),
-        pytest.param(client_error("AccessDenied", 403), 1, id="other-error-raised"),
-    ],
-)
-def test_rewrite_raises_what_no_candidate_survives(
-    client: S3Client,
-    bucket: str,
-    monkeypatch: pytest.MonkeyPatch,
-    error: ClientError,
-    copies: int,
-) -> None:
-    """Only ``MetadataTooLarge`` before the last candidate moves on; anything else is raised."""
-    client.object_put(bucket, "k", b"x", metadata={"old": "1"})
-    copy = Mock(side_effect=error)
-    monkeypatch.setattr(client._client, "copy_object", copy)
-
-    with pytest.raises(ClientError) as raised:
-        client.object_rewrite_metadata(bucket, "k", lambda meta: (meta, {}))
-
-    assert raised.value is error
-    assert copy.call_count == copies
-    assert client.object_get_metadata(bucket, "k") == {"old": "1"}
 
 
 @pytest.mark.parametrize(
@@ -1485,23 +1426,10 @@ def test_invalid_argument_rejects_other_failures(code: str, status: int) -> None
     assert is_s3_invalid_argument(client_error(code, status=status)) is False
 
 
-@pytest.mark.parametrize(
-    ("code", "expected"),
-    [("MetadataTooLarge", True), ("AccessDenied", False), ("", False)],
-    ids=["too-large", "other-code", "no-code"],
-)
-def test_metadata_too_large_matches_only_its_code(code: str, expected: bool) -> None:
-    assert is_s3_metadata_too_large(client_error(code, status=400)) is expected
-
-
 def test_the_client_classifiers_reject_a_missing_key() -> None:
     missing = client_error("NoSuchKey", status=404)
 
-    assert (
-        is_s3_precondition_failed(missing),
-        is_s3_invalid_argument(missing),
-        is_s3_metadata_too_large(missing),
-    ) == (False, False, False)
+    assert (is_s3_precondition_failed(missing), is_s3_invalid_argument(missing)) == (False, False)
 
 
 # --- ETag-form retry -----------------------------------------------------------------------------

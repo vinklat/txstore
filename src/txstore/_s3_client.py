@@ -11,7 +11,7 @@ callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
 
 Every request conditional on an ETag (``IfMatch``) goes through `retry_bare_etag`, so a caller
 never picks the ETag form → [STORAGE.md](STORAGE.md#s3-conditional-writes). The classifiers that
-retry and the metadata rewrite need live here too, so this module stays a leaf.
+retry needs live here too, so this module stays a leaf.
 
 Copies and metadata rewrites start from one HEAD of the source (`CopySource`), whose ETag every
 copy request is conditional on, and from the canned ACL to set, which a separate read the ETag does
@@ -26,7 +26,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import logging
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
@@ -88,7 +88,6 @@ _UPLOAD_PART_SIZE = 50 * MIB
 _UPLOAD_MULTIPART_THRESHOLD = 100 * MIB
 
 _S3_PRECONDITION_CODES = frozenset({"412", "PreconditionFailed"})
-_S3_METADATA_TOO_LARGE_CODES = frozenset({"MetadataTooLarge"})
 _S3_INVALID_ARGUMENT_CODES = frozenset({"InvalidArgument"})
 
 
@@ -124,12 +123,6 @@ def is_s3_invalid_argument(exc: ClientError) -> bool:
     """
     code, _ = s3_code_and_status(exc)
     return code in _S3_INVALID_ARGUMENT_CODES
-
-
-def is_s3_metadata_too_large(exc: ClientError) -> bool:
-    """Return True iff *exc* refuses a metadata write over the S3 size limit."""
-    code, _ = s3_code_and_status(exc)
-    return code in _S3_METADATA_TOO_LARGE_CODES
 
 
 def _bare_etag(etag: str) -> str | None:
@@ -721,59 +714,20 @@ class S3Client:
 
     def object_rewrite_metadata(
         self,
-        bucket: str,
-        key: str,
-        transform: Callable[[Mapping[str, str]], Sequence[Mapping[str, str]]],
-        acl: ObjectCannedACL | None = None,
+        src: CopySource,
+        metadata: Mapping[str, str],
         *,
         on_send: Callable[[], None] = _no_op,
     ) -> None:
-        """Replace the user metadata of `key` with the first candidate `transform` gives that fits.
-
-        Reads the source once → `object_copy_source`, then rewrites it with each candidate of
-        `transform(source metadata)` in turn. A candidate over the S3 size limit
-        (``MetadataTooLarge``) gives way to the next, on the same source, so with the same ETag
-        condition and no second HEAD or ACL read → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
-
-        Args:
-            bucket: Bucket.
-            key: Object key.
-            transform: Maps the source's metadata, keys lowercase, to at least one candidate to
-                write, in order; callers lowercase their keys before any merge.
-            acl: Canned ACL the rewrite sets; None keeps the object's group canned ACL.
-            on_send: Called as `object_copy_from` calls it, before each candidate's write.
-
-        Raises:
-            ClientError: A 412 if the object changed since the HEAD, ``MetadataTooLarge`` if the
-                last candidate is over the limit too, or any other failure at once.
-            S3LateTagError: If the tag write after a large rewrite fails; the rewrite landed.
-        """
-        src = self.object_copy_source(bucket, key, acl)
-        candidates = list(transform(src.metadata))
-        while True:
-            metadata = candidates.pop(0)
-            try:
-                self._rewrite_from(src, metadata, on_send)
-            except ClientError as exc:
-                if not candidates or not is_s3_metadata_too_large(exc):
-                    raise
-                logger.warning(
-                    "Metadata of %s/%s exceeds the S3 limit; replacing it with keys %s",
-                    bucket,
-                    key,
-                    sorted(candidates[0]),
-                )
-            else:
-                return
-
-    def _rewrite_from(
-        self, src: CopySource, metadata: Mapping[str, str], on_send: Callable[[], None]
-    ) -> None:
         """Replace the user metadata of `src` with `metadata`, keys as given.
+
+        Callers lowercase the keys before any merge, as `src.metadata` already is
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). Every request that carries it as
-        ``IfMatch`` goes through `retry_bare_etag`.
+        ``IfMatch`` goes through `retry_bare_etag`; `on_send` is called as `object_copy_from`
+        calls it.
         """
         if src.size < LARGE_OBJECT_THRESHOLD:
             rewrite_args = _new_object_args(src, metadata)

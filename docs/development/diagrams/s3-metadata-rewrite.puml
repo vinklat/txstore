@@ -3,40 +3,40 @@ participant StorageS3
 participant S3Client
 database Backend
 
-StorageS3 -> S3Client : object_rewrite_metadata(key, transform, acl)
+StorageS3 -> S3Client : object_copy_source(key, acl)
 S3Client -> Backend : HEAD key (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
-alt source read fails: HEAD (no ETag or size → OSError) or ACL read
+alt source read succeeds
+  S3Client --> StorageS3 : CopySource
+else HEAD (no ETag or size → OSError) or ACL read fails
   S3Client --> StorageS3 : error, nothing written
   StorageS3 -> StorageS3 : StorageException; the key's sidecar entry is kept, and nothing below runs
 end
-S3Client -> S3Client : CopySource; candidates = transform(source metadata)
-loop each candidate, on the same CopySource
-  alt size < 5 GiB
-    S3Client -> Backend : CopyObject key → key, REPLACE, content and storage headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
-    opt 412 on the quoted ETag
-      S3Client -> Backend : CopyObject, CopySourceIfMatch=ETag, IfMatch=<bare ETag>
-    end
-  else size >= 5 GiB
-    S3Client -> Backend : GET tagging
-    S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
-    loop ranges of 256 MiB or more
-      S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
-    end
-    S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
-    opt 412 on the quoted ETag
-      S3Client -> Backend : CompleteMultipartUpload, IfMatch=<bare ETag>
-    end
-    opt source has tags
-      S3Client -> Backend : PutObjectTagging key
-    end
+StorageS3 -> S3Client : object_rewrite_metadata(source, new metadata)
+alt size < 5 GiB
+  S3Client -> Backend : CopyObject key → key, REPLACE, content and storage headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
+  opt 412 on the quoted ETag
+    S3Client -> Backend : CopyObject, CopySourceIfMatch=ETag, IfMatch=<bare ETag>
   end
-  opt MetadataTooLarge on CopyObject or CreateMultipartUpload, a candidate left (add_metadata: new entries only)
-    S3Client -> S3Client : a warning is logged; next candidate
+else size >= 5 GiB
+  S3Client -> Backend : GET tagging
+  S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
+  loop ranges of 256 MiB or more
+    S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
+  end
+  S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
+  opt 412 on the quoted ETag
+    S3Client -> Backend : CompleteMultipartUpload, IfMatch=<bare ETag>
+  end
+  opt source has tags
+    S3Client -> Backend : PutObjectTagging key
   end
 end
 alt rewrite succeeds
   S3Client --> StorageS3 : done
+else MetadataTooLarge on CopyObject or CreateMultipartUpload (add_metadata only)
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> S3Client : object_rewrite_metadata(same source, new entries only); a warning is logged
 else any other tag read, CreateMultipartUpload, or part failure (multipart only; on_send not called)
   S3Client -> Backend : AbortMultipartUpload (after a part fails; a failed abort is logged)
   S3Client --> StorageS3 : error, nothing written

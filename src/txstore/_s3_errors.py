@@ -1,7 +1,7 @@
 """S3 ``ClientError`` classifiers and the `StorageException` translation.
 
-The precondition, invalid-argument, and metadata-too-large classifiers live in `_s3_client`, beside
-the ETag-form retry and the metadata rewrite that use them.
+The precondition and invalid-argument classifiers live in `_s3_client`, beside the ETag-form retry
+that uses them.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ _S3_NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _S3_BUCKET_NOT_FOUND_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
 _S3_CONFLICT_CODES = frozenset({"409", "ConditionalRequestConflict"})
 _S3_ACCESS_DENIED_CODES = frozenset({"403", "AccessDenied", "Forbidden"})
+_S3_METADATA_TOO_LARGE_CODES = frozenset({"MetadataTooLarge"})
 
 
 def is_s3_not_found(exc: BaseException) -> bool:
@@ -93,6 +94,12 @@ def is_s3_access_denied(exc: BaseException | None) -> bool:
         return False
     code, http = s3_code_and_status(exc)
     return code in _S3_ACCESS_DENIED_CODES or http == 403
+
+
+def is_s3_metadata_too_large(exc: ClientError) -> bool:
+    """Return True iff *exc* refuses a metadata write over the S3 size limit."""
+    code, _ = s3_code_and_status(exc)
+    return code in _S3_METADATA_TOO_LARGE_CODES
 
 
 @contextmanager

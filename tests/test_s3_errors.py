@@ -1,7 +1,7 @@
 """Tests for txstore/_s3_errors.py: the ClientError classifiers and the `s3_errors` translation.
 
-The precondition, invalid-argument, and metadata-too-large classifiers, the summary, and the
-ETag-form retry are tested with `_s3_client`, which owns them. The not-found classifier is
+The precondition and invalid-argument classifiers, the summary, and the ETag-form retry are tested
+with `_s3_client`, which owns them. The not-found classifier is
 deliberately stricter than the conditional-write ones:
 a missing object is a terminal verdict, a refused write only means "retry"
 (STORAGE.md#locking).
@@ -19,6 +19,7 @@ from txstore._s3_errors import (
     is_s3_access_denied,
     is_s3_bucket_not_found,
     is_s3_conditional_conflict,
+    is_s3_metadata_too_large,
     is_s3_not_found,
     s3_errors,
 )
@@ -136,6 +137,15 @@ def test_access_denied_rejects_an_unrelated_failure() -> None:
 def test_access_denied_rejects_what_is_not_a_client_error() -> None:
     assert is_s3_access_denied(None) is False
     assert is_s3_access_denied(OSError("connection reset")) is False
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("MetadataTooLarge", True), ("AccessDenied", False), ("", False)],
+    ids=["too-large", "other-code", "no-code"],
+)
+def test_metadata_too_large_matches_only_its_code(code: str, expected: bool) -> None:
+    assert is_s3_metadata_too_large(client_error(code, status=400)) is expected
 
 
 def test_the_classifiers_are_mutually_exclusive_for_a_missing_key() -> None:

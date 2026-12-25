@@ -625,6 +625,18 @@ def test_copy_source_without_public_acl_does_not_grant_public(moto_server: str) 
         assert not is_public(s, "dst.txt")
 
 
+def test_add_metadata_without_acl_logs_the_kept_acl(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage.put("a.txt", b"x", acl="public-read")
+    with caplog.at_level(logging.DEBUG, logger="txstore.storage_s3"):
+        storage.add_metadata("a.txt", {"k": "v"})
+    assert "acl=None" not in caplog.text
+    assert "acl=kept" in caplog.text
+    assert "acl=public-read" in caplog.text
+    assert is_public(storage, "a.txt")
+
+
 def test_put_records_acl_in_sidecar_inside_a_transaction(storage: StorageS3) -> None:
     storage.transaction_begin()
     storage.put("a.txt", b"x", acl="bucket-owner-full-control")

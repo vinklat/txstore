@@ -22,7 +22,7 @@ Owns: directories, module ownership, the public façade, and internal import dir
 | `src/txstore/_timestamp.py` | `Timestamp` → [STORAGE.md](STORAGE.md#timestamps). |
 | `src/txstore/_env.py` | The only reader of `os.environ` → [CONFIG.md](CONFIG.md#resolution). |
 | `src/txstore/_s3_client.py` | boto3 wrapper, canned-ACL literals, the copy source `CopySource` and the `S3LateTagError` of a landed copy → [STORAGE.md](STORAGE.md#s3-copies). |
-| `src/txstore/_s3_client.py` errors | The `s3_code_and_status` extractor every `ClientError` classifier reads, the precondition-failed and invalid-argument classifiers, `s3_error_summary`, and the `retry_bare_etag` ETag-form retry every `IfMatch` request goes through → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
+| `src/txstore/_s3_client.py` | Errors: the `s3_code_and_status` extractor the `_s3_errors` and client classifiers read, the precondition-failed and invalid-argument classifiers, `s3_error_summary`, and the `retry_bare_etag` ETag-form retry every `IfMatch` request goes through → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | `src/txstore/_s3_acl.py`, `_s3_errors.py` | S3 public-ACL probe; the not-found, bucket-not-found, conflict, access-denied, and metadata-too-large `ClientError` classifiers, the `found` not-found sentinel, and the `s3_errors` translation to `StorageException`. |
 | `src/txstore/_s3_lock.py` | S3 history lock on conditional writes → [STORAGE.md](STORAGE.md#locking). |
 | `src/txstore/_capabilities.py`, `_fs_paths.py`, `_reserved.py` | Capability stubs, FS path confinement and xattrs, reserved root names. |

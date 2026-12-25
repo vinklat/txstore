@@ -364,7 +364,7 @@ arguments or variables → [CONFIG.md](CONFIG.md#history-retention); values →
 | Orphan scope | Only an explicit `prune(..., orphans=True)` sweeps. `maybe_transaction` never does: auto-prune already runs under `history_lock`, so this is a scope choice that keeps deletes of unrecorded objects explicit, not a locking limitation. |
 | Nested roots | Roots do not nest: a sweep lists the whole subtree and `history_lock` excludes only its own root's writers, so a sweep of an outer root deletes an inner root's footmarks, committed and in flight. |
 | Dry run | A prune decides everything before it deletes anything, and orphans are classified against every record, expiring ones included, so a dry run reports the same records, footmark paths, and orphan paths as a real run and changes nothing. |
-| Dry-run lock | The lock is still taken, since orphan classification is only sound with writers excluded. |
+| Dry-run lock | The lock is still taken, since orphan classification is only sound with writers excluded, and checked before the plan is returned: a lost lock → `StorageException`. |
 | Malformed history | Every record is parsed on `load`, so a malformed one fails a real run where it fails the dry run: before anything is deleted. |
 
 ### Locking

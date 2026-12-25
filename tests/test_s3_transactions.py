@@ -1139,16 +1139,18 @@ def test_lock_lost_before_the_history_write_keeps_the_peers_records(storage: Sto
     assert record.timestamp.to_json() == peer["timestamp"]
 
 
-@pytest.mark.parametrize("operation", ["revert", "prune"])
+@pytest.mark.parametrize("operation", ["revert", "prune", "dry-run"])
 def test_lock_lost_before_a_revert_or_prune_changes_nothing(
     storage: StorageS3, operation: str
 ) -> None:
     seed_old_and_new(storage)
     history = TransactionHistory(storage)
     later = datetime.now(UTC) + timedelta(days=400)
+    prune = partial(history.prune, HistoryRetention(keep=1, max_age_days=90), now=later)
     run: dict[str, Callable[[], object]] = {
         "revert": history.revert_last,
-        "prune": lambda: history.prune(HistoryRetention(keep=1, max_age_days=90), now=later),
+        "prune": prune,
+        "dry-run": partial(prune, dry_run=True),
     }
     before = _raw_keys(storage)
     with (

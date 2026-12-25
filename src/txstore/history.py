@@ -513,7 +513,11 @@ class TransactionHistory:
         with history_lock(storage):
             records = self.load()
             plan = _plan_prune(storage, records, retention, now, orphans=orphans, listing=None)
-            return plan if dry_run else self._apply_prune(storage, records, plan)
+            if dry_run:
+                # A plan made after the lock was lost may name a peer's staged writes as orphans.
+                storage._obj_lock_check()
+                return plan
+            return self._apply_prune(storage, records, plan)
 
     def _prune_locked(
         self,

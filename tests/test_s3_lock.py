@@ -47,9 +47,8 @@ from txstore._s3_lock import (
     _LockObject,
     _read_state,
     _release,
-    _try_create,
     _try_steal_breakable,
-    _try_take_over,
+    _try_write,
 )
 
 
@@ -70,7 +69,7 @@ def _lock(storage: StorageS3) -> _LockObject:
 
 
 def _no_lost_race(exc: ClientError) -> None:
-    """`_try_take_over`'s *on_lost* for a write that must not lose a race."""
+    """`_try_write`'s *on_lost* for a write that must not lose a race."""
     pytest.fail(f"take-over unexpectedly lost the race: {exc}")
 
 
@@ -116,10 +115,10 @@ def test_s3_history_lock_if_none_match_blocks_second_holder(storage: StorageS3) 
     """While a lock is held, a second acquire attempt must not create a second lock."""
     with history_lock(storage):
         assert storage.exists(LOCK_FILENAME)
-        assert _try_create(_lock(storage), owner="other") is None
+        assert _try_write(_lock(storage), owner="other") is None
     assert not storage.exists(LOCK_FILENAME)
     # A create that wins returns the version tag the holder releases against.
-    assert isinstance(_try_create(_lock(storage), owner="solo"), str)
+    assert isinstance(_try_write(_lock(storage), owner="solo"), str)
 
 
 def test_s3_history_lock_serialises_concurrent_writers(
@@ -346,7 +345,10 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
         state = real_read(st)
         reads["n"] += 1
         if state is not None and reads["n"] == 1:
-            assert lock_mod._try_take_over(st, "peer", state.etag, _no_lost_race) is not None
+            assert (
+                lock_mod._try_write(st, "peer", if_match=state.etag, on_lost=_no_lost_race)
+                is not None
+            )
         return state  # deliberately stale ETag on the first read
 
     monkeypatch.setattr(lock_mod, "_read_state", read_then_peer_takes_over)
@@ -374,7 +376,7 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 def test_s3_delete_lock_is_conditional(storage: StorageS3) -> None:
     """Release deletes only the holder's own version of the lock object."""
     _require_conditional_delete(storage)
-    etag = _try_create(_lock(storage), owner="me")
+    etag = _try_write(_lock(storage), owner="me")
     assert etag is not None
 
     # A peer replaced the body: our stale ETag must not delete their lock.
@@ -441,11 +443,30 @@ def test_s3_lock_conditional_conflict_is_retried_not_fatal(storage: StorageS3) -
     insert/sync instead of looping.
     """
     conflict = client_error("ConditionalRequestConflict", 409, "PutObject")
-    assert _conditional_write_lost(conflict) is True
+    assert _conditional_write_lost(conflict, take_over=False) is True
 
     client = storage._s3_client._client
     with patch.object(client, "put_object", side_effect=conflict):
-        assert _try_create(_lock(storage), owner="racer") is None
+        assert _try_write(_lock(storage), owner="racer") is None
+    assert not storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_create_treats_a_missing_key_as_a_failure(storage: StorageS3) -> None:
+    """A 404 on the create is no lost race, as it is on a take-over: acquire fails at once.
+
+    A create writes only to an absent key, so a not-found answer points at a wrong bucket or
+    endpoint; retrying would wait out the acquire timeout → STORAGE.md#locking.
+    """
+    missing = client_error("NoSuchKey", 404, "PutObject")
+    assert _conditional_write_lost(missing, take_over=False) is False
+    assert _conditional_write_lost(missing, take_over=True) is True
+
+    client = storage._s3_client._client
+    with (
+        patch.object(client, "put_object", side_effect=missing),
+        pytest.raises(StorageException, match="Failed to acquire history lock"),
+    ):
+        _try_write(_lock(storage), owner="me")
     assert not storage.exists(LOCK_FILENAME)
 
 
@@ -460,7 +481,7 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
     client = storage._s3_client._client
     with patch.object(client, "put_object", side_effect=put_without_etag):
         with pytest.raises(StorageException, match="carried no ETag"):
-            _try_create(_lock(storage), owner="untaggable")
+            _try_write(_lock(storage), owner="untaggable")
 
     # Without the cleanup the object would sit here for the whole TTL.
     assert not storage.exists(LOCK_FILENAME)
@@ -480,7 +501,7 @@ def test_s3_release_lock_retries_transient_delete_failure(
     """
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
 
-    etag = _try_create(_lock(storage), owner="me")
+    etag = _try_write(_lock(storage), owner="me")
     assert etag is not None
 
     client = storage._s3_client._client
@@ -529,9 +550,9 @@ def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: Storag
 
     with patch.object(client, "put_object", side_effect=down):
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
-            _try_create(_lock(storage), owner="me")
+            _try_write(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
+            _try_write(_lock(storage), owner="me", if_match='"deadbeef"', on_lost=_no_lost_race)
 
     with (
         patch.object(client, "delete_object", side_effect=down),
@@ -622,7 +643,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
     """An endpoint failing every read must not log one warning per 0.25 s retry."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.01)
-    assert _try_create(_lock(storage), owner="peer") is not None
+    assert _try_write(_lock(storage), owner="peer") is not None
     client = storage._s3_client._client
 
     with (
@@ -677,9 +698,9 @@ def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3)
 
     with patch.object(client, "put_object", side_effect=denied):
         with pytest.raises(StorageException, match="Failed to acquire history lock"):
-            _try_create(_lock(storage), owner="me")
+            _try_write(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
-            _try_take_over(_lock(storage), owner="me", etag='"deadbeef"', on_lost=_no_lost_race)
+            _try_write(_lock(storage), owner="me", if_match='"deadbeef"', on_lost=_no_lost_race)
     with (
         patch.object(client, "delete_object", side_effect=denied),
         pytest.raises(StorageException, match="Failed to release history lock"),
@@ -692,7 +713,7 @@ def test_s3_lock_refused_read_aborts_the_acquire(
 ) -> None:
     """A 403 on the lock read cannot clear within the timeout, so it aborts like a refused write."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
-    assert _try_create(_lock(storage), owner="peer") is not None
+    assert _try_write(_lock(storage), owner="peer") is not None
     client = storage._s3_client._client
 
     with (
@@ -717,7 +738,7 @@ def test_s3_lock_untaggable_create_raises_even_when_the_drop_fails(
         caplog.at_level(logging.ERROR, logger="txstore._s3_lock"),
         pytest.raises(StorageException, match="carried no ETag"),
     ):
-        _try_create(_lock(storage), owner="untaggable")
+        _try_write(_lock(storage), owner="untaggable")
     assert "Failed to drop un-taggable" in caplog.text
 
 
@@ -773,7 +794,7 @@ def _release_after_a_quoted_412(
 ) -> tuple[str, list[str]]:
     """Release our own lock while ``DeleteObject`` refuses the quoted ETag with 412 and the bare one
     with *bare_error*, then lets any later delete through; return the ETag and the forms sent."""
-    etag = _try_create(_lock(storage), owner="me")
+    etag = _try_write(_lock(storage), owner="me")
     assert etag is not None
     client = storage._s3_client._client
     real_delete = client.delete_object
@@ -857,13 +878,13 @@ def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None
 )
 def test_s3_lock_takeover_reports_a_lost_race(storage: StorageS3, code: str, status: int) -> None:
     """A take-over that lost the race hands its refusal to *on_lost* and returns ``None``."""
-    etag = _try_create(_lock(storage), owner="peer")
+    etag = _try_write(_lock(storage), owner="peer")
     assert etag is not None
     client = storage._s3_client._client
     lost = client_error(code, status)
     seen: list[ClientError] = []
     with patch.object(client, "put_object", side_effect=_refuse_if_match(client.put_object, lost)):
-        assert _try_take_over(_lock(storage), "me", etag, seen.append) is None
+        assert _try_write(_lock(storage), "me", if_match=etag, on_lost=seen.append) is None
     assert seen == [lost]
 
 

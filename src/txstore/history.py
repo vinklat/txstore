@@ -428,18 +428,7 @@ class TransactionHistory:
         Raises:
             StorageException: If the backend cannot revert, or the history is malformed.
         """
-        storage = self._storage
-        if not is_transactional(storage):
-            raise StorageException(_NO_REVERT)
-        with history_lock(storage):
-            records = self.load()
-            if not records:
-                return None
-            last = records[-1]
-            storage.transaction_revert(last)
-            self.save(records[:-1])
-            logger.debug("Reverted transaction %d and removed history entry", last.id)
-            return last
+        return self._drop_last(revert=True)
 
     def pop_last(self) -> TransactionModel | None:
         """Remove and return the last history record without reverting storage.
@@ -454,15 +443,34 @@ class TransactionHistory:
         Raises:
             StorageException: If the backend records no history, or the history is malformed.
         """
-        if not is_transactional(self._storage):
-            raise StorageException(_NO_HISTORY)
-        with history_lock(self._storage):
+        return self._drop_last(revert=False)
+
+    def _drop_last(self, *, revert: bool) -> TransactionModel | None:
+        """Drop the last history record under ``history_lock``, reverting it first if *revert*.
+
+        Returns:
+            The dropped transaction, or ``None`` if history was empty.
+
+        Raises:
+            StorageException: If the backend cannot revert or records no history, or the history
+                is malformed.
+        """
+        storage = self._storage
+        if not is_transactional(storage):
+            raise StorageException(_NO_REVERT if revert else _NO_HISTORY)
+        with history_lock(storage):
             records = self.load()
             if not records:
                 return None
+            last = records[-1]
+            if revert:
+                storage.transaction_revert(last)
             self.save(records[:-1])
-            logger.debug("Removed transaction %d from history", records[-1].id)
-            return records[-1]
+            if revert:
+                logger.debug("Reverted transaction %d and removed history entry", last.id)
+            else:
+                logger.debug("Removed transaction %d from history", last.id)
+            return last
 
     def prune(
         self,

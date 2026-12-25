@@ -19,7 +19,11 @@ Metrics tracked:
       counts one, whether it renamed or copied then deleted.
 """
 
+from dataclasses import dataclass, field, fields
 
+
+# eq=False keeps identity equality and hashing, init=False the zero-argument constructor.
+@dataclass(eq=False)
 class StorageMetrics:
     """Metrics container for Storage operations.
 
@@ -41,36 +45,23 @@ class StorageMetrics:
             itself counts one.
     """
 
-    def __init__(self) -> None:
-        """Initialize all metrics to zero."""
-        self.read_objects_total = 0
-        self.read_bytes = 0
-        self.read_errors_total = 0
-        self.write_objects_total = 0
-        self.write_bytes = 0
-        self.write_errors_total = 0
-        self.delete_objects_total = 0
-
-    def __repr__(self) -> str:
-        """Return a string representation of the metrics."""
-        counters = ", ".join(f"{name}={value}" for name, value in self.dump().items())
-        return f"StorageMetrics({counters})"
+    read_objects_total: int = field(default=0, init=False)
+    read_bytes: int = field(default=0, init=False)
+    read_errors_total: int = field(default=0, init=False)
+    write_objects_total: int = field(default=0, init=False)
+    write_bytes: int = field(default=0, init=False)
+    write_errors_total: int = field(default=0, init=False)
+    delete_objects_total: int = field(default=0, init=False)
 
     def dump(self) -> dict[str, int]:
         """Return all metrics as a dictionary.
 
+        Only the counters declared here, so a dataclass subclass's own fields stay out.
+
         Returns:
             Dict[str, int]: All metrics as key-value pairs.
         """
-        return {
-            "read_objects_total": self.read_objects_total,
-            "read_bytes": self.read_bytes,
-            "read_errors_total": self.read_errors_total,
-            "write_objects_total": self.write_objects_total,
-            "write_bytes": self.write_bytes,
-            "write_errors_total": self.write_errors_total,
-            "delete_objects_total": self.delete_objects_total,
-        }
+        return {f.name: getattr(self, f.name) for f in fields(StorageMetrics)}
 
     def read_objects_inc(self) -> None:
         """Increment ``read_objects_total`` by 1.

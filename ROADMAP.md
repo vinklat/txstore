@@ -7,8 +7,8 @@ Planned releases, deferred work, and places the code does not yet meet a contrac
 
 | Version | Goal | Blocked by |
 | -- | -- | -- |
+| 0.1.7 | An S3 lock write ambiguous in transport meets the held-body rule → [STORAGE.md](STORAGE.md#locking) | — |
 | 0.2.0 | Debian package `python3-txstore` for forky | Upload path and deadline → [SETUP.md](SETUP.md#debian-package) |
-| 0.2.1 | An S3 lock write ambiguous in transport meets the held-body rule → [STORAGE.md](STORAGE.md#locking) | — |
 | 1.0.0 | Stable API: the façade frozen before the forky freeze, so forky ships an API maintained for the whole release | Backlog rows whose trigger names 1.0.0 |
 
 ## Backlog
@@ -52,7 +52,7 @@ Restructuring that adds no capability; some rows reshape the public API before 1
 | -- | -- | -- |
 | Split `Storage` into readable, writable, and transactional interfaces | Before freezing the façade (1.0.0): the read-only and write-only mixins exist mainly to stub half of a 17-method ABC, and `TransactionNotSupportedMixin` only stubs transaction names on non-transactional backends; the split also adds the public transactional type that `is_transactional` narrows to, leaving `FootmarkMixin` an implementation mixin | [STORAGE.md](STORAGE.md#storage-abi) |
 | Inject `S3Client` into `StorageS3`; no network I/O in the constructor | A caller needs a fake client or lazy bucket creation; `create_bucket` runs in `__init__` today | [STORAGE.md](STORAGE.md#construction) |
-| Bind the bucket inside `S3Client` | The `S3Client` surface is next refactored: every call passes the same bucket, and `_LockObject` and `is_public` carry it too; `_LockObject` and its eight helpers then become one `_S3Lock` class | [STRUCTURE.md](STRUCTURE.md#layout) |
+| Bind the bucket inside `S3Client` | The `S3Client` surface is next refactored: every call passes the same bucket, and `_LockObject` and `is_public` carry it too; `_LockObject` and its seven helpers then become one `_S3Lock` class | [STRUCTURE.md](STRUCTURE.md#layout) |
 | A typed `S3Client` error for a refused condition, as `S3LateTagError` is for a late tag write | Binding the bucket inside `S3Client` lands: `_obj_copy` and `_rewrite_metadata` still read a botocore 412; the lock keeps its own reading → [STORAGE.md](STORAGE.md#locking) | [STORAGE.md](STORAGE.md#s3-conditional-writes) |
 | A "may have landed" verdict on `S3Client` errors in place of `on_send` and `_SendFlag` | Binding the bucket inside `S3Client` lands: the sent flag drops a sidecar entry even after a multipart abort the client proved | [STORAGE.md](STORAGE.md#s3-acl-rules) |
 | Move the canned-ACL choice sets, parsers, and public-ACL set beside the `S3Client` literals, behind an `AclPolicy` holding the default, bucket, reserved, and verify-public settings | Binding the bucket inside `S3Client` lands: ACL rules span `_s3_client`, `storage_s3`, `_s3_acl`, and `factory`, the four settings always travel together, and `acl: str \| None` means an octal mode on `fs` and a canned ACL on `s3` | [STORAGE.md](STORAGE.md#s3-acl-rules) |
@@ -105,4 +105,4 @@ the deviation by its first words and links its section; `—` means none is reco
 | [STORAGE.md](STORAGE.md#locking) | `history_lock` spans the whole `maybe_transaction` body, including bulk transfers, and the whole `prune` run; a peer writer that waits past the S3 acquire timeout fails instead of queueing. | `txstore/history.py` `maybe_transaction`, `prune` | — |
 | [STORAGE.md](STORAGE.md#locking) | Expiry is judged by the breaker's clock against the holder's stamp, so a clock skew approaching the 12 h TTL breaks a live lock early or keeps an expired one. | `txstore/_s3_lock.py` `_body_is_breakable` | — |
 | [STORAGE.md](STORAGE.md#locking) | The S3 lock stamps `expires_at` once at acquire and never renews it, so a critical section outliving the TTL can be taken over while its holder still runs. | `txstore/_s3_lock.py` `s3_lock` | Renewable S3 lock → [features](#features) |
-| [STORAGE.md](STORAGE.md#locking) | A lock write that commits while its response is lost, and every later attempt, including the ETag-form retry, fails in transport or with a 5xx, aborts the acquire with the body left inside its TTL; peers wait for it to expire. | `txstore/_s3_lock.py` `_try_create`, `_try_take_over` | Release 0.2.1 → [releases](#releases) |
+| [STORAGE.md](STORAGE.md#locking) | A lock write that commits while its response is lost, and every later attempt, including the ETag-form retry, fails in transport or with a 5xx, aborts the acquire with the body left inside its TTL; peers wait for it to expire. | `txstore/_s3_lock.py` `_try_write` | Release 0.1.7 → [releases](#releases) |

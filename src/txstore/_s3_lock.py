@@ -160,7 +160,7 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
     acquire_log = _AcquireLog(key)
     while True:
-        etag = _try_create(lock, owner)
+        etag = _try_write(lock, owner)
         if etag is not None:
             break
         etag = _try_steal_breakable(lock, owner, acquire_log)
@@ -215,34 +215,59 @@ def _etag_or_drop(lock: _LockObject, etag: str) -> str:
     return _require_etag(lock, etag)
 
 
-def _conditional_write_lost(exc: ClientError) -> bool:
+def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     """Return True if a conditional write lost the race for the lock.
 
-    Covers a refused precondition, a concurrent-write conflict, and a vanished object: a
-    conditional write against a missing key answers ``NoSuchKey`` on some endpoints and 412 on
-    others. All mean a peer touched the lock, so retry from the top.
+    A refused precondition (412) and a concurrent-write conflict (409) mean a peer touched the
+    lock, so retry from the top. A take-over also counts a not-found answer: its ``IfMatch``
+    target vanished, which some endpoints answer with ``NoSuchKey`` and others with 412. A create
+    writes only to an absent key, so a 404 there cannot be a lost race; it points at a wrong
+    bucket or endpoint and raises at once instead of retrying until the acquire timeout.
     """
-    return is_s3_precondition_failed(exc) or is_s3_conditional_conflict(exc) or is_s3_not_found(exc)
+    return (
+        is_s3_precondition_failed(exc)
+        or is_s3_conditional_conflict(exc)
+        or (take_over and is_s3_not_found(exc))
+    )
 
 
-def _try_create(lock: _LockObject, owner: str) -> str | None:
-    """Create the lock object if absent.
+def _try_write(
+    lock: _LockObject,
+    owner: str,
+    *,
+    if_match: str | None = None,
+    on_lost: Callable[[ClientError], None] | None = None,
+) -> str | None:
+    """Write a lock body for *owner*: create the lock object, or replace it under *if_match*.
+
+    Args:
+        lock: The lock object.
+        owner: Owner id of this acquire.
+        if_match: ETag the breakable body was read with, for a take-over; ``None`` creates the
+            lock object only if it is absent.
+        on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
 
     Returns:
-        The new ETag, or ``None`` when a lock object already exists or a concurrent conditional
-        write conflicted; both mean "retry".
+        The new ETag, or ``None`` when the write lost the race: a lock object already exists, it
+        changed or vanished since it was read, or a concurrent conditional write conflicted. All
+        mean "retry".
 
     Raises:
-        StorageException: On any failure other than the refused write, including the
-            connection errors botocore reports as ``BotoCoreError``.
+        StorageException: On any other failure, including the connection errors botocore reports
+            as ``BotoCoreError``.
     """
-    with s3_errors("Failed to acquire history lock"):
+    take_over = if_match is not None
+    verb = "take over" if take_over else "acquire"
+    body = _lock_body(owner)
+    with s3_errors(f"Failed to {verb} history lock"):
         try:
-            etag = lock.client.object_put_if_absent(
-                lock.bucket, lock.key, _lock_body(owner), lock.acl
+            etag = lock.client.object_put_conditional(
+                lock.bucket, lock.key, body, lock.acl, if_match=if_match
             )
         except ClientError as exc:
-            if is_s3_precondition_failed(exc) or is_s3_conditional_conflict(exc):
+            if _conditional_write_lost(exc, take_over=take_over):
+                if on_lost is not None:
+                    on_lost(exc)
                 return None
             raise
     return _etag_or_drop(lock, etag)
@@ -291,36 +316,6 @@ def _body_is_breakable(data: dict[str, object]) -> bool:
     return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
 
 
-def _try_take_over(
-    lock: _LockObject, owner: str, etag: str, on_lost: Callable[[ClientError], None]
-) -> str | None:
-    """Replace the lock body while it still matches *etag*.
-
-    Args:
-        lock: The lock object.
-        owner: Owner id of this acquire.
-        etag: ETag the breakable body was read with.
-        on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
-
-    Returns:
-        The new ETag, or ``None`` when the write lost the race.
-
-    Raises:
-        StorageException: On any other failure, including the connection errors botocore reports
-            as ``BotoCoreError``.
-    """
-    body = _lock_body(owner)
-    with s3_errors("Failed to take over history lock"):
-        try:
-            new_etag = lock.client.object_put_if_match(lock.bucket, lock.key, body, lock.acl, etag)
-        except ClientError as exc:
-            if _conditional_write_lost(exc):
-                on_lost(exc)
-                return None
-            raise
-    return _etag_or_drop(lock, new_etag)
-
-
 def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> str | None:
     """Take the lock over if one consistent read shows it is breakable.
 
@@ -361,8 +356,11 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     acquire_log.read_succeeded(breakable=breakable)
     if not breakable:
         return None
-    taken = _try_take_over(
-        lock, owner, state.etag, partial(acquire_log.take_over_refused, state.etag)
+    taken = _try_write(
+        lock,
+        owner,
+        if_match=state.etag,
+        on_lost=partial(acquire_log.take_over_refused, state.etag),
     )
     if taken is not None:
         logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)

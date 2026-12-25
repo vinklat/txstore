@@ -534,9 +534,9 @@ class S3Client:
 
     def object_upload(
         self,
-        data: IO[bytes],
         bucket: str,
         key: str,
+        data: IO[bytes],
         metadata: dict[str, str] | None = None,
         acl: ObjectCannedACL | None = None,
         io_chunksize: int = 256 * KIB,
@@ -544,9 +544,9 @@ class S3Client:
         """Stream `data` to `key`, switching to a threaded multipart upload for large bodies.
 
         Args:
-            data: Readable binary stream.
             bucket: Target bucket.
             key: Target key.
+            data: Readable binary stream.
             metadata: User metadata.
             acl: Canned ACL.
             io_chunksize: Read size from `data`.
@@ -587,35 +587,34 @@ class S3Client:
 
     # Objects: conditional writes (the history lock)
 
-    def object_put_if_absent(
-        self, bucket: str, key: str, data: bytes, acl: ObjectCannedACL | None
+    def object_put_conditional(
+        self,
+        bucket: str,
+        key: str,
+        data: bytes,
+        acl: ObjectCannedACL | None,
+        *,
+        if_match: str | None,
     ) -> str:
-        """Create `key` only if it does not exist (``IfNoneMatch=*``); `acl=None` sends none.
+        """Create `key` only if absent, or overwrite it only while its ETag is still `if_match`.
+
+        ``if_match=None`` sends ``IfNoneMatch=*``; an ETag sends ``IfMatch``, and a 412 is retried
+        once with the bare ETag → `retry_bare_etag`. `acl=None` sends no ACL header.
 
         Returns:
             The new object's ETag as reported, or ``""`` when the endpoint omitted it.
         """
-        resp = self._client.put_object(
-            Bucket=bucket, Key=key, Body=data, IfNoneMatch="*", **_acl_args(acl)
-        )
-        return str(resp.get("ETag") or "")
-
-    def object_put_if_match(
-        self, bucket: str, key: str, data: bytes, acl: ObjectCannedACL | None, etag: str
-    ) -> str:
-        """Overwrite `key` only while its ETag is still `etag` (``IfMatch``); `acl=None` sends none.
-
-        A 412 is retried once with the bare ETag → `retry_bare_etag`.
-
-        Returns:
-            The new object's ETag as reported, or ``""`` when the endpoint omitted it.
-        """
-        resp = retry_bare_etag(
-            lambda form: self._client.put_object(
-                Bucket=bucket, Key=key, Body=data, IfMatch=form, **_acl_args(acl)
-            ),
-            etag,
-        )
+        if if_match is None:
+            resp = self._client.put_object(
+                Bucket=bucket, Key=key, Body=data, IfNoneMatch="*", **_acl_args(acl)
+            )
+        else:
+            resp = retry_bare_etag(
+                lambda form: self._client.put_object(
+                    Bucket=bucket, Key=key, Body=data, IfMatch=form, **_acl_args(acl)
+                ),
+                if_match,
+            )
         return str(resp.get("ETag") or "")
 
     def object_get_with_etag(self, bucket: str, key: str) -> tuple[bytes, str]:

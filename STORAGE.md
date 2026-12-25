@@ -253,7 +253,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_check() -> None` | A writer lock this instance held and lost → `StorageException`. No default; abstract. A no-op on FS: an `flock` cannot expire. Callers → [Locking](#locking). |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
-| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller outside the backend. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
 | `_obj_put_reserved` under a held S3 lock | A conditional write; its condition and failures → [Locking](#locking). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
@@ -372,11 +372,11 @@ arguments or variables → [CONFIG.md](CONFIG.md#history-retention); values →
 `history_lock(storage)` holds the backend's `_obj_lock` and serializes the whole `maybe_transaction`
 critical section (id allocation through history append), `revert_last` / `pop_last`, and a `prune`
 run (listing through the last footmark delete). `append` and `save` take no lock; a caller outside
-those holds `history_lock` around them, or a concurrent writer's record can be lost. The span
-includes the body's transfers and sweeps, so a peer writer can exhaust the S3 acquire timeout →
-[ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock requires an endpoint that enforces
-conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`, and `IfMatch` on `DeleteObject`; a
-non-conforming endpoint → the table below.
+those holds `history_lock` around them and loads the records it passes under that same lock, or a
+concurrent writer's record can be lost. The span includes the body's transfers and sweeps, so a peer
+writer can exhaust the S3 acquire timeout → [ROADMAP.md](ROADMAP.md#known-deviations). The S3 lock
+requires an endpoint that enforces conditional writes: `IfNoneMatch` and `IfMatch` on `PutObject`,
+and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 
 | Backend | Mechanism | Bounds |
 | -- | -- | -- |
@@ -420,6 +420,7 @@ non-conforming endpoint → the table below.
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
 | Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
+| History write without a read | Under the held lock, a history file not read there yet is read before its first write, and the lock is then checked again: a lost one → `StorageException`, since the version read may be a peer's. |
 | Unproven history write | One refused with a 412 or 409, or because the version it replaces is gone, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |
 | Rejected history write | Any other 4xx → `StorageException` with the write's failure, without a read-back. |
 | Refuted history write | Other content or none read back → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |

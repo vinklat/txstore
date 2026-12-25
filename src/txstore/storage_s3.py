@@ -470,16 +470,21 @@ class StorageS3(FootmarkMixin, Storage):
     def _obj_put_reserved(self, rel: str, data: bytes) -> None:
         """Write the reserved root object `rel` directly → `_reserved_acl`.
 
-        One read under the held lock is replaced only while it is still the version read, since
+        Under the held lock it is replaced only while it is still the version read there, since
         the lock can be lost before this write lands → [STORAGE.md](STORAGE.md#locking).
 
         Raises:
-            StorageException: If the write fails, or `rel` is no longer that version.
+            StorageException: If the write fails, `rel` is no longer that version, or the lock is
+                found lost after a read made here.
         """
         full = self._obj_full(rel)
-        if rel not in self._reserved_etags:
+        if self._held_lock is None:
             self._upload(rel, full, io.BytesIO(data), None, self._reserved_acl())
             return
+        if rel not in self._reserved_etags:
+            self._obj_get_reserved(rel)
+            # Only a lock still held now proves that the version just read is not a peer's.
+            self._obj_lock_check()
         known = self._reserved_etags[rel]
         if known == "":
             raise StorageException(f"Cannot write {rel}: its last write carried no ETag")

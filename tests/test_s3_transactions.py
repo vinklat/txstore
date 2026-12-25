@@ -12,6 +12,7 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
 
@@ -47,6 +48,7 @@ from txstore import (
     StorageS3,
     Timestamp,
     TransactionHistory,
+    TransactionModel,
     history_lock,
     maybe_transaction,
 )
@@ -1264,6 +1266,67 @@ def test_a_history_write_landing_after_a_peers_keeps_the_peers_record(
         storage.put("mine", b"1")
     assert [r.timestamp.to_json() for r in TransactionHistory(storage).load()] == peers
     assert storage._reserved_etags == {}
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["first-record", "later-record"])
+@pytest.mark.parametrize("call", ["save", "append"])
+def test_a_history_write_without_a_read_keeps_a_peers_record(
+    storage: StorageS3, moto_server: str, seeded: bool, call: str
+) -> None:
+    """A caller of its own may hold the lock and pass the records without loading them there."""
+    if seeded:
+        with maybe_transaction(storage):
+            storage.put("base", b"0")
+    records = TransactionHistory(storage).load()
+    mine = TransactionModel(7, Timestamp.from_json(iso_timestamp(0)))
+    peer = s3_storage(moto_server, storage.bucket)
+    peers = [{"id": 1, "timestamp": iso_timestamp(1)}]
+
+    def stalled(real: Callable[..., Any], **kwargs: Any) -> Any:
+        seed_history(peer, peers)
+        return real(**kwargs)
+
+    history = TransactionHistory(storage)
+    write = {
+        "save": partial(history.save, [*records, mine]),
+        "append": partial(history.append, mine, records=records),
+    }[call]
+    with (
+        _patch_history_put(storage, stalled),
+        pytest.raises(StorageException, match="changed since it was read under the history lock"),
+        history_lock(storage),
+    ):
+        write()
+    assert [transaction_record(r) for r in history.load()] == peers
+
+
+def test_a_history_write_without_a_read_settles_a_lost_response(storage: StorageS3) -> None:
+    def land(real: Callable[..., Any], **kwargs: Any) -> Any:
+        real(**kwargs)
+        raise client_error("SlowDown", 503)
+
+    with _patch_history_put(storage, land), history_lock(storage):
+        TransactionHistory(storage).save([])
+    assert storage._obj_get_reserved(".transactions.json") == b"[]"
+
+
+def test_a_lock_lost_during_the_read_before_a_history_write_stops_it(storage: StorageS3) -> None:
+    """The version read then may be the peer's: writing over it would drop the peer's record."""
+    real = storage._obj_get_reserved
+
+    def read(rel: str) -> bytes | None:
+        if rel == ".transactions.json":  # `_lose_lock` writes the lock object through here too
+            _lose_lock(storage)
+            storage._upload(rel, storage._obj_full(rel), io.BytesIO(b"[1]"), None, None)
+        return real(rel)
+
+    with (
+        patch.object(storage, "_obj_get_reserved", side_effect=read),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+        history_lock(storage),
+    ):
+        TransactionHistory(storage).save([])
+    assert storage._obj_get_reserved(".transactions.json") == b"[1]"
 
 
 def test_a_history_write_refused_only_on_its_resend_is_a_success(storage: StorageS3) -> None:

@@ -387,7 +387,8 @@ class TransactionHistory:
         Args:
             model: The TransactionModel returned by transaction_begin.
             records: Pre-loaded history to extend; not modified. When ``None``, loads from
-                storage first. Under ``history_lock`` the begin-time list is safe to reuse.
+                storage first. A list loaded under the same ``history_lock`` is safe to reuse; an
+                older one drops what a peer appended since.
         """
         if records is None:
             records = self.load()

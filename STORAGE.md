@@ -250,7 +250,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_prepare_parent` callers | Every staged write, `_copy_object` included, after the source check; the staged copy of a metadata change; `_move_object` also before a native rename. |
 | `_obj_check_transfer(verb, src_rel, dst_rel) -> None` | Refuses a `copy` / `move` pair the backend cannot carry; `_copy_object` and `_move_object` call it after their reserved checks and before the source check. Defaults to a no-op; FS refuses directories → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
-| `_obj_lock_check() -> None` | A writer lock this instance held and lost → `StorageException`. Defaults to a no-op, which FS keeps: an `flock` cannot expire. Callers → [Locking](#locking). |
+| `_obj_lock_check() -> None` | A writer lock this instance held and lost → `StorageException`. No default; abstract. A no-op on FS: an `flock` cannot expire. Callers → [Locking](#locking). |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
 | `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. S3 remembers the version read under the held lock. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
@@ -379,7 +379,7 @@ non-conforming endpoint → the table below.
 | `fs` | Exclusive `flock` on `.transactions.lock` under the root; a lock file that cannot be created or locked → `StorageException`. | Blocks until acquired. |
 | `s3` | Conditional `put_object` with `IfNoneMatch=*`, body `{owner, expires_at}`, reserved ACL → [S3 ACL rules](#s3-acl-rules). | TTL 240 s, renewed while held; acquire timeout 300 s → `StorageLockTimeoutException`; retry every 0.25 s. |
 | Non-transactional backends | No-op: they keep no history. | — |
-| Transactional backend without `_obj_lock` or `_obj_lock_identity` | Cannot be constructed (abstract primitive), so never an unlocked section. | — |
+| Transactional backend without `_obj_lock`, `_obj_lock_check`, or `_obj_lock_identity` | Cannot be constructed (abstract primitive), so never an unlocked section or an unnoticed lost lock. | — |
 
 | Re-entry | Behavior |
 | -- | -- |
@@ -404,11 +404,13 @@ non-conforming endpoint → the table below.
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. One refused is read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
 | Renewal without ETag | Counts as failed and deletes nothing, since the body just written is the holder's own; the next renewal reads it back. |
 | Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends; the acquire uses the [client](#s3-metadata-rewrites) limits. |
-| Lost lock | A renewal finding the lock absent or a peer's loses it at once; without a renewal the holder stops trusting it 30 s before `expires_at`, by the wall or the monotonic clock, until one succeeds. |
+| Lost lock | A renewal finding the lock absent or a peer's loses it for good. The holder stops trusting a lease 30 s before `expires_at`, by the wall or the monotonic clock, until a renewal succeeds. |
+| Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. A trusted lease is checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`. |
 | Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). A revert that stops keeps its footmarks and record, so it can be run again. |
-| Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, so a write landing after the lock is lost cannot drop a peer's record. |
-| Refused history write | Read back: the same content is an own write that landed with its response lost, and succeeds; anything else → `StorageException`. |
+| Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
+| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. Otherwise → `StorageException`, with the write's failure unless it was refused. |
+| History response without ETag | On the read under the held lock → `StorageException`, before anything is staged; a write that landed succeeds, and a further one under that lock → `StorageException`. |
 | Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock is corrupt. The 12 h stamps of txstore up to 0.1.6, which never renews, stay live. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
@@ -419,13 +421,13 @@ non-conforming endpoint → the table below.
 | Retired refusal | A read finding the lock absent or live retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock; the breaker judges it by its own, then by the watch period → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
-| Release | Renewal stops first, waiting for one in flight; then `delete_object` with `IfMatch` on the last ETag. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |
-| Release read | The lock is read before the delete when the lease has 30 s or less left, and before every further try, since a peer may hold it by then; only an own body is deleted. |
-| Release refused | The lock is read back: an own body with a newer ETag is deleted instead; an absent object is done; a peer's body, or an own one refused again, is left with a warning. A lock known lost is not deleted. |
+| Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. A lock known lost is not deleted. |
+| Release retries | A failed read, and a failed or refused delete, start again from the read, 3 tries in all, 0.5 s apart; then an error names the key, and the lock is left to its TTL. |
+| Release of a changed lock | An absent object is done; a peer's body is left with a warning. |
 
 | Non-conforming endpoint | Effect |
 | -- | -- |
-| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a release there can delete a peer's lock taken between the read before the delete, or the last renewal, and the delete → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Unconditional delete | An endpoint that ignores `IfMatch` on `DeleteObject` deletes regardless, so a release there can delete a peer's lock taken between the release's read and its delete → [ROADMAP.md](ROADMAP.md#known-deviations). |
 
 ### Recording rules
 

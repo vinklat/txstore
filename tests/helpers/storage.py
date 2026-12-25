@@ -221,6 +221,9 @@ class MemoryTxnStorage(FootmarkMixin, Storage):
     def _obj_lock(self) -> AbstractContextManager[None]:
         return nullcontext()
 
+    def _obj_lock_check(self) -> None:
+        pass
+
     def _obj_lock_identity(self) -> Hashable:
         # Instances sharing one `MemoryRoot` share its lock.
         return ("memory", id(self.root))

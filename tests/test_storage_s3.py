@@ -94,6 +94,27 @@ def test_storage_s3_drops_endpoint_userinfo_on_direct_construction(
     assert "hunter2" not in repr(storage) + caplog.text
 
 
+def test_storage_s3_client_attributes_never_show_the_secret() -> None:
+    """A debugger or an error reporter may print the attributes of an object."""
+    client = StorageS3("https://s3.invalid", "b", "ak", "hunter2")._s3_client
+    assert "hunter2" not in repr(vars(client)) + repr(vars(client.quick))
+
+
+@pytest.mark.parametrize("name", ["AWS_CA_BUNDLE", "HTTPS_PROXY"])
+def test_storage_s3_reads_the_environment_once_for_both_clients(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The lock is renewed with the quick client, which must reach what the main one does."""
+    client = StorageS3("https://s3.invalid", "b", "ak", "sk")._s3_client
+    monkeypatch.setenv(name, "https://changed.invalid")
+
+    def seen(of: Any) -> tuple[object, object]:
+        http = of._client._endpoint.http_session
+        return http._verify, http._proxy_config.proxy_url_for("https://s3.invalid")
+
+    assert seen(client.quick) == seen(client)
+
+
 def test_storage_s3_keeps_the_endpoint_path_parameters() -> None:
     storage = StorageS3(
         "https://s3.example.invalid/p;v=1", "b", "ak", "sk", verify_public_acl=False
@@ -1008,7 +1029,8 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     `bucket-owner-full-control`, so that default is kept on reserved objects, and an explicit
     `private` on the lock made transactions fail where plain puts worked
     (STORAGE.md#s3-acl-rules). An expired lock is seeded so the take-over write is checked
-    too; moto does not enforce bucket-owner ownership, so the ACL reaching boto is asserted.
+    too, and the lock is renewed once by hand, on the quick client; moto does not enforce
+    bucket-owner ownership, so the ACL reaching boto is asserted.
     """
     storage = storage_with_default_acl
     default_acl = storage._default_acl
@@ -1016,11 +1038,15 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     monkeypatch.setattr("txstore._s3_lock.LOCK_WATCH_S", 0.0)
 
     boto = storage._s3_client._client
+    quick = storage._s3_client.quick._client
     with (
         patch.object(boto, "put_object", wraps=boto.put_object) as put,
         patch.object(boto, "copy_object", wraps=boto.copy_object) as copy,
+        patch.object(quick, "put_object", wraps=quick.put_object) as renew,
         maybe_transaction(storage),
     ):
+        assert storage._held_lock is not None
+        storage._held_lock._renew()
         storage.put("a.txt", b"x")
         footmark = storage._add_footmark(storage._obj_full("a.txt"), ObjectOperation.PUT)
 
@@ -1035,6 +1061,8 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     ]
     assert take_overs, "the expired lock was never taken over"
     assert set(put_acls(lock_key)) == {reserved_acl}
+    renewals = [(c.kwargs["Key"], c.kwargs.get("ACL")) for c in renew.call_args_list]
+    assert renewals == [(lock_key, reserved_acl)]
     commits = [c for c in copy.call_args_list if c.kwargs["Key"] == storage._obj_full("a.txt")]
     assert [c.kwargs.get("ACL") for c in commits] == [default_acl]
 

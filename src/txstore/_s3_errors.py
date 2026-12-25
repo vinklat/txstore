@@ -114,6 +114,18 @@ def is_s3_metadata_too_large(exc: ClientError) -> bool:
     return code in _S3_METADATA_TOO_LARGE_CODES
 
 
+def s3_write_may_have_landed(cause: BaseException | None) -> bool:
+    """Return True if an S3 write that failed with *cause* may still have been stored.
+
+    A transport failure or a 5xx says nothing about the write; a 4xx refuses it. ``None`` is a
+    failure txstore raised itself, on a response without an ETag → `txstore._s3_lock`.
+    """
+    if isinstance(cause, ClientError):
+        _, http = s3_code_and_status(cause)
+        return http is None or http >= 500
+    return cause is not None
+
+
 @contextmanager
 def s3_errors(
     message: str,

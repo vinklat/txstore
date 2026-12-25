@@ -413,12 +413,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         raise NotImplementedError
 
+    @abstractmethod
     def _obj_lock_check(self) -> None:
         """Raise `StorageException` if this instance held the writer lock and lost it.
 
-        Called before a step a peer could collide with. The default is for a lock that cannot
-        expire while held; without a held lock, as in a raw transaction, it does nothing either.
+        Called before a step a peer could collide with. Without a held lock, as in a raw
+        transaction, it does nothing.
         """
+        raise NotImplementedError
 
     @abstractmethod
     def _obj_lock_identity(self) -> Hashable:
@@ -1000,6 +1002,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # Checked, never copied: if revert would refuse a BACKUP, commit would overwrite the
         # only other copy of its original. Only the refusal matters; the mapping is unused.
         self._checked_footmarks(cat.backup)
+        # Once, not before every write as in a revert: a finished commit is whole, a stopped one
+        # half applied → [ROADMAP.md](ROADMAP.md#known-deviations).
         self._obj_lock_check()
 
         for footmark_full, original_full in puts.items():

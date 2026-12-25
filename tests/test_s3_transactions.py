@@ -1316,8 +1316,8 @@ def test_history_writes_work_with_the_bare_etag_only(storage: StorageS3) -> None
     assert [r.id for r in TransactionHistory(storage).load()] == [1, 2]
 
 
-def test_history_writes_work_without_etags(storage: StorageS3) -> None:
-    """An endpoint that reports no ETag on a write leaves the next one unconditional."""
+def test_a_second_history_write_after_one_without_an_etag_is_refused(storage: StorageS3) -> None:
+    """The first landed, so it succeeds; without a version the next could drop a peer's record."""
     conditions: list[object] = []
 
     def put(real: Callable[..., Any], **kwargs: Any) -> Any:
@@ -1327,7 +1327,117 @@ def test_history_writes_work_without_etags(storage: StorageS3) -> None:
 
     with _patch_history_put(storage, put), history_lock(storage):
         storage._obj_get_reserved(".transactions.json")
-        for body in (b"[]", b"[ ]"):
-            storage._obj_put_reserved(".transactions.json", body)
-    assert conditions == ["*", None]
-    assert storage._obj_get_reserved(".transactions.json") == b"[ ]"
+        storage._obj_put_reserved(".transactions.json", b"[]")
+        with pytest.raises(StorageException, match="its last write carried no ETag"):
+            storage._obj_put_reserved(".transactions.json", b"[ ]")
+    assert conditions == ["*"]
+    assert storage._obj_get_reserved(".transactions.json") == b"[]"
+
+
+def test_a_history_read_without_an_etag_fails_before_anything_is_staged(
+    storage: StorageS3,
+) -> None:
+    with maybe_transaction(storage):
+        storage.put("a", b"1")
+    before = _raw_keys(storage)
+    client = storage._s3_client._client
+    real = client.get_object
+
+    def get(**kwargs: Any) -> Any:
+        response = dict(real(**kwargs))
+        if kwargs["Key"].endswith(".transactions.json"):
+            del response["ETag"]
+        return response
+
+    with patch.object(client, "get_object", side_effect=get):
+        with (
+            pytest.raises(StorageException, match="carried no ETag"),
+            maybe_transaction(storage),
+        ):
+            storage.put("a", b"2")  # pragma: no cover - the history read fails first
+        # Without the lock there is no write to guard.
+        assert len(TransactionHistory(storage).load()) == 1
+    assert storage.get("a") == b"1"
+    assert _raw_keys(storage) == before
+
+
+def test_a_lease_run_out_during_the_commit_still_records_it(storage: StorageS3) -> None:
+    """Nobody took the lock, and an unrecorded commit could never be reverted."""
+    with maybe_transaction(storage):
+        storage.put("a", b"1")
+    real = storage._commit_listed
+
+    def commit() -> Any:
+        result = real()
+        held = storage._held_lock
+        assert held is not None
+        held._lease = held._lease._replace(deadline=0.0)
+        return result
+
+    with patch.object(storage, "_commit_listed", side_effect=commit), maybe_transaction(storage):
+        storage.put("a", b"2")
+    history = TransactionHistory(storage)
+    assert len(history.load()) == 2
+    history.revert_last()
+    assert storage.get("a") == b"1"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        client_error("InternalError", 500),
+        EndpointConnectionError(endpoint_url="https://s3.invalid"),
+    ],
+    ids=["5xx", "transport"],
+)
+def test_a_history_write_that_landed_with_its_response_lost_is_a_success(
+    storage: StorageS3, failure: Exception
+) -> None:
+    """Raising would make a rerun of the revert undo one transaction more."""
+
+    def lose_response(real: Callable[..., Any], **kwargs: Any) -> Any:
+        real(**kwargs)
+        raise failure
+
+    history = TransactionHistory(storage)
+    with _patch_history_put(storage, lose_response):
+        for content in (b"1", b"2"):
+            with maybe_transaction(storage):
+                storage.put("a", content)
+        history.revert_last()
+    assert [r.id for r in history.load()] == [1]
+    assert storage.get("a") == b"1"
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_a_history_write_that_did_not_land_raises_its_own_failure(
+    storage: StorageS3, read_fails: bool
+) -> None:
+    client = storage._s3_client
+    with history_lock(storage):
+        storage._obj_get_reserved(".transactions.json")
+        read = (
+            Mock(side_effect=client_error("SlowDown", 503))
+            if read_fails
+            else Mock(wraps=client.object_get_with_etag)
+        )
+        with (
+            patch.object(client, "object_get_with_etag", read),
+            _patch_history_put(storage, Mock(side_effect=client_error("InternalError", 500))),
+            pytest.raises(StorageException, match="InternalError"),
+        ):
+            storage._obj_put_reserved(".transactions.json", b"[]")
+        assert storage._reserved_etags == {".transactions.json": None}
+
+
+def test_a_history_write_refused_with_a_4xx_is_not_read_back(storage: StorageS3) -> None:
+    client = storage._s3_client
+    with history_lock(storage):
+        storage._obj_get_reserved(".transactions.json")
+        with (
+            patch.object(client, "object_get_with_etag") as read,
+            _patch_history_put(storage, Mock(side_effect=client_error("AccessDenied", 403))),
+            pytest.raises(StorageException, match="AccessDenied"),
+        ):
+            storage._obj_put_reserved(".transactions.json", b"[]")
+        read.assert_not_called()

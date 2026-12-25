@@ -55,12 +55,16 @@ you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when y
 On an endpoint that ignores `If-Match` on deletes, the writer lock can fail to exclude writers →
 [STORAGE.md](../../STORAGE.md#locking); what to do → [Backends](backends.md#s3-specifics).
 
-On S3 a background thread renews the lock. If S3 stays unreachable for longer than the lock lives,
-or someone takes or deletes the lock, the block raises `StorageException` at its end and its staged
-writes are discarded where possible; run it again. `revert_last`, `pop_last`, and `prune` raise it
-too, and can be run again. A lock lost later, between the commit and the history write, leaves the
-writes applied but unrecorded, so they cannot be reverted →
+On S3 a background thread renews the lock. The lock counts as lost while S3 stays unreachable for
+too long to renew it, and for good once a renewal finds that someone took or deleted it. A block
+that ends with its lock lost raises `StorageException`, and its staged writes are discarded where
+possible; run it again. A lock found lost later, between the commit and the history write, leaves
+the writes applied but unrecorded, so they cannot be reverted →
 [STORAGE.md](../../STORAGE.md#failure-semantics).
+
+`revert_last`, `pop_last`, and `prune` raise it too, and can be run again. Check `load()` first:
+`revert_last` and `pop_last` act on the newest record, which is another writer's if that one took
+the lock and committed in the meantime.
 
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a

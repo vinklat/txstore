@@ -29,7 +29,7 @@ from helpers.s3 import (
     s3_bucket,
     s3_storage,
 )
-from helpers.storage import LOCK_FILENAME, put_then_fail
+from helpers.storage import LOCK_FILENAME, deadline, put_then_fail
 
 from txstore import (
     StorageException,
@@ -44,7 +44,6 @@ from txstore._s3_lock import (
     HeldLock,
     _AcquireLog,
     _body_is_breakable,
-    _delete,
     _Lease,
     _LockObject,
     _LockWatch,
@@ -410,22 +409,29 @@ def test_s3_lock_takeover_is_atomic_against_peer_breaker(
 
 
 def test_s3_delete_lock_is_conditional(storage: StorageS3) -> None:
-    """Release deletes only the holder's own version of the lock object."""
+    """Release deletes only the version it read as the holder's own."""
     _require_conditional_delete(storage)
     etag = _written(storage, "me")
 
-    # A peer replaced the body: our stale ETag must not delete their lock.
-    storage._obj_put_reserved(LOCK_FILENAME, b'{"owner":"peer"}')
-    assert _delete(_lock(storage), etag) is False
-    assert storage.exists(LOCK_FILENAME)
+    # A peer replaces the body between the release's read and its delete.
+    real_delete = storage._s3_client.object_delete_if_match
+    sent: list[str] = []
+
+    def replaced_first(bucket: str, key: str, if_match: str) -> None:
+        sent.append(if_match)
+        storage._obj_put_reserved(LOCK_FILENAME, b'{"owner":"peer"}')
+        real_delete(bucket, key, if_match)
+
+    with patch.object(storage._s3_client, "object_delete_if_match", side_effect=replaced_first):
+        _release(_lock(storage), "me")
+    assert sent == [etag]
+    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 
     # Clear it the way the lock code does; `storage.delete` refuses reserved
     # paths → tests/test_reserved.py.
     storage._s3_client._client.delete_object(
         Bucket=storage.bucket, Key=storage._apply_prefix(LOCK_FILENAME)
     )
-    # Already gone: benign, reported as "not ours to delete".
-    assert _delete(_lock(storage), etag) is False
 
     # End to end: a body swapped inside the section survives our release.
     with history_lock(storage):
@@ -531,7 +537,7 @@ def test_s3_release_lock_retries_transient_delete_failure(
     """
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
 
-    etag = _written(storage, "me")
+    _written(storage, "me")
 
     client = storage._s3_client._client
     real_delete = client.delete_object
@@ -544,25 +550,37 @@ def test_s3_release_lock_retries_transient_delete_failure(
         return real_delete(**kwargs)
 
     with patch.object(client, "delete_object", side_effect=flaky_delete):
-        _release(_lock(storage), _lease(etag), owner="me")
+        _release(_lock(storage), "me")
 
     assert len(attempts) == 2
     assert not storage.exists(LOCK_FILENAME)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        client_error("SlowDown", 503),
+        client_error("AccessDenied", 403),
+        EndpointConnectionError(endpoint_url="https://s3.invalid"),
+    ],
+    ids=["503", "403", "transport"],
+)
 def test_s3_release_lock_gives_up_after_all_attempts(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
 ) -> None:
     """Exhausted release attempts log the recovery hint instead of raising."""
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
-    etag = _written(storage, "me")
+    _written(storage, "me")
     client = storage._s3_client._client
 
     with (
-        patch.object(client, "delete_object", side_effect=client_error("SlowDown", 503)) as delete,
+        patch.object(client, "delete_object", side_effect=error) as delete,
         caplog.at_level(logging.ERROR),
     ):
-        _release(_lock(storage), _lease(etag), owner="me")
+        _release(_lock(storage), "me")
 
     assert delete.call_count == 3
     assert LOCK_FILENAME in caplog.text
@@ -583,12 +601,6 @@ def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: Storag
             _try_write(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
             _try_write(_lock(storage), owner="me", if_match='"deadbeef"', on_lost=_no_lost_race)
-
-    with (
-        patch.object(client, "delete_object", side_effect=down),
-        pytest.raises(StorageException, match="Failed to release history lock"),
-    ):
-        _delete(_lock(storage), '"deadbeef"')
 
 
 def _require_conditional_delete(storage: StorageS3) -> None:
@@ -724,7 +736,7 @@ def test_s3_lock_read_connection_error_is_mapped(storage: StorageS3) -> None:
 
 
 def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3) -> None:
-    """403 is not "retry": create, take-over, and release raise instead of waiting."""
+    """403 is not "retry": create and take-over raise instead of waiting."""
     client = storage._s3_client._client
     denied = client_error("AccessDenied", 403)
 
@@ -733,11 +745,6 @@ def test_s3_lock_refused_writes_other_than_a_lost_race_abort(storage: StorageS3)
             _try_write(_lock(storage), owner="me")
         with pytest.raises(StorageException, match="Failed to take over history lock"):
             _try_write(_lock(storage), owner="me", if_match='"deadbeef"', on_lost=_no_lost_race)
-    with (
-        patch.object(client, "delete_object", side_effect=denied),
-        pytest.raises(StorageException, match="Failed to release history lock"),
-    ):
-        _delete(_lock(storage), '"deadbeef"')
 
 
 def test_s3_lock_refused_read_aborts_the_acquire(
@@ -802,7 +809,7 @@ def test_s3_lock_takeover_and_release_fall_back_to_the_bare_etag(
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
-    quick = storage._s3_client.quick()._client
+    quick = storage._s3_client.quick._client
     with (
         patch.object(
             client, "put_object", side_effect=bare_if_match_only(client.put_object)
@@ -841,27 +848,18 @@ def _release_after_a_quoted_412(
         return real_delete(**kwargs)
 
     with patch.object(client, "delete_object", side_effect=refuse_twice):
-        _release(_lock(storage), _lease(etag), owner="me")
+        _release(_lock(storage), "me")
     return etag, forms
 
 
-def test_s3_lock_release_keeps_the_lock_on_a_400_bare_retry(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("code", "status"), [("InvalidArgument", 400), ("SlowDown", 503)], ids=["400", "503"]
+)
+def test_s3_lock_release_retries_a_delete_refused_in_both_etag_forms(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int
 ) -> None:
-    """A 400 on the bare retry keeps the quoted 412: a refusal, so the lock stays."""
-    with caplog.at_level(logging.WARNING, logger="txstore._s3_lock"):
-        etag, forms = _release_after_a_quoted_412(storage, client_error("InvalidArgument", 400))
-    assert forms == [etag, etag.strip('"')]
-    assert "the endpoint refused its delete" in caplog.text
-    assert storage.exists(LOCK_FILENAME)
-
-
-def test_s3_lock_release_retries_after_a_503_bare_retry(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A 503 on the bare retry is a failed delete: the release tries again and deletes the lock."""
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
-    etag, forms = _release_after_a_quoted_412(storage, client_error("SlowDown", 503))
+    etag, forms = _release_after_a_quoted_412(storage, client_error(code, status))
     assert forms == [etag, etag.strip('"'), etag]
     assert not storage.exists(LOCK_FILENAME)
 
@@ -1439,9 +1437,7 @@ def test_s3_lock_renewal_outlives_an_outage_and_warns_once(
 def test_s3_lock_with_a_used_up_lease_is_renewed_at_once(storage: StorageS3) -> None:
     """A write answered late leaves little of its lease; the first renewal does not wait."""
     held = _held(storage)
-    held._lease = _Lease.until(held._lease.etag, datetime.now(UTC) + timedelta(seconds=1))
-    with pytest.raises(StorageException, match="lease ran out"):
-        held.check()
+    held._lease = _lease(held._lease.etag, 1)
     client = storage._s3_client._client
     renewing = threading.Event()
     real_put = client.put_object
@@ -1512,8 +1508,8 @@ def test_s3_lock_renews_and_releases_with_the_quick_client(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A stalled request may cost one short attempt, not the client's three of 60 s."""
-    quick = storage._s3_client.quick()
-    assert storage._s3_client.quick() is quick
+    quick = storage._s3_client.quick
+    assert storage._s3_client.quick is quick
     config: Any = quick._client.meta.config
     assert (config.connect_timeout, config.read_timeout) == (10, 10)
     assert config.retries["total_max_attempts"] == 1
@@ -1661,6 +1657,7 @@ def test_s3_lock_renewal_gives_up_on_an_etag_that_keeps_moving(storage: StorageS
     with (
         patch.object(client, "put_object", side_effect=put),
         pytest.raises(StorageException, match="renewal refused: 409"),
+        deadline(30),
     ):
         held._renew()
     held.check()
@@ -1731,32 +1728,44 @@ def test_s3_lock_release_waits_for_a_renewal_in_flight(
     assert not storage.exists(LOCK_FILENAME)
 
 
-@pytest.mark.parametrize("every_delete_refused", [False, True])
 def test_s3_lock_release_deletes_a_renewal_that_landed_unseen(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture, every_delete_refused: bool
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A refused delete reads the lock again and retries, once per version still ours.
+    """The release reads the version to delete, so one it never saw is no obstacle."""
+    held = _held(storage)
+    before = held._lease.etag
+    assert _try_write(_lock(storage), "me", if_match=before, on_lost=_no_lost_race) is not None
+    with caplog.at_level(logging.WARNING, logger="txstore._s3_lock"):
+        held.release()
+    assert not storage.exists(LOCK_FILENAME)
+    assert _lock_records(caplog) == []
 
-    Only a lock left in place is worth a warning.
-    """
-    old = _written(storage, "me")
-    assert _try_write(_lock(storage), "me", if_match=old, on_lost=_no_lost_race) is not None
-    client = storage._s3_client._client
-    real_delete = client.delete_object
 
-    def delete(**kwargs: Any) -> Any:
-        if every_delete_refused or kwargs["IfMatch"].strip('"') == old.strip('"'):
-            raise client_error("PreconditionFailed", 412)
-        return real_delete(**kwargs)
+def test_s3_lock_release_is_bounded_when_every_delete_is_refused(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Even while the ETag changes at every read, as behind a broken gateway."""
+    monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
+    _written(storage, "me")
+    real_read = lock_mod._read_state
+    reads: list[str] = []
 
+    def moving(lock: _LockObject) -> Any:
+        state = real_read(lock)
+        assert state is not None
+        reads.append(f'"{len(reads)}"')
+        return state._replace(etag=reads[-1])
+
+    monkeypatch.setattr(lock_mod, "_read_state", moving)
+    refused = client_error("PreconditionFailed", 412)
     with (
-        patch.object(client, "delete_object", side_effect=delete),
-        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        patch.object(storage._s3_client._client, "delete_object", side_effect=refused),
+        caplog.at_level(logging.ERROR, logger="txstore._s3_lock"),
+        deadline(30),
     ):
-        _release(_lock(storage), _lease(old), owner="me")
-    assert storage.exists(LOCK_FILENAME) is every_delete_refused
-    assert ("refused its delete" in caplog.text) is every_delete_refused
-    assert bool(_lock_records(caplog)) is every_delete_refused
+        _release(_lock(storage), "me")
+    assert len(reads) == 3
+    assert "to recover sooner" in caplog.text
 
 
 def _lock_records(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -1767,10 +1776,8 @@ def _lock_records(caplog: pytest.LogCaptureFixture) -> list[str]:
 def test_s3_lock_release_of_a_vanished_lock_is_silent(
     storage: StorageS3, caplog: pytest.LogCaptureFixture
 ) -> None:
-    etag = _written(storage, "me")
-    storage._s3_client.object_delete(storage.bucket, storage._obj_full(LOCK_FILENAME))
     with caplog.at_level(logging.WARNING, logger="txstore._s3_lock"):
-        _release(_lock(storage), _lease(etag), owner="me")
+        _release(_lock(storage), "me")
     assert _lock_records(caplog) == []
 
 
@@ -1779,12 +1786,11 @@ def _ignoring_if_match(real: Callable[..., Any]) -> Callable[..., Any]:
     return lambda **kwargs: real(**{k: v for k, v in kwargs.items() if k != "IfMatch"})
 
 
-@pytest.mark.parametrize("peer", [True, False], ids=["taken", "still-ours"])
-def test_s3_lock_release_reads_a_run_out_lock_before_deleting(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture, peer: bool
+def test_s3_lock_release_reads_the_lock_before_deleting(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A peer may hold it by then, and not every endpoint refuses a stale delete."""
-    etag = _written(storage, "peer" if peer else "me")
+    _written(storage, "peer")
     client = storage._s3_client._client
     with (
         patch.object(
@@ -1792,12 +1798,10 @@ def test_s3_lock_release_reads_a_run_out_lock_before_deleting(
         ) as delete,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
     ):
-        _release(
-            _lock(storage), _lease('"old"' if peer else etag, lock_mod.LOCK_LEASE_MARGIN_S), "me"
-        )
-    assert delete.call_count == (0 if peer else 1)
-    assert storage.exists(LOCK_FILENAME) is peer
-    assert ("a peer holds it" in caplog.text) is peer
+        _release(_lock(storage), "me")
+    assert delete.call_count == 0
+    assert storage.exists(LOCK_FILENAME)
+    assert "a peer holds it" in caplog.text
 
 
 def test_s3_lock_release_reads_the_lock_before_a_second_delete(
@@ -1805,7 +1809,7 @@ def test_s3_lock_release_reads_the_lock_before_a_second_delete(
 ) -> None:
     """The first delete landed with its response lost, and a peer took the lock meanwhile."""
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
-    etag = _written(storage, "me")
+    _written(storage, "me")
     client = storage._s3_client._client
     real_delete = _ignoring_if_match(client.delete_object)
     deletes: list[int] = []
@@ -1817,7 +1821,7 @@ def test_s3_lock_release_reads_the_lock_before_a_second_delete(
         raise EndpointConnectionError(endpoint_url=storage.endpoint)
 
     with patch.object(client, "delete_object", side_effect=delete):
-        _release(_lock(storage), _lease(etag), owner="me")
+        _release(_lock(storage), "me")
     assert len(deletes) == 1
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 
@@ -1834,5 +1838,82 @@ def test_s3_lock_lease_ends_by_either_clock(
         datetime.now(UTC) + timedelta(seconds=wall),
         time.monotonic() + monotonic,
     )
-    with pytest.raises(StorageException, match="lease ran out"):
+    client = storage._s3_client._client
+    down = EndpointConnectionError(endpoint_url=storage.endpoint)
+    with (
+        patch.object(client, "put_object", side_effect=down),
+        pytest.raises(StorageException, match="lease ran out") as raised,
+    ):
         held.check()
+    assert "Failed to renew history lock" in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize("peer", [False, True], ids=["still-ours", "taken"])
+def test_s3_lock_check_settles_a_run_out_lease_with_a_renewal(
+    storage: StorageS3, peer: bool
+) -> None:
+    """A conditional write that succeeds proves nobody took the lock; a refused one finds who."""
+    held = _held(storage)
+    held._lease = _lease(held._lease.etag, -10)
+    if peer:
+        assert (
+            _try_write(_lock(storage), "peer", if_match=held._lease.etag, on_lost=_no_lost_race)
+            is not None
+        )
+        with pytest.raises(StorageException, match="taken or deleted"):
+            held.check()
+        # Known lost: a further check needs no request.
+        with (
+            patch.object(storage._s3_client._client, "put_object") as put,
+            pytest.raises(StorageException, match="taken or deleted"),
+        ):
+            held.check()
+        put.assert_not_called()
+    else:
+        held.check()
+        assert held._lease.remaining() > 200
+    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == ("peer" if peer else "me")
+
+
+def test_s3_lock_check_sends_nothing_while_the_lease_is_good(storage: StorageS3) -> None:
+    held = _held(storage)
+    with patch.object(held, "_renew") as renew:
+        held.check()
+    renew.assert_not_called()
+
+
+def test_s3_lock_check_waits_for_a_renewal_in_flight(storage: StorageS3) -> None:
+    """Two renewals of one version at once would refuse each other; the first settles both."""
+    held = _held(storage)
+    held._lease = _lease(held._lease.etag, 1)
+    client = storage._s3_client._client
+    real_put = client.put_object
+    in_flight, land = threading.Event(), threading.Event()
+    puts: list[int] = []
+    errors: list[BaseException] = []
+
+    def put(**kwargs: Any) -> Any:
+        puts.append(1)
+        in_flight.set()
+        assert land.wait(10)
+        return real_put(**kwargs)
+
+    def check() -> None:
+        try:
+            held.check()
+        except BaseException as exc:  # collect for assertion
+            errors.append(exc)
+
+    checking = threading.Thread(target=check)
+    with patch.object(client, "put_object", side_effect=put), _renewing(held):
+        try:
+            assert in_flight.wait(10)
+            checking.start()
+            checking.join(0.1)
+            assert checking.is_alive()
+        finally:
+            land.set()
+        checking.join(10)
+    assert not checking.is_alive()
+    assert errors == []
+    assert len(puts) == 1

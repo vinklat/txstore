@@ -624,6 +624,16 @@ def test_a_transactional_backend_without_a_lock_identity_cannot_be_constructed()
         _Unidentified()
 
 
+def test_a_transactional_backend_without_a_lock_check_cannot_be_constructed() -> None:
+    """A backend whose lock can be lost must not pass every check unnoticed."""
+
+    class _Unchecked(MemoryTxnStorage):
+        _obj_lock_check = FootmarkMixin._obj_lock_check
+
+    with pytest.raises(TypeError, match="_obj_lock_check"):
+        _Unchecked()
+
+
 def test_history_lock_is_a_no_op_for_a_non_transactional_backend() -> None:
     with history_lock(StorageNull()):
         held = True

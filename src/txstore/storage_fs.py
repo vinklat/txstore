@@ -338,6 +338,9 @@ class StorageFS(FootmarkMixin, Storage):
                 fd.close()
             logger.debug("Released FS history lock %s", path)
 
+    def _obj_lock_check(self) -> None:
+        """Do nothing: an ``flock`` cannot expire while it is held."""
+
     def _obj_lock_identity(self) -> tuple[str, int, int]:
         """Return the root directory's device and inode → [STORAGE.md](STORAGE.md#locking).
 

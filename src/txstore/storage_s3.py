@@ -42,6 +42,7 @@ from txstore._s3_errors import (
     is_s3_conditional_write_lost,
     is_s3_metadata_too_large,
     s3_errors,
+    s3_write_may_have_landed,
 )
 from txstore._s3_lock import HeldLock, s3_lock
 from txstore._streams import GuardedStream
@@ -480,25 +481,33 @@ class StorageS3(FootmarkMixin, Storage):
             self._upload(rel, full, io.BytesIO(data), None, self._reserved_acl())
             return
         known = self._reserved_etags[rel]
+        if known == "":
+            raise StorageException(f"Cannot write {rel}: its last write carried no ETag")
         with s3_errors(f"Error writing S3 object {rel}"):
             try:
                 etag = self._s3_client.object_put_conditional(
                     self.bucket, full, data, self._reserved_acl(), if_match=known
                 )
-            except ClientError as exc:
-                if not is_s3_conditional_write_lost(exc, replacing=known is not None):
+            except S3_BACKEND_ERRORS as exc:
+                refused = isinstance(exc, ClientError) and is_s3_conditional_write_lost(
+                    exc, replacing=known is not None
+                )
+                if not refused and not s3_write_may_have_landed(exc):
                     raise
                 # A resend is refused too when the first attempt landed with its response lost.
-                read = found(lambda: self._s3_client.object_get_with_etag(self.bucket, full))
+                try:
+                    read = found(lambda: self._s3_client.object_get_with_etag(self.bucket, full))
+                except S3_BACKEND_ERRORS as read_exc:
+                    logger.warning("Cannot tell whether the write of %s landed: %s", rel, read_exc)
+                    raise exc from None
                 if read is None or read[0] != data:
+                    if not refused:
+                        raise
                     raise StorageException(
                         f"Cannot write {rel}: it changed since it was read under the history lock"
                     ) from exc
                 etag = read[1]
-        if etag:
-            self._reserved_etags[rel] = etag
-        else:
-            del self._reserved_etags[rel]
+        self._reserved_etags[rel] = etag
 
     def _obj_get_reserved(self, rel: str) -> bytes | None:
         """Read the reserved root object `rel` directly; ``None`` when it is missing.
@@ -511,8 +520,10 @@ class StorageS3(FootmarkMixin, Storage):
                 lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))
             )
         data, etag = read if read is not None else (None, None)
-        if self._held_lock is not None and etag != "":
-            self._reserved_etags.setdefault(rel, etag)
+        if self._held_lock is not None and rel not in self._reserved_etags:
+            if etag == "":
+                raise StorageException(f"S3 response for {rel} carried no ETag")
+            self._reserved_etags[rel] = etag
         return data
 
     def _record_acl(self, full_key: str, acl: ObjectCannedACL | None) -> None:

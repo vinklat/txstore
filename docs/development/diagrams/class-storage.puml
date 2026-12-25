@@ -26,10 +26,10 @@ abstract class FootmarkMixin {
   # _commit_listed() / _reclaim_footmark()
   -- abstract primitives --
   # _obj_full / _obj_iter_rel_all / _obj_exists / _obj_copy / _obj_delete / _obj_touch
-  # _obj_lock / _obj_lock_identity / _obj_get_reserved / _obj_put_reserved
+  # _obj_lock / _obj_lock_check / _obj_lock_identity / _obj_get_reserved / _obj_put_reserved
   -- primitives with defaults --
   # _obj_is_object / _obj_same / _obj_rename / _obj_prepare_parent / _obj_checked_footmark
-  # _obj_reclaim_delete_many / _obj_check_reserved / _obj_check_transfer / _obj_lock_check
+  # _obj_reclaim_delete_many / _obj_check_reserved / _obj_check_transfer
 }
 
 class ReclaimMixin {

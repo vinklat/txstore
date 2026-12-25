@@ -536,24 +536,21 @@ def test_rewrite_falls_back_to_the_bare_etag(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
 ) -> None:
     """An endpoint matching ``IfMatch`` only on the bare ETag still takes the rewrite; the copy
-    source condition stays quoted."""
+    source condition stays quoted, and a multipart retry resends only the completion."""
     client.object_put(bucket, "k", b"body", metadata={"a": "1"})
     etag = str(_head(client, bucket, "k")["ETag"])
     if multipart:
         monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
     name = "complete_multipart_upload" if multipart else "copy_object"
-    real = bare_if_match_only(getattr(client._client, name))
-    sent: list[dict[str, Any]] = []
-
-    def record(**kwargs: Any) -> Any:
-        sent.append(dict(kwargs))
-        return real(**kwargs)
-
-    monkeypatch.setattr(client._client, name, record)
+    monkeypatch.setattr(client._client, name, bare_if_match_only(getattr(client._client, name)))
+    sent = _spy(monkeypatch, client, name)
+    parts = _spy(monkeypatch, client, "upload_part_copy")
     _rewrite(client, bucket, "k", lambda meta: {**meta, "b": "2"})
 
     assert [call["IfMatch"] for call in sent] == [etag, etag.strip('"')]
-    assert {call.get("CopySourceIfMatch", etag) for call in sent} == {etag}
+    # Indexed, so a missing guard fails: both copies when single, the one part when multipart.
+    guarded = parts if multipart else sent
+    assert [call["CopySourceIfMatch"] for call in guarded] == [etag] * (1 if multipart else 2)
     assert client.object_get_metadata(bucket, "k") == {"a": "1", "b": "2"}
 
 

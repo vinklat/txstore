@@ -19,7 +19,7 @@ Metrics tracked:
       counts one, whether it renamed or copied then deleted.
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields
 
 
 # eq=False keeps identity equality and hashing, init=False the zero-argument constructor.
@@ -56,10 +56,12 @@ class StorageMetrics:
     def dump(self) -> dict[str, int]:
         """Return all metrics as a dictionary.
 
+        Only the counters declared here, so a dataclass subclass's own fields stay out.
+
         Returns:
             Dict[str, int]: All metrics as key-value pairs.
         """
-        return asdict(self)
+        return {f.name: getattr(self, f.name) for f in fields(StorageMetrics)}
 
     def read_objects_inc(self) -> None:
         """Increment ``read_objects_total`` by 1.

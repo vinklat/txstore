@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pytest
 
 from txstore import StorageMetrics
@@ -23,6 +25,16 @@ def test_a_fresh_instance_starts_at_zero() -> None:
 
 def test_dump_exposes_every_documented_counter() -> None:
     assert tuple(StorageMetrics().dump()) == _KEYS
+
+
+def test_dump_of_a_dataclass_subclass_holds_only_the_counters() -> None:
+    """A subclass's own dataclass fields stay out of the snapshot: seven integer counters."""
+
+    @dataclass(eq=False)
+    class Tagged(StorageMetrics):
+        source: str = "x"
+
+    assert Tagged().dump() == dict.fromkeys(_KEYS, 0)
 
 
 @pytest.mark.parametrize(

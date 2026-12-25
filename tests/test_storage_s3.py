@@ -1086,18 +1086,18 @@ def _fail_rewrites(
         The metadata every rewrite was asked to write, failed or not.
     """
     client = storage._s3_client
-    real = client.object_rewrite_metadata
+    real = client._rewrite_from
     pending = list(errors)
     written: list[dict[str, str]] = []
 
-    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
+    def rewrite(src: Any, metadata: dict[str, str], on_send: Callable[[], None]) -> None:
         written.append(dict(metadata))
         error = pending.pop(0) if pending else None
         if error is not None:
             raise error
-        real(src, metadata, **kwargs)
+        real(src, metadata, on_send)
 
-    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+    monkeypatch.setattr(client, "_rewrite_from", rewrite)
     return written
 
 
@@ -1159,17 +1159,17 @@ def test_add_metadata_fails_when_the_object_changes_before_the_replacing_rewrite
     storage.put("a.txt", b"x", metadata={"old": "1"})
     _enforce_etag_conditions(monkeypatch, storage)
     client = storage._s3_client
-    real = client.object_rewrite_metadata
+    real = client._rewrite_from
     written: list[dict[str, str]] = []
 
-    def rewrite(src: Any, metadata: dict[str, str], **kwargs: Any) -> None:
+    def rewrite(src: Any, metadata: dict[str, str], on_send: Callable[[], None]) -> None:
         written.append(dict(metadata))
         if len(written) == 1:
             storage.put("a.txt", b"y", metadata={"other": "2"})
             raise client_error("MetadataTooLarge", status=400)
-        real(src, metadata, **kwargs)
+        real(src, metadata, on_send)
 
-    monkeypatch.setattr(client, "object_rewrite_metadata", rewrite)
+    monkeypatch.setattr(client, "_rewrite_from", rewrite)
 
     with pytest.raises(StorageException, match="a.txt: .*changed during") as exc_info:
         storage.add_metadata("a.txt", {"new": "2"})

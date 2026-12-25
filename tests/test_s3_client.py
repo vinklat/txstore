@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import pytest
@@ -19,6 +19,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.loaders import create_loader
 from helpers.s3 import (
     LONG_TAGS,
+    bare_if_match_only,
     client_error,
     object_tags,
     patch_head,
@@ -31,9 +32,15 @@ from txstore import ObjectCannedACL, _s3_client
 from txstore._s3_client import (
     S3Client,
     S3LateTagError,
+    _bare_etag,
     _multipart_etag,
     canned_acl_from_grants,
     grants_all_users_read,
+    is_s3_invalid_argument,
+    is_s3_metadata_too_large,
+    is_s3_precondition_failed,
+    retry_bare_etag,
+    s3_error_summary,
 )
 
 _ALL_USERS = "http://acs.amazonaws.com/groups/global/AllUsers"
@@ -333,6 +340,29 @@ def test_object_conditional_writes_and_reads(client: S3Client, bucket: str) -> N
         client.object_put_if_match(bucket, "lock", b"four", "private", etag)
 
 
+@pytest.mark.parametrize("name", ["put_object", "delete_object"])
+def test_conditional_put_and_delete_fall_back_to_the_bare_etag(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """An endpoint matching ``IfMatch`` only on the bare ETag still takes the write."""
+    etag = client.object_put_if_absent(bucket, "lock", b"one", None)
+    real = bare_if_match_only(getattr(client._client, name))
+    forms: list[str] = []
+
+    def record(**kwargs: Any) -> Any:
+        forms.append(kwargs["IfMatch"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(client._client, name, record)
+    if name == "put_object":
+        client.object_put_if_match(bucket, "lock", b"two", None, etag)
+        assert client.object_get_with_etag(bucket, "lock")[0] == b"two"
+    else:
+        client.object_delete_if_match(bucket, "lock", etag)
+        assert not _object_exists(client, bucket, "lock")
+    assert forms == [etag, etag.strip('"')]
+
+
 def test_object_delete_is_idempotent(client: S3Client, bucket: str) -> None:
     client.object_put(bucket, "k", b"x")
     client.object_delete(bucket, "k")
@@ -365,13 +395,8 @@ def _rewrite(
     transform: Callable[[Mapping[str, str]], Mapping[str, str]],
     acl: ObjectCannedACL | None = None,
 ) -> None:
-    src = client.object_copy_source(bucket, key, acl)
-    client.object_rewrite_metadata(src, transform(src.metadata), if_match=_once)
-
-
-def _once[T](call: Callable[[str], T], etag: str, /) -> T:
-    """Send the conditional `call` once, with `etag` as given."""
-    return call(etag)
+    """Rewrite `key` with the one candidate `transform` gives."""
+    client.object_rewrite_metadata(bucket, key, lambda meta: (transform(meta),), acl)
 
 
 def _spy(monkeypatch: pytest.MonkeyPatch, client: S3Client, name: str) -> list[dict[str, object]]:
@@ -501,9 +526,94 @@ def test_rewrite_is_conditional_on_the_head_etag(
     client.object_put(bucket, "k", b"x")
     src = client.object_copy_source(bucket, "k")
     copies = _spy(monkeypatch, client, "copy_object")
-    client.object_rewrite_metadata(src, {"a": "1"}, if_match=_once)
+    _rewrite(client, bucket, "k", lambda _: {"a": "1"})
     assert [call["CopySourceIfMatch"] for call in copies] == [src.etag]
     assert [call["IfMatch"] for call in copies] == [src.etag]
+
+
+@pytest.mark.parametrize("multipart", [False, True], ids=["single", "multipart"])
+def test_rewrite_falls_back_to_the_bare_etag(
+    client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    """An endpoint matching ``IfMatch`` only on the bare ETag still takes the rewrite; the copy
+    source condition stays quoted."""
+    client.object_put(bucket, "k", b"body", metadata={"a": "1"})
+    etag = str(_head(client, bucket, "k")["ETag"])
+    if multipart:
+        monkeypatch.setattr(_s3_client, "LARGE_OBJECT_THRESHOLD", 1)
+    name = "complete_multipart_upload" if multipart else "copy_object"
+    real = bare_if_match_only(getattr(client._client, name))
+    sent: list[dict[str, Any]] = []
+
+    def record(**kwargs: Any) -> Any:
+        sent.append(dict(kwargs))
+        return real(**kwargs)
+
+    monkeypatch.setattr(client._client, name, record)
+    _rewrite(client, bucket, "k", lambda meta: {**meta, "b": "2"})
+
+    assert [call["IfMatch"] for call in sent] == [etag, etag.strip('"')]
+    assert {call.get("CopySourceIfMatch", etag) for call in sent} == {etag}
+    assert client.object_get_metadata(bucket, "k") == {"a": "1", "b": "2"}
+
+
+def test_rewrite_tries_the_next_candidate_on_the_same_source(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A candidate over the size limit gives way to the next: one HEAD, one ACL read, one ETag."""
+    client.object_put(bucket, "k", b"x", metadata={"old": "1"})
+    heads = _spy(monkeypatch, client, "head_object")
+    acls = _spy(monkeypatch, client, "get_object_acl")
+    real = client._client.copy_object
+    copies: list[dict[str, Any]] = []
+
+    def refuse_first(**kwargs: Any) -> Any:
+        copies.append(kwargs)
+        if len(copies) == 1:
+            raise client_error("MetadataTooLarge", status=400)
+        return real(**kwargs)
+
+    monkeypatch.setattr(client._client, "copy_object", refuse_first)
+    with caplog.at_level(logging.WARNING, logger="txstore._s3_client"):
+        client.object_rewrite_metadata(
+            bucket, "k", lambda meta: ({**meta, "new": "2"}, {"new": "2"})
+        )
+
+    assert (len(heads), len(acls)) == (1, 1)
+    assert [call["Metadata"] for call in copies] == [{"old": "1", "new": "2"}, {"new": "2"}]
+    assert len({call["IfMatch"] for call in copies}) == 1
+    assert "exceeds the S3 limit; replacing it with keys ['new']" in caplog.text
+    assert client.object_get_metadata(bucket, "k") == {"new": "2"}
+
+
+@pytest.mark.parametrize(
+    ("error", "copies"),
+    [
+        pytest.param(client_error("MetadataTooLarge", status=400), 2, id="last-too-large"),
+        pytest.param(client_error("AccessDenied", 403), 1, id="other-error-raised"),
+    ],
+)
+def test_rewrite_raises_what_no_candidate_survives(
+    client: S3Client,
+    bucket: str,
+    monkeypatch: pytest.MonkeyPatch,
+    error: ClientError,
+    copies: int,
+) -> None:
+    """Only ``MetadataTooLarge`` before the last candidate moves on; anything else is raised."""
+    client.object_put(bucket, "k", b"x", metadata={"old": "1"})
+    copy = Mock(side_effect=error)
+    monkeypatch.setattr(client._client, "copy_object", copy)
+
+    with pytest.raises(ClientError) as raised:
+        client.object_rewrite_metadata(bucket, "k", lambda meta: (meta, {}))
+
+    assert raised.value is error
+    assert copy.call_count == copies
+    assert client.object_get_metadata(bucket, "k") == {"old": "1"}
 
 
 @pytest.mark.parametrize(
@@ -566,7 +676,7 @@ def test_large_object_metadata_rewrite_uses_multipart_copy(
     src = client.object_copy_source(bucket, "big")
     calls = _spy(monkeypatch, client, "upload_part_copy")
     completes = _spy(monkeypatch, client, "complete_multipart_upload")
-    client.object_rewrite_metadata(src, {**src.metadata, "b": "2"}, if_match=_once)
+    _rewrite(client, bucket, "big", lambda meta: {**meta, "b": "2"})
     assert [call["CopySourceRange"] for call in calls] == [
         f"bytes=0-{part - 1}",
         f"bytes={part}-{2 * part - 1}",
@@ -1323,3 +1433,148 @@ def test_object_copy_below_the_threshold_sends_one_head_and_no_tag_read(
         "copy_object": 1,
         "get_object_tagging": 0,
     }
+
+
+# Classifiers, the summary, and the ETag-form retry
+
+
+# --- summary -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("exc", "summary"),
+    [
+        (client_error("PreconditionFailed", 412), "412 PreconditionFailed"),
+        (client_error("", 412), "412 ?"),
+        (client_error("SlowDown"), "? SlowDown"),
+        (client_error(), "? ?"),
+    ],
+    ids=["status-and-code", "status-only", "code-only", "neither"],
+)
+def test_s3_error_summary_names_status_and_code(exc: ClientError, summary: str) -> None:
+    assert s3_error_summary(exc) == summary
+
+
+# --- precondition failed ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("code", ["412", "PreconditionFailed"])
+def test_precondition_accepts_every_refused_write_code(code: str) -> None:
+    assert is_s3_precondition_failed(client_error(code)) is True
+
+
+def test_precondition_accepts_a_412_status_whatever_the_code_says() -> None:
+    """Relaxed on purpose: a vendor-specific 412 must still retry, not abort."""
+    assert is_s3_precondition_failed(client_error("SomeVendorCode", status=412)) is True
+
+
+def test_precondition_rejects_an_unrelated_failure() -> None:
+    assert is_s3_precondition_failed(client_error("AccessDenied", status=403)) is False
+
+
+# --- invalid argument ---------------------------------------------------------------------------
+
+
+def test_invalid_argument_accepts_its_code() -> None:
+    assert is_s3_invalid_argument(client_error("InvalidArgument", status=400)) is True
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("RequestTimeout", 400), ("ExpiredToken", 400), ("", 400), ("PreconditionFailed", 412)],
+    ids=["request-timeout", "expired-token", "bare-400", "precondition"],
+)
+def test_invalid_argument_rejects_other_failures(code: str, status: int) -> None:
+    assert is_s3_invalid_argument(client_error(code, status=status)) is False
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("MetadataTooLarge", True), ("AccessDenied", False), ("", False)],
+    ids=["too-large", "other-code", "no-code"],
+)
+def test_metadata_too_large_matches_only_its_code(code: str, expected: bool) -> None:
+    assert is_s3_metadata_too_large(client_error(code, status=400)) is expected
+
+
+def test_the_client_classifiers_reject_a_missing_key() -> None:
+    missing = client_error("NoSuchKey", status=404)
+
+    assert (
+        is_s3_precondition_failed(missing),
+        is_s3_invalid_argument(missing),
+        is_s3_metadata_too_large(missing),
+    ) == (False, False, False)
+
+
+# --- ETag-form retry -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("etag", "bare"),
+    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None), ('"*"', None)],
+    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted", "wildcard"],
+)
+def test_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
+    assert _bare_etag(etag) == bare
+
+
+@pytest.mark.parametrize(
+    ("etag", "error", "sent"),
+    [
+        ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
+        ("abc", client_error("PreconditionFailed", 412), ["abc"]),
+        ('""', client_error("PreconditionFailed", 412), ['""']),
+        ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
+        ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
+    ],
+    ids=[
+        "quoted-412-retried-bare",
+        "unquoted-412-once",
+        "empty-quoted-412-once",
+        "quoted-409-not-retried",
+        "quoted-404-not-retried",
+    ],
+)
+def test_retry_bare_etag_retries_only_a_412_on_a_quoted_etag(
+    etag: str, error: ClientError, sent: list[str]
+) -> None:
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise error
+
+    with pytest.raises(ClientError) as raised:
+        retry_bare_etag(refuse, etag)
+    assert raised.value is error
+    assert forms == sent
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "keeps_first"),
+    [
+        ("InvalidArgument", 400, True),
+        ("RequestTimeout", 400, False),
+        ("SlowDown", 503, False),
+        ("NoSuchKey", 404, False),
+    ],
+    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
+)
+def test_retry_bare_etag_failure(code: str, status: int, keeps_first: bool) -> None:
+    """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
+    412 stands; any other failure of the retry, another 400 included, is raised."""
+    refused = client_error("PreconditionFailed", 412)
+    retry_error = client_error(code, status)
+    errors = [refused, retry_error]
+    forms: list[str] = []
+
+    def refuse(form: str) -> None:
+        forms.append(form)
+        raise errors[len(forms) - 1]
+
+    with pytest.raises(ClientError) as raised:
+        retry_bare_etag(refuse, '"abc"')
+    assert raised.value is (refused if keeps_first else retry_error)
+    assert raised.value.__context__ is None
+    assert forms == ['"abc"', "abc"]

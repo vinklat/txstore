@@ -163,7 +163,8 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | `transaction_revert(transaction)` | Reverses a committed transaction: drops new objects, restores backups, removes its footmarks. Active transaction → `StorageException`. |
 | Revert cleanup order | Revert and `transaction_forget` remove BACKUP footmarks after every other footmark of their original, and keep one whose sibling resisted, so a revert retried after a crash never takes a restored original for a created one. |
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
-| Failed revert | A failing restore → `StorageException` with the footmarks kept, so the revert can be retried. |
+| Failed revert | A failing restore, or a writer lock found lost before the cleanup → `StorageException` with the footmarks kept, so the revert can be retried. |
+| Unrecorded revert | A revert whose history write fails is already applied, its footmarks removed. If its record is still the newest, a rerun changes no object and drops it. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
 | Footmark gone on commit or revert | Commit's PUT footmark or revert's BACKUP footmark gone between the listing and its copy → `StorageException` with the transaction or its footmarks kept; on `fs` before the first write, elsewhere when copying it fails. |
 | BACKUP gone on commit | On `fs`, a BACKUP footmark gone after the listing → `StorageException` before the first write; elsewhere commit goes on → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -281,7 +282,8 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Non-`FootmarkMixin` storage | Complete no-op; the body runs without a transaction. Capability test → [Transactions](#transactions). |
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
 | Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
-| Lost S3 lock | A writer lock found lost after the body → [Locking](#locking) discards the staged footmarks → `StorageException`. Found lost later, it is a failed commit, or a commit applied with nothing recorded. |
+| Lost S3 lock | A writer lock found lost after the body → [Locking](#locking) discards the staged footmarks → `StorageException`. |
+| S3 lock lost later | A writer lock found lost after that check → `StorageException`: a failed commit, or a commit applied with nothing recorded. |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -356,7 +358,7 @@ arguments or variables → [CONFIG.md](CONFIG.md#history-retention); values →
 | Auto-prune failure | Logged and swallowed: the commit is already durable. |
 | Auto-prune no-op | Nothing is listed or rewritten when no record is expirable. |
 | Orphan sweep | `prune(..., orphans=True)` also deletes footmark objects of no recorded transaction → `find_orphaned_footmarks` in [Lifecycle](#lifecycle). |
-| Orphan origins | A writer that died between begin and commit, a discarded transaction whose cleanup failed or was interrupted, a commit that failed inside `maybe_transaction`, a raw `transaction_begin` / `transaction_commit`, which records nothing, or a history file moved away to recover from corruption. |
+| Orphan origins | A writer that died between begin and commit, a discarded transaction whose cleanup failed or was interrupted, a commit that failed inside `maybe_transaction`, a commit applied but left unrecorded, a raw `transaction_begin` / `transaction_commit`, which records nothing, or a history file moved away to recover from corruption. |
 | Orphan scope | Only an explicit `prune(..., orphans=True)` sweeps. `maybe_transaction` never does: auto-prune already runs under `history_lock`, so this is a scope choice that keeps deletes of unrecorded objects explicit, not a locking limitation. |
 | Nested roots | Roots do not nest: a sweep lists the whole subtree and `history_lock` excludes only its own root's writers, so a sweep of an outer root deletes an inner root's footmarks, committed and in flight. |
 | Dry run | A prune decides everything before it deletes anything, and orphans are classified against every record, expiring ones included, so a dry run reports the same records, footmark paths, and orphan paths as a real run and changes nothing. |
@@ -399,26 +401,30 @@ non-conforming endpoint → the table below.
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
 | Expiry | Only a successful read of a corrupt or past-TTL body is breakable. |
-| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL, 240 s: by then the holder has stopped trusting it, however fast the waiter's clock runs or often a renewal failed. |
+| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however fast the waiter's clock runs or often a renewal failed. |
 | Renewal | A thread rewrites the body with a new `expires_at` every 30 s, by `put_object` with `IfMatch` on the held ETag. |
-| Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. One refused is read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
+| Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
+| Refused renewal | Read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
 | Renewal without ETag | Counts as failed and deletes nothing, since the body just written is the holder's own; the next renewal reads it back. |
 | Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends; the acquire uses the [client](#s3-metadata-rewrites) limits. |
-| Lost lock | A renewal finding the lock absent or a peer's loses it for good. The holder stops trusting a lease 30 s before `expires_at`, by the wall or the monotonic clock, until a renewal succeeds. |
+| Lost lock | A renewal finding the lock absent or a peer's loses it for good. |
+| Distrusted lease | The holder stops trusting a lease 30 s before `expires_at`, by the wall or the monotonic clock, until a renewal succeeds. |
 | Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. A trusted lease is checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`. |
-| Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). A revert that stops keeps its footmarks and record, so it can be run again. |
+| Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
-| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. Otherwise → `StorageException`, with the write's failure unless it was refused. |
+| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. Otherwise → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |
+| Unread history write | A failing read-back → `StorageException` with the write's failure, refused or not, and a warning that it may have landed. |
 | History response without ETag | On the read under the held lock → `StorageException`, before anything is staged; a write that landed succeeds, and a further one under that lock → `StorageException`. |
-| Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock is corrupt. The 12 h stamps of txstore up to 0.1.6, which never renews, stay live. |
+| Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock is corrupt. |
+| Legacy stamps | The 12 h stamps of txstore up to 0.1.6, which never renews, stay live. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
 | Timeout cause | The acquire timeout names the last failed read and the last refused take-over that no later read retired. |
 | Timeout chain | The acquire timeout chains from the more recent of the failures it names. |
 | Retired read failure | A successful read retires a failed read. |
-| Retired refusal | A read finding the lock absent or live retires a refused take-over, which lost a race. |
+| Retired refusal | A read finding the lock absent, live, or expired but still under watch retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock; the breaker judges it by its own, then by the watch period → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. A lock known lost is not deleted. |

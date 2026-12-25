@@ -41,9 +41,10 @@ expiry; an explicit `prune(..., orphans=True)` still sweeps orphans →
 reverted any more.
 
 The orphan sweep (`orphans=True`) removes footmarks that belong to no record: leftovers of a crashed
-writer, a failed or interrupted discard, a failed commit, a raw `transaction_begin` /
-`transaction_commit` (which records nothing, so its model stops being revertable), or a history file
-you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it.
+writer, a failed or interrupted discard, a failed commit, a commit applied but left unrecorded, a
+raw `transaction_begin` / `transaction_commit` (which records nothing, so its model stops being
+revertable), or a history file you moved away → [STORAGE.md](../../STORAGE.md#retention). It only
+runs when you ask for it.
 
 ## The writer lock
 
@@ -63,8 +64,9 @@ the writes applied but unrecorded, so they cannot be reverted →
 [STORAGE.md](../../STORAGE.md#failure-semantics).
 
 `revert_last`, `pop_last`, and `prune` raise it too, and can be run again. Check `load()` first:
-`revert_last` and `pop_last` act on the newest record, which is another writer's if that one took
-the lock and committed in the meantime.
+`revert_last` and `pop_last` act on the newest record. Rerun them only if that is still the one you
+meant: another writer may have committed, or, when S3 failed during the history write, your record
+may already be gone → [STORAGE.md](../../STORAGE.md#locking).
 
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a
@@ -76,15 +78,17 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 | Error | When |
 | -- | -- |
 | `StorageException` | Malformed history file or record, lock failure or a lost S3 lock, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` (changed history) | On S3, `.transactions.json` was changed, also by hand, while a block, revert, or prune ran; a block's writes may then be applied but unrecorded → [STORAGE.md](../../STORAGE.md#locking). |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageTooLargeException` | `load()` on a storage without transactions (HTTP) meets a history over the cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, a non-integer `TXSTORE_HISTORY_*` value, or a naive or non-`datetime` `now` passed to `prune` → [VALIDATION.md](../../VALIDATION.md#history-retention). |
 
 ## FAQ
 
-**The history file is corrupt; how do I recover?** Move it away outside txstore, for example with
-`mv` or the S3 console; `storage.move` refuses reserved names. Writes resume, the recorded
-transactions can no longer be reverted, and an orphan sweep reclaims their footmarks.
+**The history file is corrupt; how do I recover?** Stop all writers first, then move it away outside
+txstore, for example with `mv` or the S3 console; `storage.move` refuses reserved names. Writes
+resume, the recorded transactions can no longer be reverted, and an orphan sweep reclaims their
+footmarks.
 
 **A process crashed holding the S3 lock.** The next writer takes it over within a few minutes,
 inside its own acquire timeout → [STORAGE.md](../../STORAGE.md#locking). It can take longer if the

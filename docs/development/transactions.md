@@ -26,6 +26,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - An exception in the body discards the staged footmarks and re-raises unchanged; a failing discard
   is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard). A
   writer lock found lost right after the body discards too.
+- Commit checks the lock once, before its first write, since a stopped commit is half applied; a
+  lock lost later raises at the history write, with the commit applied but unrecorded. Revert checks
+  before each step → [STORAGE.md](../../STORAGE.md#locking).
 - A BACKUP, a staged metadata copy, or a `copy` or `move` onto a path with no PUT footmark yet goes
   through `_copy_to_new_footmark`, which deletes the footmark whenever the copy fails or is
   interrupted, even after it wrote, so a retry copies again; a failed delete is logged and leaves

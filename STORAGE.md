@@ -163,7 +163,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | `transaction_revert(transaction)` | Reverses a committed transaction: drops new objects, restores backups, removes its footmarks. Active transaction → `StorageException`. |
 | Revert cleanup order | Revert and `transaction_forget` remove BACKUP footmarks after every other footmark of their original, and keep one whose sibling resisted, so a revert retried after a crash never takes a restored original for a created one. |
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
-| Failed revert | A failing restore, or a writer lock found lost up to the cleanup → [Locking](#locking) → `StorageException` with the footmarks kept, so the revert can be retried. |
+| Failed revert | A failing restore, or a writer lock found lost up to the cleanup → `StorageException` with the footmarks kept, so the revert can be retried; lock checks → [Locking](#locking). |
 | Unrecorded revert | A revert whose history write fails is already applied, its footmarks removed. If its record is still the newest, a rerun changes no object and drops it. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
 | Footmark gone on commit or revert | Commit's PUT footmark or revert's BACKUP footmark gone between the listing and its copy → `StorageException` with the transaction or its footmarks kept; on `fs` before the first write, elsewhere when copying it fails. |
@@ -255,7 +255,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
 | `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
-| `_obj_put_reserved` under a held S3 lock | Conditional on the version `_obj_get_reserved` read under that lock → [Locking](#locking). |
+| `_obj_put_reserved` under a held S3 lock | A conditional write; its condition and failures → [Locking](#locking). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
@@ -282,7 +282,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Non-`FootmarkMixin` storage | Complete no-op; the body runs without a transaction. Capability test → [Transactions](#transactions). |
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
 | Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
-| Lost S3 lock | A writer lock found lost after the body → [Locking](#locking) discards the staged footmarks → `StorageException`. |
+| Lost S3 lock | A writer lock found lost after the body → `StorageException`, with the staged footmarks discarded; lock checks → [Locking](#locking). |
 | S3 lock lost later | A writer lock found lost after that check, up to the history append → `StorageException`: a failed commit, or a commit applied with nothing recorded. |
 | S3 lock lost before the auto-prune | The commit is recorded and the block succeeds → [Retention](#retention). |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
@@ -395,7 +395,8 @@ non-conforming endpoint → the table below.
 | -- | -- |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 4xx → `StorageException`. |
 | Lost write response | A write failing in transport or with a 5xx may have landed, so the lock is read back: an own body is held, as below; anything else → `StorageException` with the write's failure. |
-| Adoption read | A failing read after a lost write response is tried 3 times, 0.5 s apart, but not again after a 403 or past the acquire timeout; then → `StorageException` with the write's failure, and a warning names the key that may be left. |
+| Adoption read | A failing read after a lost write response is tried 3 times, 0.5 s apart, but not again after a 403 or past the acquire timeout. |
+| Failed adoption read | No read succeeds → `StorageException` with the write's failure, and a warning names the key that may be left. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over, the renewal, the release, and the history write retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
@@ -416,7 +417,8 @@ non-conforming endpoint → the table below.
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
 | Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
-| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. Otherwise → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |
+| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |
+| Refuted history write | Other content or none read back → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |
 | Unread history write | A failing read-back → `StorageException` with the write's failure, refused or not, and a warning that it may have landed. |
 | History read without ETag | Under the held lock → `StorageException`, before anything is staged. |
 | History write without ETag | One that landed succeeds; a further one under that lock → `StorageException`. |
@@ -433,7 +435,8 @@ non-conforming endpoint → the table below.
 | Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
 | Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. |
 | Release of a lost lock | A lock known lost is not deleted. |
-| Release retries | A failed read, and a failed or refused delete, start again from the read, 3 tries in all, 0.5 s apart; then an error names the key, and the lock is left to its TTL. |
+| Release retries | A failed read, and a failed or refused delete, start again from the read, 3 tries in all, 0.5 s apart. |
+| Failed release | Once the tries run out, an error names the key, and the lock is left to its TTL. |
 | Release of an absent lock | Done; nothing is deleted. |
 | Release of a peer's lock | Left in place, with a warning. |
 

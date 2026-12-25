@@ -85,11 +85,11 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   `copy` or `move` onto a path the transaction already wrote, can leave the staged object untagged,
   and commit would apply it; discard the transaction and run it again →
   [STORAGE.md](../../STORAGE.md#s3-copies).
-- The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
-  on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
-  `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
-  rejects an unquoted `If-Match`, never ignoring it →
-  [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
+- The writer lock and the history write need an endpoint that enforces conditional writes
+  (`If-None-Match` and `If-Match` on writes, `If-Match` on deletes) →
+  [STORAGE.md](../../STORAGE.md#locking). They, `add_metadata`, `delete_metadata`, and
+  `delete_metadata_fields` also need one that matches or rejects an unquoted `If-Match`, never
+  ignoring it → [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
 - Some Ceph RGW deployments ignore some of these conditions, and the source check
   (`CopySourceIfMatch`) on the part copies of a copy, move, transaction copy, or metadata call on an
   object of 5 GiB or more; txstore does not detect it. Use an endpoint that enforces them, or let

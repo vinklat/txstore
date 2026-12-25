@@ -21,6 +21,8 @@ else renewal thread, every interval
     S3Client -> Backend : GetObject (body + ETag)
     alt own body with a newer ETag
       Lock -> Lock : an earlier renewal landed: renew that version
+    else own body, same ETag
+      Lock -> Lock : still held: a failed renewal, tried again sooner
     else a peer's body or none
       Lock -> Lock : lost: renewal ends, check() raises
     end

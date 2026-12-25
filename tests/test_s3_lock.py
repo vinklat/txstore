@@ -87,7 +87,8 @@ def _written(storage: StorageS3, owner: str) -> str:
 
 def _lease(etag: str, seconds: float = 240) -> _Lease:
     """A lease on version *etag* with *seconds* left."""
-    return _Lease.until(etag, datetime.now(UTC) + timedelta(seconds=seconds))
+    expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
+    return _Lease(etag, expires_at, time.monotonic() + seconds)
 
 
 def _no_lost_race(exc: ClientError) -> None:
@@ -1481,6 +1482,23 @@ def test_s3_lock_renewals_under_a_stopped_clock_change_the_etag(
         held._renew()
         etags.append(held._lease.etag)
     assert len(set(etags)) == 3
+
+
+def test_s3_lock_lease_is_not_extended_by_a_clock_stepped_back_after_its_stamp(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    class _Stepped(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            calls.append(1)
+            back = timedelta(hours=1 if len(calls) > 1 else 0)
+            return cls.fromisoformat((datetime.now(tz) - back).isoformat())
+
+    monkeypatch.setattr(lock_mod, "datetime", _Stepped)
+    lease = _held(storage)._lease
+    assert lease.remaining() <= lock_mod.LOCK_TTL.total_seconds()
 
 
 def test_s3_lock_with_a_used_up_lease_is_renewed_at_once(storage: StorageS3) -> None:

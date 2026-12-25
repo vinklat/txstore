@@ -88,12 +88,6 @@ class _Lease(NamedTuple):
     expires_at: datetime
     deadline: float
 
-    @classmethod
-    def until(cls, etag: str, expires_at: datetime) -> _Lease:
-        """The lease on version *etag* whose body is stamped *expires_at*."""
-        remaining = (expires_at - datetime.now(UTC)).total_seconds()
-        return cls(etag, expires_at, time.monotonic() + remaining)
-
     def doubtful(self) -> bool:
         """True once a peer may soon hold the lock, or already does."""
         return self.remaining() <= LOCK_LEASE_MARGIN_S
@@ -433,12 +427,14 @@ def _put_body(lock: _LockObject, owner: str, *, if_match: str | None) -> _Lease:
     Raises:
         ClientError, BotoCoreError, OSError: What boto3 raised, for the caller to classify.
     """
+    # Monotonic first, and never derived from the wall clock: a pause, or a clock stepped back
+    # between the two, can then only shorten the lease.
+    deadline = time.monotonic() + LOCK_TTL.total_seconds()
     expires_at = datetime.now(UTC) + LOCK_TTL
-    lease = _Lease.until("", expires_at)
     etag = lock.client.object_put_conditional(
         lock.bucket, lock.key, _lock_body(owner, expires_at), lock.acl, if_match=if_match
     )
-    return lease._replace(etag=etag)
+    return _Lease(etag, expires_at, deadline)
 
 
 def _try_write(

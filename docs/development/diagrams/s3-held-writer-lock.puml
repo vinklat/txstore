@@ -11,7 +11,7 @@ par critical section
     Lock -> Lock : renew now, as the thread does; a failure raises
   end
 else renewal thread, every interval
-  Lock -> S3Client : object_put_conditional(body {owner, new expires_at}, if_match=own ETag)
+  Lock -> S3Client : object_put_conditional(body {owner, new expires_at, new token}, if_match=own ETag)
   S3Client -> Backend : PutObject IfMatch=<ETag>
   opt 412 on the quoted ETag
     S3Client -> Backend : PutObject IfMatch=<bare ETag>

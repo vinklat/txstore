@@ -1462,6 +1462,27 @@ def test_s3_lock_renewal_outlives_an_outage_and_warns_once(
     assert not storage.exists(LOCK_FILENAME)
 
 
+def test_s3_lock_renewals_under_a_stopped_clock_change_the_etag(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A waiter takes an expired lock over once its ETag stays, so every renewal must change it."""
+    now = datetime.now(UTC)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            del tz
+            return cls.fromisoformat(now.isoformat())
+
+    monkeypatch.setattr(lock_mod, "datetime", _Frozen)
+    held = _held(storage)
+    etags = [held._lease.etag]
+    for _ in range(2):
+        held._renew()
+        etags.append(held._lease.etag)
+    assert len(set(etags)) == 3
+
+
 def test_s3_lock_with_a_used_up_lease_is_renewed_at_once(storage: StorageS3) -> None:
     """A write answered late leaves little of its lease; the first renewal does not wait."""
     held = _held(storage)

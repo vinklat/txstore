@@ -398,9 +398,13 @@ def _acquire(lock: _LockObject, owner: str) -> _Lease:
 
 
 def _lock_body(owner: str, expires_at: datetime) -> bytes:
-    """Serialise a lock body claiming ownership until *expires_at*."""
+    """Serialise a lock body claiming ownership until *expires_at*.
+
+    Nothing reads the token: it makes the ETag of every write new, which `_LockWatch` relies on,
+    even while a stopped clock repeats the stamp.
+    """
     return json.dumps(
-        {"owner": owner, "expires_at": expires_at.isoformat()},
+        {"owner": owner, "expires_at": expires_at.isoformat(), "token": str(uuid.uuid4())},
         separators=(",", ":"),
     ).encode("utf-8")
 

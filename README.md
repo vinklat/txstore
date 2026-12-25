@@ -116,7 +116,7 @@ assert not storage.exists("manifest.json")
 
 Domain owners and agent navigation → [AGENTS.md](AGENTS.md#canonical-sources).
 
-## Technology
+## Tech stack
 
 Python 3.13+, boto3, requests, pyxattr; contributor toolchain →
 [SETUP.md](SETUP.md#prerequisites-and-install).

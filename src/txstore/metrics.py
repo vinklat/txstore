@@ -22,6 +22,7 @@ Metrics tracked:
 from dataclasses import asdict, dataclass, field
 
 
+# eq=False keeps identity equality and hashing, init=False the zero-argument constructor.
 @dataclass(eq=False)
 class StorageMetrics:
     """Metrics container for Storage operations.

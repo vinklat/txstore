@@ -403,7 +403,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | ETag form | The take-over, the renewal, the release, and the history write retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
-| Adopted lock | A lock held after a read-back is in doubt until renewed, which is done at once: a wall clock stepped back since its write would make its stamp promise too much. |
+| Adopted lock | A lock held after a read-back is in doubt until renewed, which is done at once: a wall clock stepped back since its write would make its stamp promise too much. The locked section may start meanwhile; its first lock check waits for that renewal. |
 | Token | Fresh in every write and never read: it changes the ETag even when a stopped clock repeats `expires_at`, so no renewal goes unseen in the watch period. |
 | Expiry | Only a successful read of a corrupt body, without a readable `expires_at`, or of a past-TTL one is breakable. |
 | Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however wrong the waiter's clock is or often a renewal failed. A corrupt body needs no watch. |
@@ -419,7 +419,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. |
 | Trusted lease | Checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
-| Unchecked writes | Later writes of a commit and of a prune, and a write of any of them, or of a revert, still in flight when the lock is lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Unchecked writes | Later writes of a commit, of a prune, and of the cleanup of a revert, and a write of any of them, or of a revert, still in flight when the lock is lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
 | History write without a read | Under the held lock, a history file not read there yet is read before its first write, and the lock is then checked again: a lost one → `StorageException`, since the version read may be a peer's. |
 | Unproven history write | One refused with a 412 or 409, or because the version it replaces is gone, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |

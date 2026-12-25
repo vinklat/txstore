@@ -163,7 +163,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | `transaction_revert(transaction)` | Reverses a committed transaction: drops new objects, restores backups, removes its footmarks. Active transaction → `StorageException`. |
 | Revert cleanup order | Revert and `transaction_forget` remove BACKUP footmarks after every other footmark of their original, and keep one whose sibling resisted, so a revert retried after a crash never takes a restored original for a created one. |
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
-| Failed revert | A failing restore, or a writer lock found lost before the cleanup → `StorageException` with the footmarks kept, so the revert can be retried. |
+| Failed revert | A failing restore, or a writer lock found lost up to the cleanup → [Locking](#locking) → `StorageException` with the footmarks kept, so the revert can be retried. |
 | Unrecorded revert | A revert whose history write fails is already applied, its footmarks removed. If its record is still the newest, a rerun changes no object and drops it. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
 | Footmark gone on commit or revert | Commit's PUT footmark or revert's BACKUP footmark gone between the listing and its copy → `StorageException` with the transaction or its footmarks kept; on `fs` before the first write, elsewhere when copying it fails. |
@@ -253,9 +253,9 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_check() -> None` | A writer lock this instance held and lost → `StorageException`. No default; abstract. A no-op on FS: an `flock` cannot expire. Callers → [Locking](#locking). |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
-| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. S3 remembers the version read under the held lock. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
-| `_obj_put_reserved` under a held S3 lock | Conditional on the version read → [Locking](#locking). |
+| `_obj_put_reserved` under a held S3 lock | Conditional on the version `_obj_get_reserved` read under that lock → [Locking](#locking). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
@@ -283,7 +283,8 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
 | Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
 | Lost S3 lock | A writer lock found lost after the body → [Locking](#locking) discards the staged footmarks → `StorageException`. |
-| S3 lock lost later | A writer lock found lost after that check → `StorageException`: a failed commit, or a commit applied with nothing recorded. |
+| S3 lock lost later | A writer lock found lost after that check, up to the history append → `StorageException`: a failed commit, or a commit applied with nothing recorded. |
+| S3 lock lost before the auto-prune | The commit is recorded and the block succeeds → [Retention](#retention). |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -406,16 +407,19 @@ non-conforming endpoint → the table below.
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
 | Refused renewal | Read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
 | Renewal without ETag | Counts as failed and deletes nothing, since the body just written is the holder's own; the next renewal reads it back. |
-| Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends; the acquire uses the [client](#s3-metadata-rewrites) limits. |
+| Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends. |
+| Acquire requests | The [client](#s3-metadata-rewrites) limits. |
 | Lost lock | A renewal finding the lock absent or a peer's loses it for good. |
 | Distrusted lease | The holder stops trusting a lease 30 s before `expires_at`, by the wall or the monotonic clock, until a renewal succeeds. |
-| Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. A trusted lease is checked without a request. |
-| Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`. |
+| Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. |
+| Trusted lease | Checked without a request. |
+| Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
 | Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
 | Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. Otherwise → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |
 | Unread history write | A failing read-back → `StorageException` with the write's failure, refused or not, and a warning that it may have landed. |
-| History response without ETag | On the read under the held lock → `StorageException`, before anything is staged; a write that landed succeeds, and a further one under that lock → `StorageException`. |
+| History read without ETag | Under the held lock → `StorageException`, before anything is staged. |
+| History write without ETag | One that landed succeeds; a further one under that lock → `StorageException`. |
 | Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock is corrupt. |
 | Legacy stamps | The 12 h stamps of txstore up to 0.1.6, which never renews, stay live. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
@@ -427,9 +431,11 @@ non-conforming endpoint → the table below.
 | Retired refusal | A read finding the lock absent, live, or expired but still under watch retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock; the breaker judges it by its own, then by the watch period → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | On a create or take-over → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
-| Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. A lock known lost is not deleted. |
+| Release | Renewal stops first, waiting for one in flight; then the lock is read, and an own body deleted by `delete_object` with `IfMatch` on the ETag read. |
+| Release of a lost lock | A lock known lost is not deleted. |
 | Release retries | A failed read, and a failed or refused delete, start again from the read, 3 tries in all, 0.5 s apart; then an error names the key, and the lock is left to its TTL. |
-| Release of a changed lock | An absent object is done; a peer's body is left with a warning. |
+| Release of an absent lock | Done; nothing is deleted. |
+| Release of a peer's lock | Left in place, with a warning. |
 
 | Non-conforming endpoint | Effect |
 | -- | -- |
@@ -567,7 +573,8 @@ the object onto itself with `MetadataDirective="REPLACE"`; source HEAD → [S3 c
 | Fallback source | The `MetadataTooLarge` fallback rewrite reuses the first attempt's HEAD, ACL, and ETag condition. |
 | Rewrite failure | Any other error, including in that fallback rewrite, → `StorageException` with the metadata unchanged, except after a lost response, as above, or a failed late tag write → [S3 copies](#s3-copies). |
 | Large objects | The rewrite's single or multipart copy, and the threshold between them → [S3 copies](#s3-copies). |
-| Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; the lock's renewal and release → [Locking](#locking). Uploads switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
+| Client | Connect and read timeout 60 s, pool of 10, 3 total attempts; the lock's renewal and release → [Locking](#locking). |
+| Uploads | Switch to a 10-thread multipart upload of 50 MiB parts above 100 MiB. |
 
 ## Digests
 

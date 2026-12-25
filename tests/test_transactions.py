@@ -474,6 +474,29 @@ def test_move_onto_itself_keeps_the_object(
     assert peer.get("f.txt") == b"data"
 
 
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["direct", "staged"])
+def test_copy_onto_itself_keeps_the_object(
+    storage: TxnStorage, peer: TxnStorage, in_transaction: bool
+) -> None:
+    """A copy onto itself writes nothing, staged or not."""
+    storage.put("f.txt", b"data")
+    if in_transaction:
+        storage.transaction_begin()
+    with patch.object(storage, "_obj_copy") as copy:
+        storage.copy("f.txt", "f.txt")
+    copy.assert_not_called()
+    if in_transaction:
+        storage.transaction_commit()
+
+    assert peer.get("f.txt") == b"data"
+
+
+def test_copy_of_a_missing_object_onto_itself_raises(storage: TxnStorage) -> None:
+    """The source check runs before the no-op."""
+    with pytest.raises(StorageNotFoundException):
+        storage.copy("gone.txt", "gone.txt")
+
+
 def test_recorded_transaction_counts_only_its_public_write(storage: TxnStorage) -> None:
     """History reads and writes are not user I/O → STORAGE.md#storage-abi."""
     for _ in range(2):  # the first finds no history, the second reads and rewrites it
@@ -1759,6 +1782,115 @@ def test_metadata_change_whose_staging_copy_fails_leaves_the_original(
     assert isinstance(raised.value.__cause__, OSError)
     storage.transaction_discard()
     assert storage.get_metadata("a.txt")[KEY] == "old"
+
+
+# What a copy that wrote raises, and what reaches the caller: an interrupt passes unwrapped.
+_LATE_COPY_FAILURES = [
+    pytest.param(OSError, StorageException, id="error"),
+    pytest.param(KeyboardInterrupt, KeyboardInterrupt, id="interrupt"),
+]
+
+
+@pytest.mark.parametrize(
+    ("failing_call", "operation"),
+    [
+        pytest.param(1, ObjectOperation.BACKUP, id="backup"),
+        pytest.param(2, ObjectOperation.PUT, id="staged-copy"),
+    ],
+)
+@pytest.mark.parametrize(("failure", "raised"), _LATE_COPY_FAILURES)
+def test_a_staging_copy_failing_after_it_wrote_leaves_no_footmark(
+    with_metadata: TxnStorage,
+    failing_call: int,
+    operation: ObjectOperation,
+    failure: type[BaseException],
+    raised: type[BaseException],
+) -> None:
+    """A copy can fail once written, as an S3 copy whose late tag write fails does.
+
+    A footmark it left would be kept by a retry, so commit or revert would apply that copy.
+    """
+    storage = with_metadata
+    storage.put("a.txt", b"orig", metadata={KEY: "old"})
+    storage.transaction_begin()
+    copy = storage._obj_copy
+    calls = 0
+
+    def written_then_failing(src_full: str, dst_full: str) -> None:
+        nonlocal calls
+        calls += 1
+        copy(src_full, dst_full)
+        if calls == failing_call:
+            raise failure("late failure")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=written_then_failing),
+        pytest.raises(raised),
+    ):
+        storage.add_metadata("a.txt", {KEY: "new"})
+
+    assert not storage._obj_exists(_footmark(storage, "a.txt", operation))
+    storage.add_metadata("a.txt", {KEY: "new"})
+    storage.transaction_commit()
+    assert storage.get_metadata("a.txt")[KEY] == "new"
+
+
+@pytest.mark.parametrize(("failure", "raised"), _LATE_COPY_FAILURES)
+def test_a_copy_failing_after_it_wrote_its_new_destination_leaves_no_footmark(
+    storage: TxnStorage, failure: type[BaseException], raised: type[BaseException]
+) -> None:
+    """A PUT footmark the failed copy created would be applied by commit, and kept by a retry."""
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+    copy = storage._obj_copy
+
+    def written_then_failing(src_full: str, dst_full: str) -> None:
+        copy(src_full, dst_full)
+        raise failure("late failure")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=written_then_failing),
+        pytest.raises(raised),
+    ):
+        storage.copy("a.txt", "b.txt")
+
+    assert not storage._obj_exists(_footmark(storage, "b.txt", ObjectOperation.PUT))
+    storage.copy("a.txt", "b.txt")
+    storage.transaction_commit()
+    assert storage.get("b.txt") == b"orig"
+
+
+def test_a_failed_copy_keeps_the_destination_already_staged(storage: TxnStorage) -> None:
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+    storage.put("b.txt", b"staged")
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=OSError("disk gone")),
+        pytest.raises(StorageException, match="Failed to copy"),
+    ):
+        storage.copy("a.txt", "b.txt")
+
+    storage.transaction_commit()
+    assert storage.get("b.txt") == b"staged"
+
+
+def test_a_footmark_that_resists_removal_after_a_failed_copy_is_logged(
+    storage: TxnStorage, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage.put("a.txt", b"orig")
+    storage.transaction_begin()
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=OSError("late failure")),
+        patch.object(storage, "_obj_delete", side_effect=OSError("disk gone")),
+        caplog.at_level(logging.WARNING, logger="txstore.transaction"),
+        pytest.raises(StorageException, match="Failed to create backup") as raised,
+    ):
+        storage.put("a.txt", b"new")
+
+    assert str(raised.value.__cause__) == "late failure"
+    assert "after its copy failed: disk gone" in caplog.text
 
 
 def test_delete_whose_put_footmark_drop_fails_raises(storage: TxnStorage) -> None:

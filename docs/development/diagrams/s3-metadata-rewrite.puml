@@ -3,28 +3,57 @@ participant StorageS3
 participant S3Client
 database Backend
 
-StorageS3 -> S3Client : object_metadata_source(key, acl)
+StorageS3 -> S3Client : object_copy_source(key, acl)
 S3Client -> Backend : HEAD key (ETag, size, metadata, headers)
 S3Client -> Backend : GET ACL (when no explicit acl)
-S3Client --> StorageS3 : MetadataSource
+alt source read succeeds
+  S3Client --> StorageS3 : CopySource
+else HEAD (no ETag or size → OSError) or ACL read fails
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> StorageS3 : StorageException; the key's sidecar entry is kept, and nothing below runs
+end
 StorageS3 -> S3Client : object_rewrite_metadata(source, transformed, if_match=retry_bare_etag)
 alt size < 5 GiB
-  S3Client -> Backend : CopyObject key → key, REPLACE, headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
+  S3Client -> Backend : CopyObject key → key, REPLACE, content and storage headers, ACL, CopySourceIfMatch=ETag, IfMatch=ETag
   opt 412 on the quoted ETag
     S3Client -> Backend : CopyObject, CopySourceIfMatch=ETag, IfMatch=<bare ETag>
   end
 else size >= 5 GiB
+  S3Client -> Backend : GET tagging
   S3Client -> Backend : CreateMultipartUpload (metadata, headers, ACL)
-  loop 256 MiB ranges
+  loop ranges of 256 MiB or more
     S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
   end
   S3Client -> Backend : CompleteMultipartUpload, IfMatch=ETag
   opt 412 on the quoted ETag
     S3Client -> Backend : CompleteMultipartUpload, IfMatch=<bare ETag>
   end
+  opt source has tags
+    S3Client -> Backend : PutObjectTagging key
+  end
 end
-opt 412 left standing, a part copy's included
-  S3Client --> StorageS3 : 412
-  StorageS3 -> StorageS3 : StorageException (changed during rewrite)
+alt rewrite succeeds
+  S3Client --> StorageS3 : done
+else MetadataTooLarge on CopyObject or CreateMultipartUpload (add_metadata only)
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> S3Client : object_rewrite_metadata(same source, new entries only); a warning is logged
+else any other tag read, CreateMultipartUpload, or part failure (multipart only; on_send not called)
+  S3Client -> Backend : AbortMultipartUpload (after a part fails; a failed abort is logged)
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> StorageS3 : the key's sidecar entry is kept
+  StorageS3 -> StorageS3 : StorageException
+else the completion fails, a 412 left standing included, but is shown landed (multipart only)
+  S3Client -> Backend : ListParts upload → NoSuchUpload
+  S3Client -> Backend : HEAD key → the parts' multipart ETag and the new metadata
+  S3Client -> Backend : PutObjectTagging key (when the source has tags)
+  S3Client --> StorageS3 : done; a warning is logged
+else the copy or the completion fails once on_send was called, a 412 left standing included (a part ETag is not hex, ListParts still lists the upload, or it or the HEAD fails or mismatches)
+  S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)
+  S3Client --> StorageS3 : error
+  StorageS3 -> StorageS3 : in a transaction with an explicit acl, drop the key's sidecar entry, since the rewrite may have landed
+  StorageS3 -> StorageS3 : StorageException (a 412: changed during rewrite)
+else PutObjectTagging fails
+  S3Client --> StorageS3 : S3LateTagError, the object left untagged (tagged if only the response was lost)
+  StorageS3 -> StorageS3 : in a transaction, record an explicit acl as a success does; StorageException
 end
 @enduml

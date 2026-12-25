@@ -668,13 +668,13 @@ def test_fs_history_lock_flock_failure_is_mapped_to_storage_exception(
     def refuse(fd: int, op: int) -> None:
         raise OSError("flock unsupported on this filesystem")
 
-    monkeypatch.setattr(fcntl, "flock", refuse)
-    with pytest.raises(StorageException, match="Failed to acquire history lock"):
-        with maybe_transaction(storage):
-            pass
+    with monkeypatch.context() as m:
+        m.setattr(fcntl, "flock", refuse)
+        with pytest.raises(StorageException, match="Failed to acquire history lock"):
+            with maybe_transaction(storage):
+                pass
 
     # Unpatched again: the failed attempt left nothing locked.
-    monkeypatch.undo()
     with maybe_transaction(storage):
         storage.put("z.deb", b"z")
     assert storage.exists("z.deb")

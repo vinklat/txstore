@@ -63,9 +63,13 @@ def test_transaction_forget_continues_past_a_failing_delete(
     assert "Failed to remove footmark" in caplog.text
 
 
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["direct", "staged"])
+@pytest.mark.parametrize("verb", ["copy", "move"])
 @pytest.mark.parametrize("alias", ["dot", "symlink", "hardlink"])
-def test_move_onto_an_alias_of_itself_keeps_the_object(storage: StorageFS, alias: str) -> None:
-    """A `./` segment, a symlink, or a hard link names the same file, so the move is a no-op."""
+def test_copy_or_move_onto_an_alias_of_itself_keeps_the_object(
+    storage: StorageFS, alias: str, verb: str, in_transaction: bool
+) -> None:
+    """A `./` segment, a symlink, or a hard link names the same file, so the call is a no-op."""
     storage.put("d/f.deb", b"data")
     if alias == "dot":
         src, dst = "d/f.deb", "d/./f.deb"
@@ -75,11 +79,16 @@ def test_move_onto_an_alias_of_itself_keeps_the_object(storage: StorageFS, alias
     else:
         Path(storage.base_dir, "d", "link.deb").hardlink_to(Path(storage.base_dir, "d", "f.deb"))
         src, dst = "d/link.deb", "d/f.deb"
-    storage.transaction_begin()
-    storage.move(src, dst)
-    storage.transaction_commit()
+    inode = os.stat(Path(storage.base_dir, "d", "f.deb")).st_ino
+    if in_transaction:
+        storage.transaction_begin()
+    getattr(storage, verb)(src, dst)
+    if in_transaction:
+        storage.transaction_commit()
 
     assert storage.get("d/f.deb") == b"data"
+    # A real copy would replace the file with a new one.
+    assert os.stat(Path(storage.base_dir, "d", "f.deb")).st_ino == inode
     # Copy-then-delete would also leave `d/f.deb`; only a no-op keeps the source name.
     assert os.path.lexists(Path(storage.base_dir, src))
 

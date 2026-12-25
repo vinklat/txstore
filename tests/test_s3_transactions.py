@@ -12,12 +12,21 @@ import logging
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
-from unittest.mock import patch
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
-from helpers.s3 import client_error, is_public, s3_bucket, s3_storage
+from helpers.s3 import (
+    LONG_TAGS,
+    client_error,
+    is_public,
+    s3_bucket,
+    s3_storage,
+    set_default_acl,
+    tag_object,
+    tag_write_failures,
+)
 from helpers.storage import (
     abandon_transaction,
     commit_transaction,
@@ -39,6 +48,9 @@ from txstore import (
     maybe_transaction,
 )
 
+if TYPE_CHECKING:
+    from mypy_boto3_s3.literals import StorageClassType
+
 
 @pytest.fixture
 def storage(moto_server: str) -> Iterator[StorageS3]:
@@ -56,9 +68,9 @@ def _hidden_keys(s: StorageS3) -> list[str]:
 
 
 def _copy_acls(storage: StorageS3) -> Any:
-    """Spy on `S3Client.object_copy`; each call's ``acl`` is the ACL the copy was made with."""
+    """Spy on `S3Client.object_copy_from`; each call's ``args`` are its source and destination."""
     return patch.object(
-        storage._s3_client, "object_copy", side_effect=storage._s3_client.object_copy
+        storage._s3_client, "object_copy_from", side_effect=storage._s3_client.object_copy_from
     )
 
 
@@ -75,7 +87,7 @@ def test_commit_copies_the_put_footmark_with_the_requested_acl(storage: StorageS
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
 def test_copy_in_a_transaction_uses_the_acl_recorded_for_the_staged_source(
@@ -87,7 +99,7 @@ def test_copy_in_a_transaction_uses_the_acl_recorded_for_the_staged_source(
     with _copy_acls(storage) as spy:
         storage.copy("b.txt", "c.txt")
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["authenticated-read"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["authenticated-read"]
 
 
 def test_copy_outside_a_transaction_derives_the_acl_from_the_source_grants(
@@ -98,7 +110,7 @@ def test_copy_outside_a_transaction_derives_the_acl_from_the_source_grants(
     with _copy_acls(storage) as spy:
         storage.copy("src.txt", "dst.txt")
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == [None]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["public-read"]
     assert is_public(storage, "dst.txt")
 
 
@@ -164,7 +176,7 @@ def test_add_metadata_records_an_explicit_acl_for_commit(storage: StorageS3) -> 
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
 
 
 def test_add_metadata_preserves_source_acl_without_explicit_acl(
@@ -189,7 +201,49 @@ def test_add_metadata_keeps_the_acl_a_staged_put_recorded(storage: StorageS3) ->
     with _copy_acls(storage) as spy:
         storage.transaction_commit()
 
-    assert [c.kwargs["acl"] for c in spy.call_args_list] == ["bucket-owner-full-control"]
+    assert [c.args[0].write_acl for c in spy.call_args_list] == ["bucket-owner-full-control"]
+
+
+@pytest.mark.parametrize("storage_class", ["GLACIER", "DEEP_ARCHIVE"])
+def test_a_restored_archive_object_reverts_from_its_backup(
+    storage: StorageS3, storage_class: StorageClassType
+) -> None:
+    """A backup copied into the archive class could not be copied back until restored."""
+    client = storage._s3_client._client
+    full = storage._obj_full("a.txt")
+    client.put_object(Bucket=storage.bucket, Key=full, Body=b"orig", StorageClass=storage_class)
+    client.restore_object(Bucket=storage.bucket, Key=full, RestoreRequest={"Days": 1})
+
+    txn = storage.transaction_begin()
+    storage.put("a.txt", b"new")
+    storage.transaction_commit()
+    storage.transaction_revert(txn)
+
+    assert storage.get("a.txt") == b"orig"
+
+
+def test_add_metadata_in_a_transaction_keeps_the_storage_headers(storage: StorageS3) -> None:
+    """The backup, staged, and commit copies each pass the storage headers on again."""
+    client = storage._s3_client._client
+    full = storage._obj_full("a.txt")
+    client.put_object(
+        Bucket=storage.bucket,
+        Key=full,
+        Body=b"x",
+        StorageClass="STANDARD_IA",
+        WebsiteRedirectLocation="/elsewhere",
+    )
+
+    storage.transaction_begin()
+    storage.add_metadata("a.txt", {"k": "v"})
+    storage.transaction_commit()
+
+    head = client.head_object(Bucket=storage.bucket, Key=full)
+    assert (head.get("StorageClass"), head.get("WebsiteRedirectLocation")) == (
+        "STANDARD_IA",
+        "/elsewhere",
+    )
+    assert storage.get_metadata("a.txt") == {"k": "v"}
 
 
 @pytest.mark.parametrize(
@@ -243,6 +297,313 @@ def test_a_failed_add_metadata_records_no_acl(storage: StorageS3) -> None:
     storage.transaction_commit()
 
     assert not is_public(storage, "a.txt")
+
+
+def _stage_public(storage: StorageS3) -> str:
+    """Begin a transaction staging ``pub.bin`` public-read; return its footmark's key."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"public", acl="public-read")
+    [footmark] = _hidden_keys(storage)
+    return storage._obj_full(footmark)
+
+
+def _tag_long(storage: StorageS3, key: str) -> None:
+    """Give the object at full `key` tags, so a multipart copy of it writes them late."""
+    tag_object(storage._s3_client._client, storage.bucket, key, LONG_TAGS)
+
+
+def _fail_late_tags(m: pytest.MonkeyPatch, storage: StorageS3, failure: BaseException) -> None:
+    """Make every copy multipart, its late tag write raising `failure`."""
+    m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+
+    def refuse(**_: object) -> None:
+        raise failure
+
+    m.setattr(storage._s3_client._client, "put_object_tagging", refuse)
+
+
+@pytest.mark.parametrize("failure", tag_write_failures())
+def test_a_copy_failing_its_late_tag_write_records_the_acl_it_landed_with(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """The copy replaced the staged public bytes, so commit must not re-apply their ACL."""
+    storage.put("private.bin", b"PRIVATE", acl="private")
+    _tag_long(storage, storage._obj_full("private.bin"))
+    footmark = _stage_public(storage)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException):
+            storage.copy("private.bin", "pub.bin")
+    set_default_acl(storage._s3_client._client, storage.bucket, footmark)
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
+
+
+def test_a_late_tag_failure_outside_a_transaction_records_no_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sidecar is kept only while a transaction is active, failed copies included."""
+    storage.put("pub.bin", b"public", acl="public-read")
+    _tag_long(storage, storage._obj_full("pub.bin"))
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, client_error("AccessDenied", 403, op="PutObjectTagging"))
+        with pytest.raises(StorageException):
+            storage.copy("pub.bin", "new.bin")
+    assert storage._acls == {}
+
+
+def test_a_staged_delete_drops_the_acl_recorded_for_the_footmark(storage: StorageS3) -> None:
+    storage.transaction_begin()
+    storage.put("a.txt", b"x", acl="public-read")
+    storage.delete("a.txt")
+    assert storage._acls == {}
+
+
+def test_a_new_copy_destination_removed_after_its_late_tag_failure_keeps_no_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failed copy's footmark is removed, so the ACL recorded for it goes with it."""
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, client_error("AccessDenied", 403, op="PutObjectTagging"))
+        with pytest.raises(StorageException):
+            storage.copy("pub.bin", "new.bin")
+    assert not storage.exists("new.bin")
+    assert storage._acls == {footmark: "public-read"}
+
+
+@pytest.mark.parametrize("failure", tag_write_failures())
+def test_a_copy_failing_its_late_tag_write_records_the_acl_recorded_for_its_source(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """A non-group ACL only the sidecar carries reaches the commit copy of the landed copy."""
+    _stage_public(storage)
+    storage.put("src.bin", b"SRC", acl="bucket-owner-full-control")
+    [src_footmark] = [key for key in _hidden_keys(storage) if "src.bin" in key]
+    _tag_long(storage, storage._obj_full(src_footmark))
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException):
+            storage.copy("src.bin", "pub.bin")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+
+
+@pytest.mark.parametrize("failure", tag_write_failures())
+@pytest.mark.parametrize(
+    ("acl", "committed", "public"),
+    [
+        pytest.param("private", "private", False, id="explicit"),
+        pytest.param(None, "public-read", True, id="none-keeps-the-recorded"),
+    ],
+)
+def test_add_metadata_failing_its_late_tag_write_records_only_an_explicit_acl(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    acl: ObjectCannedACL | None,
+    committed: str,
+    public: bool,
+) -> None:
+    """A rewrite that landed private must not be widened back; one without `acl` keeps it."""
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, failure)
+        with pytest.raises(StorageException, match="Error writing metadata pub.bin"):
+            storage.add_metadata("pub.bin", {"k": "v"}, acl=acl)
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [committed]
+    assert is_public(storage, "pub.bin") is public
+
+
+# Interrupts a caller may catch before committing by hand; `maybe_transaction` discards on them.
+_INTERRUPTS = [
+    pytest.param(KeyboardInterrupt, id="keyboard-interrupt"),
+    pytest.param(SystemExit, id="system-exit"),
+]
+
+
+@pytest.mark.parametrize("interrupt", _INTERRUPTS)
+def test_a_copy_interrupted_in_its_late_tag_write_drops_the_stale_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    """The copy replaced the staged public bytes, so commit must not re-apply their ACL."""
+    storage.put("private.bin", b"PRIVATE", acl="private")
+    _tag_long(storage, storage._obj_full("private.bin"))
+    footmark = _stage_public(storage)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, interrupt())
+        with pytest.raises(interrupt):
+            storage.copy("private.bin", "pub.bin")
+    set_default_acl(storage._s3_client._client, storage.bucket, footmark)
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
+
+
+@pytest.mark.parametrize("interrupt", _INTERRUPTS)
+def test_add_metadata_interrupted_in_its_late_tag_write_drops_the_stale_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    """A rewrite that may have landed private must not be widened back by the old entry."""
+    footmark = _stage_public(storage)
+    _tag_long(storage, footmark)
+    with monkeypatch.context() as m:
+        _fail_late_tags(m, storage, interrupt())
+        with pytest.raises(interrupt):
+            storage.add_metadata("pub.bin", {"k": "v"}, acl="private")
+
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    assert [c.args[0].write_acl for c in spy.call_args_list] == [None]
+    assert not is_public(storage, "pub.bin")
+
+
+def test_a_copy_failing_before_it_landed_drops_the_destination_acl(storage: StorageS3) -> None:
+    """Whether a failed copy landed is unknown, so commit reads the destination's own grants."""
+    footmark = _stage_public(storage)
+    storage.put("src.bin", b"SRC")
+    refused = client_error("AccessDenied", 403, op="CopyObject")
+
+    with (
+        patch.object(storage._s3_client._client, "copy_object", side_effect=refused),
+        pytest.raises(StorageException),
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert footmark not in storage._acls
+    storage.transaction_commit()
+    assert is_public(storage, "pub.bin")
+
+
+# The source is staged without an ACL, so its preparation reads the source's ACL too.
+@pytest.mark.parametrize("read", ["object_copy_source", "object_get_acl"])
+def test_a_copy_failing_its_source_read_keeps_the_destination_acl(
+    storage: StorageS3, read: str
+) -> None:
+    """A failed source HEAD or ACL read writes nothing, so commit still applies the staged ACL."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    unavailable = client_error("ServiceUnavailable", 503)
+
+    with (
+        patch.object(storage._s3_client, read, side_effect=unavailable),
+        pytest.raises(StorageException),
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert storage._acls[storage._obj_full(footmark)] == "bucket-owner-full-control"
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+    assert storage.get("pub.bin") == b"staged"
+
+
+def _copy_or_rewrite(storage: StorageS3, call: str) -> None:
+    """Copy onto staged ``pub.bin``, or rewrite its metadata with the ACL it was staged with."""
+    if call == "copy":
+        storage.copy("src.bin", "pub.bin")
+    else:
+        storage.add_metadata("pub.bin", {"k": "v"}, acl="bucket-owner-full-control")
+
+
+def _fail_large_copy_call(m: pytest.MonkeyPatch, storage: StorageS3, op: str) -> None:
+    """Make every copy multipart, and its client call `op` refuse with a 503."""
+    m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    unavailable = client_error("ServiceUnavailable", 503, op=op)
+    m.setattr(storage._s3_client._client, op, Mock(side_effect=unavailable))
+
+
+@pytest.mark.parametrize("call", ["copy", "add_metadata"])
+@pytest.mark.parametrize(
+    "op", ["get_object_tagging", "create_multipart_upload", "upload_part_copy"]
+)
+def test_a_large_copy_failing_before_its_completion_keeps_the_destination_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: str, op: str
+) -> None:
+    """Nothing reaches the destination before the completion, so commit applies the staged ACL."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    with monkeypatch.context() as m:
+        _fail_large_copy_call(m, storage, op)
+        with pytest.raises(StorageException):
+            _copy_or_rewrite(storage, call)
+
+    assert storage._acls[storage._obj_full(footmark)] == "bucket-owner-full-control"
+    with _copy_acls(storage) as spy:
+        storage.transaction_commit()
+
+    acls = {c.args[1]: c.args[0].write_acl for c in spy.call_args_list}
+    assert acls[storage._obj_full("pub.bin")] == "bucket-owner-full-control"
+    assert storage.get("pub.bin") == b"staged"
+
+
+@pytest.mark.parametrize("call", ["copy", "add_metadata"])
+def test_a_large_copy_failing_its_completion_drops_the_destination_acl(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A failed completion not shown to have landed may have, so the staged entry goes."""
+    storage.transaction_begin()
+    storage.put("pub.bin", b"staged", acl="bucket-owner-full-control")
+    [footmark] = _hidden_keys(storage)
+    storage.put("src.bin", b"SRC")
+    with monkeypatch.context() as m:
+        _fail_large_copy_call(m, storage, "complete_multipart_upload")
+        with pytest.raises(StorageException):
+            _copy_or_rewrite(storage, call)
+
+    assert storage._obj_full(footmark) not in storage._acls
+
+
+def test_a_copy_refused_with_a_412_after_it_landed_drops_the_destination_acl(
+    storage: StorageS3,
+) -> None:
+    """A resent copy meets a 412 once the first landed, so the staged public entry must go."""
+    footmark = _stage_public(storage)
+    storage.put("src.bin", b"PRIVATE", acl="private")
+    client = storage._s3_client._client
+    real = client.copy_object
+
+    def landed_then_refused(**kwargs: Any) -> object:
+        real(**kwargs)
+        raise client_error("PreconditionFailed", 412, op="CopyObject")
+
+    with (
+        patch.object(client, "copy_object", side_effect=landed_then_refused),
+        pytest.raises(StorageException) as info,
+    ):
+        storage.copy("src.bin", "pub.bin")
+
+    assert isinstance(info.value.__cause__, OSError)
+    assert footmark not in storage._acls
+    storage.transaction_commit()
+    assert storage.get("pub.bin") == b"PRIVATE"
+    assert not is_public(storage, "pub.bin")
 
 
 def test_transaction_forget_batches_the_s3_deletes(storage: StorageS3) -> None:
@@ -555,7 +916,7 @@ def test_commit_maps_a_client_error_and_stays_retryable(storage: StorageS3) -> N
     client = storage._s3_client._client
 
     with (
-        patch.object(client, "copy", side_effect=client_error("AccessDenied", 403)),
+        patch.object(client, "copy_object", side_effect=client_error("AccessDenied", 403)),
         pytest.raises(StorageException, match="Failed to commit PUT") as raised,
     ):
         storage.transaction_commit()
@@ -630,7 +991,12 @@ def _staged(s: StorageS3, _result: object) -> bool:
             id="commit-delete",
         ),
         pytest.param(
-            _revert_restore, ["copy"], "Failed to restore", False, _restored, id="revert-restore"
+            _revert_restore,
+            ["copy_object"],
+            "Failed to restore",
+            False,
+            _restored,
+            id="revert-restore",
         ),
         pytest.param(
             _revert_created,
@@ -649,7 +1015,12 @@ def _staged(s: StorageS3, _result: object) -> bool:
             id="discard",
         ),
         pytest.param(
-            _stage_backup, ["copy"], "Failed to create backup", True, _staged, id="stage-backup"
+            _stage_backup,
+            ["copy_object"],
+            "Failed to create backup",
+            True,
+            _staged,
+            id="stage-backup",
         ),
     ],
 )

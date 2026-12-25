@@ -19,8 +19,10 @@ not copied here.
   `tests/helpers/storage.py`; prefer them over ad-hoc setup.
 - Build moto-backed storages with `s3_bucket` / `s3_storage`, botocore errors with `client_error`, a
   breakable S3 lock body with `expired_lock_body`, endpoints that match `IfMatch` in only one ETag
-  form with `bare_if_match_only` / `quoted_if_match_only`, and another endpoint's HEAD with
-  `patch_head`, all from `tests/helpers/s3.py`.
+  form with `bare_if_match_only` / `quoted_if_match_only`, another endpoint's HEAD with
+  `patch_head`, tags with `tag_object` / `object_tags`, the over-header set `LONG_TAGS`, the refused
+  and lost late tag writes with `tag_write_failures`, and the default ACL that moto 5.2 omits on a
+  multipart upload with `set_default_acl`, all from `tests/helpers/s3.py`.
 - Import a `scripts/` module with `load_script` from `tests/helpers/scripts.py`.
 - Take hostile redirect `Location` values, each with its refusal reason, from `HOSTILE_LOCATIONS` in
   `tests/helpers/http.py`.
@@ -51,6 +53,8 @@ not copied here.
 | Area | Required assertion |
 | -- | -- |
 | Storage backends | Shared `Storage` contract, backend-specific behavior, the error mapping of every library failure with its metric, and the transaction lifecycle (begin, commit, discard, revert, staged metadata) where supported, including a primitive failing mid-commit, mid-revert, mid-discard, and mid-staging. |
+| Failed staging copy | A BACKUP, staged metadata copy, or new copy destination failing or interrupted after it wrote: no footmark left, and a retry and commit succeed; a destination already staged kept; a failed removal logged → [STORAGE.md](STORAGE.md#lifecycle). |
+| Copy onto itself | On every transactional backend, in and out of a transaction: nothing copied and the object kept; a missing source still refused; on `fs` a `./`, symlink, or hard-link alias; on S3 a tagged large object sending no copy and keeping its tags → [STORAGE.md](STORAGE.md#storage-abi). |
 | Stream reads | A failure while a `get_stream` body is read, and seeking where the backend seeks → [STORAGE.md](STORAGE.md#storage-abi). |
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
@@ -71,9 +75,36 @@ not copied here.
 | History orphans and forget | Orphans swept only when asked; a symlinked footmark refused on reclaim as on discard; a forget handed found paths lists nothing and deletes only its own footmarks. |
 | Footmark wire | Golden vectors captured from a protobuf runtime for encode and decode, including negative and boundary values; proto3 decoding of absent, repeated, unknown, and wrong-wire-type fields; every rejection rule → [STORAGE.md](STORAGE.md#footmarks). |
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
-| S3 client | Bucket and object operations against moto; group-ACL carry-over on copy; replace-only metadata rewrite, lowercase keys on read, header, storage-class, SSE-KMS, and ACL preservation; the multipart rewrite and its abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 client | Bucket and object operations against moto; replace-only metadata rewrite, lowercase keys on read → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, and tags kept → [STORAGE.md](STORAGE.md#s3-copies); the canned ACL kept → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 rewrite attributes | On the metadata rewrite: content headers kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites); storage headers and class kept → [STORAGE.md](STORAGE.md#s3-copies); the canned ACL kept → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 untagged rewrite | A multipart metadata rewrite of an untagged source writes no tags → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 multipart tags | On the multipart copy and rewrite: no `Tagging` on `CreateMultipartUpload`, and the tags, the over-header set `LONG_TAGS` included, written after the completion → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 lost copy response | A single copy that landed, then met a 412 on its resend, raising with the destination holding the source → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 late tag failure | On the multipart copy and rewrite: a late tag write refused or losing its connection, raised chained with the object untagged; one that landed before its response was lost, raised with the tags kept → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 lost completion | On the multipart copy and rewrite: a completion that landed, then failed in transport or with a 412, neither aborted nor raised, with the tags written → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 unproven completion ListParts | Aborted and raised: a landed completion whose `ListParts` is refused or lost; a failed completion whose part ETags are not hex, before `ListParts` is asked → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 unproven completion HEAD | Aborted and raised: a gone upload whose HEAD is refused or lost → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 unproven completion match | Aborted and raised: an upload aborted elsewhere, tagged or not, or of an ACL-only rewrite; one over a key rewritten before from the same bytes → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 pending completion | Aborted and raised: a still pending upload over a destination that already matched; an ACL-only rewrite keeping its old ACL → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 late tag failure copy ACL | In a transaction, a `copy` onto a staged public-read destination, from a source with or without a recorded ACL, whose late tag write is refused or loses its connection: commit applies the ACL the copy landed with → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 late tag failure rewrite ACL | In a transaction, an `add_metadata` whose late tag write is refused or loses its connection: commit applies an explicit `acl`, and the recorded one without `acl` → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 late tag failure ACL outside a transaction | A late tag failure outside a transaction recording no entry → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 interrupted late tag ACL | In a transaction, a `copy` onto a staged public-read destination and an `add_metadata` with `acl="private"`, interrupted by `KeyboardInterrupt` or `SystemExit` in the late tag write: the stale entry dropped, so commit leaves the object private → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 failed copy ACL | A copy onto a staged destination refused before it landed dropping the destination's entry, with commit applying its group grants → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 refused landed copy ACL | A private copy onto a staged public-read destination that landed, then met a 412 on its resend: the entry dropped, so commit leaves the object private → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 unsent copy ACL | In a transaction, a `copy` onto a staged `bucket-owner-full-control` destination failing its source preparation or ACL read, and a `copy` or `add_metadata` with that `acl` failing at or above 5 GiB in its tag read, upload start, or a part: the entry kept and applied by commit; a failed completion not shown landed dropping it → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 sidecar on delete | A staged delete, and the removal of a new copy destination after its late tag failure, leaving no entry for the deleted footmark → [STORAGE.md](STORAGE.md#s3-acl-rules). |
+| S3 copy archive class | An archive class not passed on by a copy or a metadata rewrite, single or multipart → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy requests | A single copy sending one HEAD and no tag read → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 multipart ranges | The default range size up to the part limit and larger ranges above it, copied in no more parts than the limit → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 multipart failures | The multipart copy and rewrite aborted on a part or completion failure; a `move` of an upload aborted elsewhere keeping its source; a tag-read failure raised before any upload starts → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy condition | On the copy and the metadata rewrite: the HEAD's ETag as `CopySourceIfMatch` on the single copy and every part; on a copy, none on the destination → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy refusal | A source refused on the single copy or a part, naming the changed source, failing `copy` and `move` with the destination and source unchanged → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy kept ETag | A source given new metadata after the HEAD, keeping its ETag, passing the guard on `copy` and `move`: the single copy carrying the new metadata, the multipart copy the HEAD's, and the move deleting the changed source → [STORAGE.md](STORAGE.md#s3-copies). |
+| S3 copy incomplete HEAD | A HEAD without an ETag or content length, naming the missing field, failing `copy` and `move` before any write → [STORAGE.md](STORAGE.md#s3-copies). |
 | S3 metadata keys | `add_metadata` and `delete_metadata_fields` matching keys case-insensitively and keys differing only in case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
-| S3 metadata rewrite condition | The HEAD's ETag on the copy, every multipart part, and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 metadata rewrite condition | The HEAD's ETag as `IfMatch` on the single copy and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite race | A write before the copy, during the single copy, or before the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | S3 rewrite on unquoted-only endpoint | A metadata rewrite's single copy and multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |

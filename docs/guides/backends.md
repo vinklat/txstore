@@ -45,9 +45,10 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
   `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
-  `copy` and `move` reuse the ACL the source was written with in that transaction; otherwise they
-  carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL is
-  sent, so the bucket's policy and ownership settings decide access; a public mirror passes
+  `copy` and `move` reuse the ACL the source was written with in that transaction, unless a failed
+  copy onto it or a failed `add_metadata` with `acl=` dropped it; otherwise, and in those cases,
+  they carry the source's group ACL → [STORAGE.md](../../STORAGE.md#s3-acl-rules). By default no ACL
+  is sent, so the bucket's policy and ownership settings decide access; a public mirror passes
   `s3_default_acl="public-read"`. A bucket created with `create_path=True` gets no ACL unless
   `s3_bucket_acl` names one; a canned bucket ACL grants more than the same object ACL →
   [STORAGE.md](../../STORAGE.md#construction).
@@ -58,28 +59,68 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 - `mkdir` and `rmdir` do nothing; `format()` deletes and recreates the bucket; `format()` and
   `delete_bucket()` are refused when the URL has a prefix →
   [STORAGE.md](../../STORAGE.md#backend-specifics).
+- Transaction copies are the copies a transaction makes: the backup a `put`, `put_stream`,
+  `transfer`, `delete`, `copy`, `move`, or metadata call takes of an existing object, the staged
+  copy a metadata call then changes, and the copies of commit and revert. They, `copy`, and `move`
+  keep the metadata, content headers, website redirect, server-side encryption (SSE-S3, or SSE-KMS
+  with its key but not a custom encryption context), tags, and a storage class other than
+  `STANDARD`, `GLACIER`, or `DEEP_ARCHIVE`; a copy of an object encrypted with a customer-provided
+  key (SSE-C) fails with `StorageException`, and so does any copy of a `GLACIER` or `DEEP_ARCHIVE`
+  object not yet restored, those of commit and revert included. A restored `GLACIER` or
+  `DEEP_ARCHIVE` object, copied or given new metadata by `add_metadata`, `delete_metadata`, or
+  `delete_metadata_fields`, lands in the endpoint's default class (`STANDARD` on AWS). At or above 5
+  GiB they, and the three metadata calls, also need `s3:GetObjectTagging`, `s3:PutObjectTagging`
+  when the source has tags, and `s3:ListMultipartUploadParts`, without which a copy whose last
+  request landed but whose answer was lost fails as below →
+  [STORAGE.md](../../STORAGE.md#s3-copies).
+- At or above 5 GiB, tags are written in a second request once a copy or metadata call has copied
+  the object, so it is briefly untagged; mind bucket policies, lifecycle rules, or replication
+  filtered by tags. If that request fails, for example without `s3:PutObjectTagging`, or a landed
+  copy is not recognized as landed, for example without `s3:ListMultipartUploadParts`, the call
+  raises `StorageException` and the object is left untagged, or, when only the answer to the tag
+  request was lost, possibly tagged; a transaction's backup, staged metadata copy, or new `copy` or
+  `move` destination is removed instead. Retrying a `copy` or `move` copies the tags again. Retrying
+  a metadata call does not, since txstore does not report the tags it read; check the object's tags
+  and re-apply missing ones from your own records. Inside a transaction a failed metadata call, or a
+  `copy` or `move` onto a path the transaction already wrote, can leave the staged object untagged,
+  and commit would apply it; discard the transaction and run it again →
+  [STORAGE.md](../../STORAGE.md#s3-copies).
 - The writer lock needs an endpoint that enforces conditional writes (`If-None-Match` and `If-Match`
   on writes, `If-Match` on deletes) → [STORAGE.md](../../STORAGE.md#locking). The lock,
   `add_metadata`, `delete_metadata`, and `delete_metadata_fields` also need one that matches or
   rejects an unquoted `If-Match`, never ignoring it →
   [STORAGE.md](../../STORAGE.md#s3-conditional-writes).
 - Some Ceph RGW deployments ignore some of these conditions, and the source check
-  (`CopySourceIfMatch`) on the part copies of a metadata call on an object of 5 GiB or more; txstore
-  does not detect it. Use an endpoint that enforces them, or let one writer at a time write the
-  root, serialized outside txstore → [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
+  (`CopySourceIfMatch`) on the part copies of a copy, move, transaction copy, or metadata call on an
+  object of 5 GiB or more; txstore does not detect it. Use an endpoint that enforces them, or let
+  one writer at a time write the root, serialized outside txstore →
+  [ROADMAP.md](../../ROADMAP.md#known-deviations). There:
   - an ignored delete condition can let the writer lock fail to exclude writers;
   - an ignored copy or completion condition can lose a write landing during a metadata call;
-  - an ignored part-copy source check, with an ignored completion condition, can mix two versions of
-    an object of 5 GiB or more.
+  - an ignored part-copy source check can mix two versions of an object of 5 GiB or more into a
+    copy, move, or transaction copy, and, with an ignored completion condition, into a metadata
+    call.
 - The endpoint must be strongly consistent: reads and listings see every write, overwrite, and
   delete at once → [STORAGE.md](../../STORAGE.md#backend-specifics).
 - Metadata keys are lowercase: `add_metadata`, `delete_metadata`, and `delete_metadata_fields`
   lowercase the keys you pass, so `add_metadata` of `Foo` replaces `foo`, and `get_metadata` returns
-  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+  lowercase keys → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites). A `copy`, `move`, or
+  transaction copy of 5 GiB or more writes the source's keys lowercase too, on an endpoint that
+  keeps their case → [STORAGE.md](../../STORAGE.md#s3-copies).
 - `add_metadata`, `delete_metadata`, and `delete_metadata_fields` fail with `StorageException` if
-  another writer changes the object meanwhile; the metadata is unchanged, so retry the call. An
+  another writer changes the object meanwhile, and `copy`, `move`, and transaction copies if it
+  changes the source before they finish reading it (a later change leaves the destination with the
+  version they started from, and `move` then deletes the changed source; a change that keeps the
+  ETag, such as new metadata on an unencrypted or SSE-S3 object, is not noticed at all: a copy of 5
+  GiB or more carries the metadata it first read, so a `move` loses the change). The metadata or
+  destination is unchanged, unless the copy landed but its answer was lost and the resent request
+  failed: a `copy` or `move` destination then holds the source as first read, and an object given
+  new metadata holds that metadata; either way, retry the failed call, commit, or revert; inside
+  `maybe_transaction`, which discards or abandons the transaction on a failure, rerun the whole
+  block. A failed commit may already have applied other objects →
+  [STORAGE.md](../../STORAGE.md#lifecycle), [STORAGE.md](../../STORAGE.md#failure-semantics). An
   endpoint that ignores the conditions above can miss such a change →
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites).
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics
 
@@ -159,8 +200,8 @@ allows: the server chooses any path and query under it. Rules →
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
   [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
 - [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
-  [STORAGE.md](../../STORAGE.md#s3-acl-rules), and
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, and metadata.
+  [STORAGE.md](../../STORAGE.md#s3-acl-rules), [STORAGE.md](../../STORAGE.md#s3-copies), and
+  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, copies, and metadata.
 - [CONFIG.md](../../CONFIG.md#tls-trust) for which CA store each backend trusts.
 - [CONFIG.md](../../CONFIG.md), [VALIDATION.md](../../VALIDATION.md#storage-urls), and
   [VALIDATION.md](../../VALIDATION.md#read-size-cap).

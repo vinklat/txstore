@@ -20,7 +20,7 @@ definition.
 | -- | -- |
 | `STYLE.md` | Coding conventions, logging rules, performance rules; prevails on style |
 | `STRUCTURE.md` | Layout, module ownership, public façade, internal import directions |
-| `STORAGE.md` | Storage ABI, backends, construction, transactions, footmarks and their wire format, timestamps, history, S3 ACL and metadata rules, digests |
+| `STORAGE.md` | Storage ABI, backends, construction, transactions, footmarks and their wire format, timestamps, history, digests; S3 copy, ACL, and metadata rules |
 | `VALIDATION.md` | Input constraints at the URL, path, HTTP redirect, configuration, retention, and read size cap boundaries |
 | `EXCEPTIONS.md` | Exception classes, raising conditions, chaining rules |
 | `CONFIG.md` | `make_storage` and retention settings, `TXSTORE_*` variables, defaults, secrets, library TLS trust settings |
@@ -36,7 +36,7 @@ Read only the relevant sections; locate code from [STRUCTURE.md](STRUCTURE.md#la
 | Backend / primitive | `STORAGE.md` backends and primitives | `STRUCTURE.md` layout, `VALIDATION.md` URLs, `TESTING.md` |
 | Transaction / history / lock | `STORAGE.md` transactions and history | `EXCEPTIONS.md`, `TESTING.md` |
 | Footmark wire / timestamp | `STORAGE.md` footmarks and timestamps | `docs/reference/footmark.proto`, `TESTING.md` golden vectors |
-| S3 ACL / metadata | `STORAGE.md` S3 sections | `VALIDATION.md` canned ACLs, `CONFIG.md` |
+| S3 copy / ACL / metadata | `STORAGE.md` S3 sections | `VALIDATION.md` canned ACLs, `CONFIG.md` |
 | URL / path rule | `VALIDATION.md` | `EXCEPTIONS.md`, `TESTING.md` |
 | HTTP redirect | `VALIDATION.md` HTTP redirects | `CONFIG.md` secrets, `EXCEPTIONS.md`, `TESTING.md` |
 | Exception | `EXCEPTIONS.md` | Owning contract of the condition |

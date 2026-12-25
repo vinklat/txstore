@@ -988,7 +988,7 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     boto = storage._s3_client._client
     with (
         patch.object(boto, "put_object", wraps=boto.put_object) as put,
-        patch.object(boto, "copy", wraps=boto.copy) as copy,
+        patch.object(boto, "copy_object", wraps=boto.copy_object) as copy,
         maybe_transaction(storage),
     ):
         storage.put("a.txt", b"x")
@@ -1005,8 +1005,8 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     ]
     assert take_overs, "the expired lock was never taken over"
     assert set(put_acls(lock_key)) == {reserved_acl}
-    commits = [c for c in copy.call_args_list if c.args[2] == storage._obj_full("a.txt")]
-    assert [c.kwargs["ExtraArgs"].get("ACL") for c in commits] == [default_acl]
+    commits = [c for c in copy.call_args_list if c.kwargs["Key"] == storage._obj_full("a.txt")]
+    assert [c.kwargs.get("ACL") for c in commits] == [default_acl]
 
 
 # --- parse_bucket_acl
@@ -1229,6 +1229,207 @@ def test_a_head_without_etag_fails_the_metadata_rewrite(
     assert storage.get_metadata("a.txt") == {"old": "1"}
 
 
+# Each copy verb with whether its source survives it.
+_COPY_VERBS_SOURCE_KEPT = [
+    pytest.param(lambda s: s.copy("a.txt", "b.txt"), True, id="copy"),
+    pytest.param(lambda s: s.move("a.txt", "b.txt"), False, id="move"),
+]
+_COPY_VERBS = [pytest.param(verb.values[0], id=verb.id) for verb in _COPY_VERBS_SOURCE_KEPT]
+
+
+@pytest.mark.parametrize("call", _COPY_VERBS)
+@pytest.mark.parametrize(
+    ("field", "missing"), [("ETag", "ETag"), ("ContentLength", "content length")]
+)
+def test_an_incomplete_head_fails_the_copy_before_any_write(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    field: str,
+    missing: str,
+) -> None:
+    """A move's delete leg never runs, so its source survives."""
+    storage.put("a.txt", b"x")
+    with monkeypatch.context() as m:
+        patch_head(
+            m,
+            storage._s3_client._client,
+            lambda head: {k: v for k, v in head.items() if k != field},
+        )
+        with pytest.raises(StorageException, match=f"a.txt -> b.txt: .*returned no {missing}"):
+            call(storage)
+
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+
+
+@pytest.mark.parametrize("call", _COPY_VERBS)
+@pytest.mark.parametrize(
+    "refusing",
+    [pytest.param("copy_object", id="single"), pytest.param("upload_part_copy", id="part")],
+)
+def test_a_copy_refused_by_its_source_condition_names_the_changed_source(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    refusing: str,
+) -> None:
+    """A part refused by `CopySourceIfMatch` fails the copy as the single copy does."""
+    storage.put("a.txt", b"x")
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412)
+    with monkeypatch.context() as m:
+        if refusing == "upload_part_copy":
+            m.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+        m.setattr(client, refusing, lambda **_: (_ for _ in ()).throw(refused))
+        with pytest.raises(
+            StorageException, match="a.txt -> b.txt: S3 source a.txt changed"
+        ) as info:
+            call(storage)
+
+    assert info.value.__cause__ is not None
+    assert info.value.__cause__.__cause__ is refused
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+    assert client.list_multipart_uploads(Bucket=storage.bucket).get("Uploads", []) == []
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["single", "multipart"])
+def test_copy_onto_itself_sends_no_copy_and_keeps_the_tags(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, large: bool
+) -> None:
+    """S3 refuses a plain copy onto itself, and a large one would rewrite the object."""
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x")
+    boto = storage._s3_client._client
+    tags: list[Any] = [{"Key": "k", "Value": "v"}]
+    boto.put_object_tagging(Bucket=storage.bucket, Key="a.txt", Tagging={"TagSet": tags})
+
+    with (
+        patch.object(boto, "copy_object") as single,
+        patch.object(boto, "create_multipart_upload") as multipart,
+    ):
+        storage.copy("a.txt", "a.txt")
+
+    single.assert_not_called()
+    multipart.assert_not_called()
+    assert boto.get_object_tagging(Bucket=storage.bucket, Key="a.txt")["TagSet"] == tags
+
+
+def test_a_move_whose_upload_was_aborted_elsewhere_keeps_its_source(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completion that met an upload another client aborted copied nothing: no delete."""
+    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x")
+    boto = storage._s3_client._client
+    real = boto.complete_multipart_upload
+
+    def aborted(**kwargs: Any) -> object:
+        boto.abort_multipart_upload(
+            Bucket=kwargs["Bucket"], Key=kwargs["Key"], UploadId=kwargs["UploadId"]
+        )
+        return real(**kwargs)
+
+    monkeypatch.setattr(boto, "complete_multipart_upload", aborted)
+    with pytest.raises(StorageException):
+        storage.move("a.txt", "b.txt")
+    assert storage.get("a.txt") == b"x"
+    assert not storage.exists("b.txt")
+
+
+def test_a_copy_that_landed_then_met_a_changed_source_reports_the_refusal(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resend refused after the first copy landed: the destination holds the HEAD's version.
+
+    → [ROADMAP.md](ROADMAP.md#known-deviations).
+    """
+    storage.put("a.txt", b"src")
+    storage.put("b.txt", b"dst")
+    boto = storage._s3_client._client
+    real = boto.copy_object
+
+    def landed_then_refused(**kwargs: Any) -> object:
+        real(**kwargs)
+        raise client_error("PreconditionFailed", 412, op="CopyObject")
+
+    monkeypatch.setattr(boto, "copy_object", landed_then_refused)
+    with pytest.raises(StorageException, match="changed during copy"):
+        storage.copy("a.txt", "b.txt")
+    assert storage.get("b.txt") == b"src"
+
+
+@pytest.mark.parametrize(("call", "source_kept"), _COPY_VERBS_SOURCE_KEPT)
+@pytest.mark.parametrize(
+    ("large", "copied"),
+    [
+        pytest.param(False, "new", id="single-new-metadata"),
+        pytest.param(True, "old", id="multipart-head-metadata-deviation"),
+    ],
+)
+def test_a_source_change_that_keeps_the_etag_passes_the_copy_guard(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[StorageS3], object],
+    source_kept: bool,
+    large: bool,
+    copied: str,
+) -> None:
+    """New metadata on the same content keeps the ETag, so `CopySourceIfMatch` cannot see it.
+
+    The single copy reads the current metadata itself; the multipart copy sends what the HEAD
+    read → [ROADMAP.md](ROADMAP.md#known-deviations).
+    """
+    if large:
+        monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"v": "old"})
+    client = storage._s3_client
+    boto = client._client
+    for name in ("copy_object", "upload_part_copy"):
+        real = getattr(boto, name)
+
+        def guarded(real: Any = real, **kwargs: Any) -> Any:
+            # moto ignores the source condition; refuse as S3 would, by ETag alone.
+            source = kwargs["CopySource"]
+            if kwargs["CopySourceIfMatch"] != boto.head_object(**source)["ETag"]:
+                raise client_error("PreconditionFailed", 412)
+            return real(**kwargs)
+
+        monkeypatch.setattr(boto, name, guarded)
+    read_source = client.object_copy_source
+
+    def read_then_change_metadata(*args: Any, **kwargs: Any) -> Any:
+        src = read_source(*args, **kwargs)
+        client.object_put(storage.bucket, "a.txt", b"x", metadata={"v": "new"})
+        return src
+
+    monkeypatch.setattr(client, "object_copy_source", read_then_change_metadata)
+
+    call(storage)
+
+    assert storage.get_metadata("b.txt") == {"v": copied}
+    # A move deletes the changed source unconditionally.
+    assert storage.exists("a.txt") is source_kept
+
+
+def test_a_commit_copy_refused_by_its_source_condition_keeps_the_step_context(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage.transaction_begin()
+    storage.put("a.txt", b"x")
+    refused = client_error("PreconditionFailed", 412)
+    monkeypatch.setattr(
+        storage._s3_client._client, "copy_object", lambda **_: (_ for _ in ()).throw(refused)
+    )
+
+    with pytest.raises(StorageException, match=r"Failed to commit PUT .* changed during copy"):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+
+
 def _enforce_etag_conditions(
     monkeypatch: pytest.MonkeyPatch,
     storage: StorageS3,
@@ -1376,14 +1577,14 @@ def test_a_concurrent_write_fails_the_metadata_rewrite(
         monkeypatch, storage, during_copy=concurrent_write if write_before == "during" else None
     )
     if write_before == "copy":
-        read_source = client.object_metadata_source
+        read_source = client.object_copy_source
 
         def read_then_write(*args: Any, **kwargs: Any) -> Any:
             src = read_source(*args, **kwargs)
             concurrent_write()
             return src
 
-        monkeypatch.setattr(client, "object_metadata_source", read_then_write)
+        monkeypatch.setattr(client, "object_copy_source", read_then_write)
     elif write_before == "complete":
         complete = client._client.complete_multipart_upload
 
@@ -1471,7 +1672,7 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="delete_metadata",
         ),
         pytest.param(
-            "object_metadata_source",
+            "object_copy_source",
             lambda s: s.add_metadata("a.txt", {"k": "v"}),
             "Error writing metadata",
             None,
@@ -1507,15 +1708,23 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             None,
             id="delete",
         ),
+        # `copy` prepares its source before copying, so both calls are failure points.
         pytest.param(
-            "object_copy",
+            "object_copy_source",
+            lambda s: s.copy("a.txt", "b.txt"),
+            "Failed to copy a.txt -> b.txt",
+            None,
+            id="copy-head",
+        ),
+        pytest.param(
+            "object_copy_from",
             lambda s: s.copy("a.txt", "b.txt"),
             "Failed to copy a.txt -> b.txt",
             None,
             id="copy",
         ),
         pytest.param(
-            "object_copy",
+            "object_copy_from",
             lambda s: s.move("a.txt", "b.txt"),
             "Failed to copy a.txt -> b.txt",
             None,

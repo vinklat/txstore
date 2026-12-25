@@ -311,7 +311,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
 
         An alias or a hard link counts; a missing one → False. Defaults to False, since S3 keys
-        have no aliases; `_is_self_move` handles equal keys itself.
+        have no aliases; `_names_one_object` handles equal keys itself.
         """
         del full_a, full_b
         return False
@@ -660,6 +660,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _copy_object(self, src_rel: str, dst_rel: str) -> None:
         """Copy `src_rel` to `dst_rel`, both as the active transaction sees them.
 
+        Onto itself a no-op → `_names_one_object`: a backend's copy may rewrite the object, as a
+        large S3 copy does, losing its tags for good if its late tag write fails.
+
         Args:
             src_rel: Relative source path.
             dst_rel: Relative destination path.
@@ -673,19 +676,29 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(dst_rel)
         self._obj_check_transfer("copy", src_rel, dst_rel)
         src_full = self._existing_source(src_rel)
+        if self._names_one_object(src_rel, dst_rel):
+            return
         self._copy_existing(src_rel, src_full, dst_rel)
 
     def _copy_existing(self, src_rel: str, src_full: str, dst_rel: str) -> None:
-        """Stage a copy of `src_rel` to `dst_rel`; `_existing_source` resolved it to `src_full`."""
+        """Stage a copy of `src_rel` to `dst_rel`; `_existing_source` resolved it to `src_full`.
+
+        Inside a transaction a PUT footmark the copy creates is removed if the copy fails; one
+        already staged may still hold the staged write, so it is kept
+        → [STORAGE.md](STORAGE.md#lifecycle).
+        """
         with self._stage_write(dst_rel) as dst_full:
             logger.debug("Copying: %s -> %s", src_full, dst_full)
             message = f"Failed to copy {src_rel} -> {dst_rel}"
-            self._wrap(message, self._obj_copy, src_full, dst_full)
+            if self.in_transaction() and not self._obj_exists(dst_full):
+                self._copy_to_new_footmark(message, src_full, dst_full)
+            else:
+                self._wrap(message, self._obj_copy, src_full, dst_full)
 
     def _move_object(self, src_rel: str, dst_rel: str) -> None:
         """Move `src_rel` to `dst_rel`, both as the active transaction sees them.
 
-        Onto itself a no-op → `_is_self_move`. Outside a transaction `_obj_rename` may rename
+        Onto itself a no-op → `_names_one_object`. Outside a transaction `_obj_rename` may rename
         natively; otherwise this is `_copy_object` then `_stage_delete`, so both legs are tracked
         with footmarks.
 
@@ -702,7 +715,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(dst_rel)
         self._obj_check_transfer("move", src_rel, dst_rel)
         src_full = self._existing_source(src_rel)
-        if self._is_self_move(src_rel, dst_rel):
+        if self._names_one_object(src_rel, dst_rel):
             return
         renamed = False
         if not self.in_transaction():
@@ -716,13 +729,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # A move removes its source whichever way it ran → metrics.py.
         self.metrics.delete_objects_inc()
 
-    def _is_self_move(self, src_rel: str, dst_rel: str) -> bool:
-        """Return True iff `src_rel` and `dst_rel` name one object, so `move` is a no-op.
+    def _names_one_object(self, src_rel: str, dst_rel: str) -> bool:
+        """Return True iff `src_rel` and `dst_rel` name one object, so `copy` or `move` is a no-op.
 
         Copy-then-delete onto itself would stage a DELETE over the copy and lose the object
-        on commit → [STORAGE.md](STORAGE.md#storage-abi). Inside a transaction the two must
+        on commit → [STORAGE.md](STORAGE.md#storage-abi); a copy onto itself would rewrite it
+        for nothing → `_copy_object`. Inside a transaction the two must
         name one object as it sees them: a staged write on one alias, or a staged delete of
-        the destination, makes the move real.
+        the destination, makes the copy or move real.
         """
         src_full = self._obj_full(src_rel)
         dst_full = self._obj_full(dst_rel)
@@ -809,13 +823,29 @@ class FootmarkMixin(ReclaimMixin, ABC):
             original_full,
             backup_full,
         )
-        self._wrap(
-            f"Failed to create backup of {original_full}",
-            self._obj_copy,
-            original_full,
-            backup_full,
+        self._copy_to_new_footmark(
+            f"Failed to create backup of {original_full}", original_full, backup_full
         )
         self._staged_footmarks.add(backup_full)
+
+    def _copy_to_new_footmark(self, message: str, src_full: str, footmark_full: str) -> None:
+        """Copy `src_full` to the footmark `footmark_full`, which the caller found absent.
+
+        A copy can fail or be interrupted after it wrote, as an S3 copy whose late tag write
+        fails does; the footmark it left is removed, so a retry or commit does not apply it
+        → [STORAGE.md](STORAGE.md#lifecycle).
+
+        Raises:
+            StorageException: If the copy fails.
+        """
+        try:
+            self._wrap(message, self._obj_copy, src_full, footmark_full)
+        except BaseException:
+            try:
+                self._obj_delete(footmark_full)
+            except Exception as exc:  # the copy's own failure is the one raised
+                logger.warning("Failed to remove %s after its copy failed: %s", footmark_full, exc)
+            raise
 
     def _stage_for_metadata_change(self, rel: str) -> str:
         """Force-create a PUT footmark + BACKUP for `rel`.
@@ -857,11 +887,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
             original_full,
             put_full,
         )
-        self._wrap(
-            f"Failed to stage {original_full} for metadata change",
-            self._obj_copy,
-            original_full,
-            put_full,
+        self._copy_to_new_footmark(
+            f"Failed to stage {original_full} for metadata change", original_full, put_full
         )
         self._staged_footmarks.add(put_full)
         return put_full

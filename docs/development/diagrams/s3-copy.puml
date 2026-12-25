@@ -1,0 +1,49 @@
+@startuml
+participant StorageS3
+participant S3Client
+database Backend
+
+StorageS3 -> S3Client : object_copy_source(src, acl)
+S3Client -> Backend : HEAD src (ETag, size, metadata, headers)
+S3Client -> Backend : GET ACL (when no explicit acl)
+alt source read succeeds
+  S3Client -> S3Client : CopySource
+else HEAD (no ETag or size → OSError) or ACL read fails
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> StorageS3 : dst's sidecar entry kept; nothing below runs
+end
+StorageS3 -> S3Client : object_copy_from(CopySource, dst)
+alt size < 5 GiB
+  S3Client -> Backend : CopyObject src → dst, storage headers, ACL, CopySourceIfMatch=ETag
+else size >= 5 GiB
+  S3Client -> Backend : GET tagging
+  S3Client -> Backend : CreateMultipartUpload dst (metadata, headers, ACL)
+  loop ranges of 256 MiB or more
+    S3Client -> Backend : UploadPartCopy, CopySourceIfMatch=ETag
+  end
+  S3Client -> Backend : CompleteMultipartUpload, no IfMatch
+  opt source has tags
+    S3Client -> Backend : PutObjectTagging dst
+  end
+end
+alt copy succeeds
+  S3Client --> StorageS3 : canned ACL the copy set
+else tag read, CreateMultipartUpload, or a part fails (multipart only; on_send not called)
+  S3Client -> Backend : AbortMultipartUpload (after a part fails; a failed abort is logged)
+  S3Client --> StorageS3 : error, nothing written
+  StorageS3 -> StorageS3 : dst's sidecar entry kept
+else the completion fails, but is shown landed (multipart only)
+  S3Client -> Backend : ListParts upload → NoSuchUpload
+  S3Client -> Backend : HEAD dst → the parts' multipart ETag and the metadata given
+  S3Client -> Backend : PutObjectTagging dst (when the source has tags)
+  S3Client --> StorageS3 : canned ACL the copy set; a warning is logged
+else the copy or the completion fails, once on_send was called (a part ETag is not hex, ListParts still lists the upload, or it or the HEAD fails or mismatches)
+  S3Client -> Backend : AbortMultipartUpload (multipart only; a failed abort is logged)
+  S3Client --> StorageS3 : error
+  StorageS3 -> StorageS3 : in a transaction, drop dst's sidecar entry, since the copy may have landed
+  StorageS3 -> StorageS3 : a 412 → OSError (changed during copy); either wrapped by the copying step
+else PutObjectTagging fails
+  S3Client --> StorageS3 : S3LateTagError carrying the canned ACL, the destination left untagged (tagged if only the response was lost)
+  StorageS3 -> StorageS3 : in a transaction, record that ACL for dst as a success does; re-raise
+end
+@enduml

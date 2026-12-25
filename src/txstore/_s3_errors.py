@@ -31,13 +31,9 @@ def is_s3_not_found(exc: BaseException) -> bool:
 
     The conditional-write classifiers, `is_s3_conditional_conflict` and
     `txstore._s3_client.is_s3_precondition_failed`, deliberately relax that rule
-    and accept the status whatever ``Code`` says. Not-found is a terminal
-    verdict that makes a missing object look benign, so it stays conservative.
-    A 412 or 409 means a refused conditional request: for the lock, biasing
-    towards "refused" costs a retry, whereas missing a vendor-specific 412 would
-    abort a writer that merely lost a race; for a metadata rewrite it raises
-    ``StorageException`` with the metadata unchanged
-    → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+    and accept the status whatever ``Code`` says; their own docstrings say why.
+    Not-found is a terminal verdict that makes a missing object look benign, so
+    it stays conservative.
 
     Anything that is not a ``ClientError`` is not a not-found answer.
     """
@@ -76,7 +72,8 @@ def is_s3_conditional_conflict(exc: ClientError) -> bool:
 
     S3 answers a conditional write that races another conditional write on the
     same key with ``ConditionalRequestConflict`` instead of a refused
-    precondition. It means "try again", not "give up".
+    precondition. It means "try again", not "give up", so the status counts whatever ``Code``
+    says, as for a 412.
     """
     code, http = s3_code_and_status(exc)
     return code in _S3_CONFLICT_CODES or http == 409

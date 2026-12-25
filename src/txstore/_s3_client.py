@@ -109,7 +109,10 @@ def s3_error_summary(exc: ClientError) -> str:
 def is_s3_precondition_failed(exc: ClientError) -> bool:
     """Return True iff *exc* is a refused conditional write (HTTP 412).
 
-    Accepts the status whatever ``Code`` says → `txstore._s3_errors.is_s3_not_found`.
+    Accepts the status whatever ``Code`` says, unlike the stricter not-found test: biasing towards
+    "refused" costs the lock a retry, whereas missing a vendor-specific 412 would abort a writer
+    that merely lost a race; a metadata rewrite raises ``StorageException`` with the metadata
+    unchanged → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
     """
     code, http = s3_code_and_status(exc)
     return code in _S3_PRECONDITION_CODES or http == 412

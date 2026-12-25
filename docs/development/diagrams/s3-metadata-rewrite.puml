@@ -37,6 +37,7 @@ alt rewrite succeeds
 else MetadataTooLarge on CopyObject or CreateMultipartUpload (add_metadata only)
   S3Client --> StorageS3 : error, nothing written
   StorageS3 -> S3Client : object_rewrite_metadata(same source, new entries only); a warning is logged
+  note right of StorageS3 : that rewrite ends as the branches below do; MetadataTooLarge again raises StorageException
 else any other tag read, CreateMultipartUpload, or part failure (multipart only; on_send not called)
   S3Client -> Backend : AbortMultipartUpload (after a part fails; a failed abort is logged)
   S3Client --> StorageS3 : error, nothing written

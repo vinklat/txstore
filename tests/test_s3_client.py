@@ -326,9 +326,9 @@ def test_object_delete_many_reports_per_key_errors(
 
 
 def test_object_conditional_writes_and_reads(client: S3Client, bucket: str) -> None:
-    etag = client.object_put_conditional(bucket, "lock", b"one", "private")
+    etag = client.object_put_conditional(bucket, "lock", b"one", "private", if_match=None)
     with pytest.raises(ClientError):
-        client.object_put_conditional(bucket, "lock", b"two", "private")
+        client.object_put_conditional(bucket, "lock", b"two", "private", if_match=None)
 
     body, read_etag = client.object_get_with_etag(bucket, "lock")
     assert (body, read_etag) == (b"one", etag)
@@ -344,7 +344,7 @@ def test_conditional_put_and_delete_fall_back_to_the_bare_etag(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """An endpoint matching ``IfMatch`` only on the bare ETag still takes the write."""
-    etag = client.object_put_conditional(bucket, "lock", b"one", None)
+    etag = client.object_put_conditional(bucket, "lock", b"one", None, if_match=None)
     real = bare_if_match_only(getattr(client._client, name))
     forms: list[str] = []
 

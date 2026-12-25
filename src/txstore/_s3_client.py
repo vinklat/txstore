@@ -594,13 +594,12 @@ class S3Client:
         data: bytes,
         acl: ObjectCannedACL | None,
         *,
-        if_match: str | None = None,
+        if_match: str | None,
     ) -> str:
-        """Write `key` under a precondition; `acl=None` sends no ACL header.
+        """Create `key` only if absent, or overwrite it only while its ETag is still `if_match`.
 
-        Without `if_match`, create `key` only if it does not exist (``IfNoneMatch=*``). With it,
-        overwrite `key` only while its ETag is still `if_match` (``IfMatch``); a 412 is retried
-        once with the bare ETag → `retry_bare_etag`.
+        ``if_match=None`` sends ``IfNoneMatch=*``; an ETag sends ``IfMatch``, and a 412 is retried
+        once with the bare ETag → `retry_bare_etag`. `acl=None` sends no ACL header.
 
         Returns:
             The new object's ETag as reported, or ``""`` when the endpoint omitted it.

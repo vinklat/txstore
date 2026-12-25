@@ -297,7 +297,7 @@ def test_put_get_round_trip(client: S3Client, bucket: str) -> None:
 
 
 def test_object_upload_streams_with_metadata_and_acl(client: S3Client, bucket: str) -> None:
-    client.object_upload(io.BytesIO(b"x" * 1000), bucket, "up", metadata={"m": "2"}, acl="private")
+    client.object_upload(bucket, "up", io.BytesIO(b"x" * 1000), metadata={"m": "2"}, acl="private")
     assert client.object_get_stream(bucket, "up").read() == b"x" * 1000
     assert client.object_get_metadata(bucket, "up") == {"m": "2"}
     assert canned_acl_from_grants(client.object_get_acl(bucket, "up")) is None
@@ -326,17 +326,17 @@ def test_object_delete_many_reports_per_key_errors(
 
 
 def test_object_conditional_writes_and_reads(client: S3Client, bucket: str) -> None:
-    etag = client.object_put_if_absent(bucket, "lock", b"one", "private")
+    etag = client.object_put_conditional(bucket, "lock", b"one", "private")
     with pytest.raises(ClientError):
-        client.object_put_if_absent(bucket, "lock", b"two", "private")
+        client.object_put_conditional(bucket, "lock", b"two", "private")
 
     body, read_etag = client.object_get_with_etag(bucket, "lock")
     assert (body, read_etag) == (b"one", etag)
 
-    new_etag = client.object_put_if_match(bucket, "lock", b"three", "private", etag)
+    new_etag = client.object_put_conditional(bucket, "lock", b"three", "private", if_match=etag)
     assert client.object_get_with_etag(bucket, "lock") == (b"three", new_etag)
     with pytest.raises(ClientError):
-        client.object_put_if_match(bucket, "lock", b"four", "private", etag)
+        client.object_put_conditional(bucket, "lock", b"four", "private", if_match=etag)
 
 
 @pytest.mark.parametrize("name", ["put_object", "delete_object"])
@@ -344,7 +344,7 @@ def test_conditional_put_and_delete_fall_back_to_the_bare_etag(
     client: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """An endpoint matching ``IfMatch`` only on the bare ETag still takes the write."""
-    etag = client.object_put_if_absent(bucket, "lock", b"one", None)
+    etag = client.object_put_conditional(bucket, "lock", b"one", None)
     real = bare_if_match_only(getattr(client._client, name))
     forms: list[str] = []
 
@@ -354,7 +354,7 @@ def test_conditional_put_and_delete_fall_back_to_the_bare_etag(
 
     monkeypatch.setattr(client._client, name, record)
     if name == "put_object":
-        client.object_put_if_match(bucket, "lock", b"two", None, etag)
+        client.object_put_conditional(bucket, "lock", b"two", None, if_match=etag)
         assert client.object_get_with_etag(bucket, "lock")[0] == b"two"
     else:
         client.object_delete_if_match(bucket, "lock", etag)

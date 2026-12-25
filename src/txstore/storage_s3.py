@@ -630,9 +630,9 @@ class StorageS3(FootmarkMixin, Storage):
         try:
             with s3_errors(f"Error writing S3 object {path}"):
                 self._s3_client.object_upload(
-                    stream if size is not None else cast(IO[bytes], counter),
                     self.bucket,
                     full_key,
+                    stream if size is not None else cast(IO[bytes], counter),
                     metadata=metadata,
                     io_chunksize=CHUNK_SIZE,
                     acl=acl,

@@ -143,7 +143,7 @@ class _CappedReader:
                 buffer.write(chunk)
             return buffer.getvalue()
         remaining = self._max_size + 1 - self._size
-        data = self._stream.read(remaining if size < 0 else min(size, remaining))
+        data = self._stream.read(min(size, remaining))
         self._size += len(data)
         if self._size > self._max_size:
             self._metrics.read_errors_inc()

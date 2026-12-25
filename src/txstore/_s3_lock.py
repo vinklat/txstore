@@ -2,8 +2,8 @@
 
 `s3_lock` creates the lock object with ``IfNoneMatch=*``; a crashed holder is taken over after
 `LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
-step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A
-precondition refused against the quoted ETag is retried once with the bare one, which some endpoints
+step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. The client
+retries a precondition refused against the quoted ETag once with the bare one, which some endpoints
 require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
 
@@ -21,15 +21,17 @@ from typing import NamedTuple
 
 from botocore.exceptions import ClientError
 
-from txstore._s3_client import ObjectCannedACL, S3Client
+from txstore._s3_client import (
+    ObjectCannedACL,
+    S3Client,
+    is_s3_precondition_failed,
+    s3_error_summary,
+)
 from txstore._s3_errors import (
     found,
     is_s3_access_denied,
     is_s3_conditional_conflict,
     is_s3_not_found,
-    is_s3_precondition_failed,
-    retry_bare_etag,
-    s3_error_summary,
     s3_errors,
 )
 from txstore.base import StorageException, StorageLockTimeoutException
@@ -310,12 +312,7 @@ def _try_take_over(
     body = _lock_body(owner)
     with s3_errors("Failed to take over history lock"):
         try:
-            new_etag = retry_bare_etag(
-                lambda form: lock.client.object_put_if_match(
-                    lock.bucket, lock.key, body, lock.acl, form
-                ),
-                etag,
-            )
+            new_etag = lock.client.object_put_if_match(lock.bucket, lock.key, body, lock.acl, etag)
         except ClientError as exc:
             if _conditional_write_lost(exc):
                 on_lost(exc)
@@ -375,8 +372,8 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
 def _delete(lock: _LockObject, etag: str) -> bool:
     """Delete the lock object while it still matches *etag*.
 
-    A precondition refused against the quoted ETag is retried with the bare one →
-    `retry_bare_etag`.
+    The client retries a precondition refused against the quoted ETag with the bare one →
+    `S3Client.object_delete_if_match`.
 
     Returns:
         True when our own version was deleted; False when the object is gone already or now
@@ -388,10 +385,7 @@ def _delete(lock: _LockObject, etag: str) -> bool:
     """
     with s3_errors("Failed to release history lock"):
         try:
-            retry_bare_etag(
-                lambda form: lock.client.object_delete_if_match(lock.bucket, lock.key, form),
-                etag,
-            )
+            lock.client.object_delete_if_match(lock.bucket, lock.key, etag)
         except ClientError as exc:
             if is_s3_not_found(exc):
                 return False

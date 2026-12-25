@@ -106,6 +106,8 @@ not copied here.
 | S3 metadata keys | `add_metadata` and `delete_metadata_fields` matching keys case-insensitively and keys differing only in case → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite condition | The HEAD's ETag as `IfMatch` on the single copy and the multipart completion → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 metadata rewrite race | A write before the copy, during the single copy, or before the completion failing every metadata verb with the other writer's data kept → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 metadata too large | On the single and multipart rewrite, `add_metadata` refused with `MetadataTooLarge` rewriting only the new entries from the same HEAD and ACL read, with a warning and no abort → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
+| S3 metadata fallback | On the single rewrite, the fallback applying an explicit `acl`, a failed fallback keeping the metadata, and a change before the fallback refused → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 conditional write ETag form | The retry helper's quoted, unquoted, empty, and wildcard ETags and its retry failures → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | S3 rewrite on unquoted-only endpoint | A metadata rewrite's single copy and multipart completion on an endpoint matching only the unquoted ETag, both succeeding and refusing a concurrent write → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | Environment | Variable grammar, refusal messages naming the variable, unprefixed names ignored, secrets absent from logs. |

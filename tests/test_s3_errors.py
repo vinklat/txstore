@@ -1,6 +1,8 @@
 """Tests for txstore/_s3_errors.py: the ClientError classifiers and the `s3_errors` translation.
 
-The not-found classifier is deliberately stricter than the two conditional-write ones:
+The precondition and invalid-argument classifiers, the summary, and the ETag-form retry are tested
+with `_s3_client`, which owns them. The not-found classifier is
+deliberately stricter than the conditional-write ones:
 a missing object is a terminal verdict, a refused write only means "retry"
 (STORAGE.md#locking).
 """
@@ -13,36 +15,14 @@ from helpers.s3 import client_error
 
 from txstore import StorageException, StorageNotFoundException
 from txstore._s3_errors import (
-    _bare_etag,
     found,
     is_s3_access_denied,
     is_s3_bucket_not_found,
     is_s3_conditional_conflict,
-    is_s3_invalid_argument,
     is_s3_metadata_too_large,
     is_s3_not_found,
-    is_s3_precondition_failed,
-    retry_bare_etag,
-    s3_error_summary,
     s3_errors,
 )
-
-# --- summary -------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("exc", "summary"),
-    [
-        (client_error("PreconditionFailed", 412), "412 PreconditionFailed"),
-        (client_error("", 412), "412 ?"),
-        (client_error("SlowDown"), "? SlowDown"),
-        (client_error(), "? ?"),
-    ],
-    ids=["status-and-code", "status-only", "code-only", "neither"],
-)
-def test_s3_error_summary_names_status_and_code(exc: ClientError, summary: str) -> None:
-    assert s3_error_summary(exc) == summary
-
 
 # --- not found ----------------------------------------------------------------------------------
 
@@ -122,23 +102,6 @@ def test_not_found_rejects_what_is_not_a_client_error() -> None:
     assert is_s3_not_found(OSError("connection reset")) is False
 
 
-# --- precondition failed ------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("code", ["412", "PreconditionFailed"])
-def test_precondition_accepts_every_refused_write_code(code: str) -> None:
-    assert is_s3_precondition_failed(client_error(code)) is True
-
-
-def test_precondition_accepts_a_412_status_whatever_the_code_says() -> None:
-    """Relaxed on purpose: a vendor-specific 412 must still retry, not abort."""
-    assert is_s3_precondition_failed(client_error("SomeVendorCode", status=412)) is True
-
-
-def test_precondition_rejects_an_unrelated_failure() -> None:
-    assert is_s3_precondition_failed(client_error("AccessDenied", status=403)) is False
-
-
 # --- conditional conflict -----------------------------------------------------------------------
 
 
@@ -176,22 +139,6 @@ def test_access_denied_rejects_what_is_not_a_client_error() -> None:
     assert is_s3_access_denied(OSError("connection reset")) is False
 
 
-# --- invalid argument ---------------------------------------------------------------------------
-
-
-def test_invalid_argument_accepts_its_code() -> None:
-    assert is_s3_invalid_argument(client_error("InvalidArgument", status=400)) is True
-
-
-@pytest.mark.parametrize(
-    ("code", "status"),
-    [("RequestTimeout", 400), ("ExpiredToken", 400), ("", 400), ("PreconditionFailed", 412)],
-    ids=["request-timeout", "expired-token", "bare-400", "precondition"],
-)
-def test_invalid_argument_rejects_other_failures(code: str, status: int) -> None:
-    assert is_s3_invalid_argument(client_error(code, status=status)) is False
-
-
 @pytest.mark.parametrize(
     ("code", "expected"),
     [("MetadataTooLarge", True), ("AccessDenied", False), ("", False)],
@@ -206,11 +153,9 @@ def test_the_classifiers_are_mutually_exclusive_for_a_missing_key() -> None:
 
     assert (
         is_s3_not_found(missing),
-        is_s3_precondition_failed(missing),
         is_s3_conditional_conflict(missing),
         is_s3_access_denied(missing),
-        is_s3_invalid_argument(missing),
-    ) == (True, False, False, False, False)
+    ) == (True, False, False)
 
 
 # --- s3_errors ----------------------------------------------------------------------------------
@@ -280,76 +225,3 @@ def test_s3_errors_keeps_other_failures_generic_with_precondition_failed(error: 
 def test_s3_errors_lets_other_exceptions_through() -> None:
     with pytest.raises(KeyError), s3_errors("Error reading k"):
         raise KeyError("not a backend failure")
-
-
-# --- ETag-form retry -----------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("etag", "bare"),
-    [('"abc"', "abc"), ("abc", None), ("", None), ('"', None), ('""', None), ('"*"', None)],
-    ids=["quoted", "unquoted", "empty", "lone-quote", "empty-quoted", "wildcard"],
-)
-def test_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -> None:
-    assert _bare_etag(etag) == bare
-
-
-@pytest.mark.parametrize(
-    ("etag", "error", "sent"),
-    [
-        ('"abc"', client_error("PreconditionFailed", 412), ['"abc"', "abc"]),
-        ("abc", client_error("PreconditionFailed", 412), ["abc"]),
-        ('""', client_error("PreconditionFailed", 412), ['""']),
-        ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
-        ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
-    ],
-    ids=[
-        "quoted-412-retried-bare",
-        "unquoted-412-once",
-        "empty-quoted-412-once",
-        "quoted-409-not-retried",
-        "quoted-404-not-retried",
-    ],
-)
-def test_retry_bare_etag_retries_only_a_412_on_a_quoted_etag(
-    etag: str, error: ClientError, sent: list[str]
-) -> None:
-    forms: list[str] = []
-
-    def refuse(form: str) -> None:
-        forms.append(form)
-        raise error
-
-    with pytest.raises(ClientError) as raised:
-        retry_bare_etag(refuse, etag)
-    assert raised.value is error
-    assert forms == sent
-
-
-@pytest.mark.parametrize(
-    ("code", "status", "keeps_first"),
-    [
-        ("InvalidArgument", 400, True),
-        ("RequestTimeout", 400, False),
-        ("SlowDown", 503, False),
-        ("NoSuchKey", 404, False),
-    ],
-    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
-)
-def test_retry_bare_etag_failure(code: str, status: int, keeps_first: bool) -> None:
-    """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
-    412 stands; any other failure of the retry, another 400 included, is raised."""
-    refused = client_error("PreconditionFailed", 412)
-    retry_error = client_error(code, status)
-    errors = [refused, retry_error]
-    forms: list[str] = []
-
-    def refuse(form: str) -> None:
-        forms.append(form)
-        raise errors[len(forms) - 1]
-
-    with pytest.raises(ClientError) as raised:
-        retry_bare_etag(refuse, '"abc"')
-    assert raised.value is (refused if keeps_first else retry_error)
-    assert raised.value.__context__ is None
-    assert forms == ['"abc"', "abc"]

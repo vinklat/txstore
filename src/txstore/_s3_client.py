@@ -9,6 +9,10 @@ an `OSError` for a HEAD without an ETag or content length or a malformed multipa
 callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
 → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
+Every request conditional on an ETag (``IfMatch``) goes through `retry_bare_etag`, so a caller
+never picks the ETag form → [STORAGE.md](STORAGE.md#s3-conditional-writes). The classifiers that
+retry needs live here too, so this module stays a leaf.
+
 Copies and metadata rewrites start from one HEAD of the source (`CopySource`), whose ETag every
 copy request is conditional on, and from the canned ACL to set, which a separate read the ETag does
 not cover supplies when no ACL is given. Every copy resets the storage headers unless they are
@@ -24,7 +28,7 @@ import hashlib
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
+from typing import IO, TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 import botocore.session
 from boto3.s3.transfer import TransferConfig
@@ -82,6 +86,88 @@ _TOTAL_MAX_ATTEMPTS = 3
 _UPLOAD_CONCURRENCY = 10
 _UPLOAD_PART_SIZE = 50 * MIB
 _UPLOAD_MULTIPART_THRESHOLD = 100 * MIB
+
+_S3_PRECONDITION_CODES = frozenset({"412", "PreconditionFailed"})
+_S3_INVALID_ARGUMENT_CODES = frozenset({"InvalidArgument"})
+
+
+def s3_code_and_status(exc: ClientError) -> tuple[str, int | None]:
+    """Return the botocore ``Error.Code`` (``""`` when absent) and the HTTP status of *exc*."""
+    code = exc.response.get("Error", {}).get("Code") or ""
+    return code, exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+
+
+def s3_error_summary(exc: ClientError) -> str:
+    """Return ``"<status> <code>"`` for *exc*, e.g. ``"412 PreconditionFailed"``.
+
+    A missing status or code reads as ``?``.
+    """
+    code, http = s3_code_and_status(exc)
+    return f"{http if http is not None else '?'} {code or '?'}"
+
+
+def is_s3_precondition_failed(exc: ClientError) -> bool:
+    """Return True iff *exc* is a refused conditional write (HTTP 412).
+
+    Accepts the status whatever ``Code`` says, unlike the stricter not-found test: biasing towards
+    "refused" costs the lock a retry, whereas missing a vendor-specific 412 would abort a writer
+    that merely lost a race; a metadata rewrite raises ``StorageException`` with the metadata
+    unchanged → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
+    """
+    code, http = s3_code_and_status(exc)
+    return code in _S3_PRECONDITION_CODES or http == 412
+
+
+def is_s3_invalid_argument(exc: ClientError) -> bool:
+    """Return True iff *exc* rejects a request argument, as s3s does a header it cannot parse.
+
+    Matches the code only: other 400s, such as ``RequestTimeout`` or ``ExpiredToken``, are
+    transient or unrelated to the request's headers.
+    """
+    code, _ = s3_code_and_status(exc)
+    return code in _S3_INVALID_ARGUMENT_CODES
+
+
+def _bare_etag(etag: str) -> str | None:
+    """Return *etag* without its surrounding double quotes, or ``None`` when it has none.
+
+    An empty or ``"*"`` quoted ETag has no bare form: an empty ``If-Match`` that an endpoint
+    ignores, or the wildcard ``If-Match: *``, would match any version and make the retry
+    unconditional.
+    """
+    if len(etag) > 2 and etag[0] == etag[-1] == '"' and etag != '"*"':
+        return etag[1:-1]
+    return None
+
+
+def retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
+    """Run the conditional *call* against *etag*, retrying a 412 once with the bare ETag.
+
+    Ceph RGW matches ``If-Match`` only against the bare ETag, while S3 responses return it
+    quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
+    s3s-based servers such as RustFS rejected an unquoted ``If-Match`` at header parsing with 400
+    ``InvalidArgument`` (rustfs/rustfs#1458); the first 412 then stands, so a lost race stays a
+    lost race → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+
+    Raises:
+        ClientError: Any non-412 failure at once; the first 412 when the retry is refused with
+            ``InvalidArgument``; else the failure of the retry.
+    """
+    bare = _bare_etag(etag)
+    try:
+        return call(etag)
+    except ClientError as exc:
+        if bare is None or not is_s3_precondition_failed(exc):
+            raise
+        refused = exc
+    # Outside the handlers, so neither failure carries the other as its context.
+    try:
+        return call(bare)
+    except ClientError as exc:
+        if not is_s3_invalid_argument(exc):
+            raise
+        logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
+    raise refused
 
 
 class _SearchPaths(list[str]):
@@ -186,17 +272,6 @@ def _storage_headers(head: Mapping[str, Any]) -> dict[str, Any]:
 
 def _no_op() -> None:
     """Do nothing; the default `on_send` of a copy."""
-
-
-class IfMatchRunner(Protocol):
-    """Runs a request conditional on an ETag (``IfMatch``), given as `call(etag)`.
-
-    The caller picks the ETag forms to try → [STORAGE.md](STORAGE.md#s3-conditional-writes).
-    Passed in rather than wrapped around the rewrite, so a retry resends only the conditional
-    request, never the part copies of a multipart rewrite.
-    """
-
-    def __call__[T](self, call: Callable[[str], T], etag: str, /) -> T: ...
 
 
 def _lower_keys(metadata: Mapping[str, str]) -> dict[str, str]:
@@ -530,11 +605,16 @@ class S3Client:
     ) -> str:
         """Overwrite `key` only while its ETag is still `etag` (``IfMatch``); `acl=None` sends none.
 
+        A 412 is retried once with the bare ETag → `retry_bare_etag`.
+
         Returns:
             The new object's ETag as reported, or ``""`` when the endpoint omitted it.
         """
-        resp = self._client.put_object(
-            Bucket=bucket, Key=key, Body=data, IfMatch=etag, **_acl_args(acl)
+        resp = retry_bare_etag(
+            lambda form: self._client.put_object(
+                Bucket=bucket, Key=key, Body=data, IfMatch=form, **_acl_args(acl)
+            ),
+            etag,
         )
         return str(resp.get("ETag") or "")
 
@@ -548,8 +628,13 @@ class S3Client:
         return resp["Body"].read(), str(resp.get("ETag") or "")
 
     def object_delete_if_match(self, bucket: str, key: str, etag: str) -> None:
-        """Delete `key` only while its ETag is still `etag` (``IfMatch``)."""
-        self._client.delete_object(Bucket=bucket, Key=key, IfMatch=etag)
+        """Delete `key` only while its ETag is still `etag` (``IfMatch``).
+
+        A 412 is retried once with the bare ETag → `retry_bare_etag`.
+        """
+        retry_bare_etag(
+            lambda form: self._client.delete_object(Bucket=bucket, Key=key, IfMatch=form), etag
+        )
 
     # Objects: copies and metadata rewrites
 
@@ -627,7 +712,7 @@ class S3Client:
                 Bucket=bucket, Key=dst_key, **_source_args(src), **_copy_args(src)
             )
         else:
-            self._multipart_copy(src, dst_key, src.metadata, if_match=None, on_send=on_send)
+            self._multipart_copy(src, dst_key, src.metadata, guard=False, on_send=on_send)
         return src.write_acl
 
     def object_rewrite_metadata(
@@ -635,7 +720,6 @@ class S3Client:
         src: CopySource,
         metadata: Mapping[str, str],
         *,
-        if_match: IfMatchRunner,
         on_send: Callable[[], None] = _no_op,
     ) -> None:
         """Replace the user metadata of `src` with `metadata`, keys as given.
@@ -644,18 +728,18 @@ class S3Client:
         → [STORAGE.md](STORAGE.md#s3-metadata-rewrites).
 
         The copy is conditional on `src.etag`: a concurrent change raises a 412 `ClientError`
-        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). `if_match` sends the requests that
-        carry `src.etag` as ``IfMatch``; `on_send` is called as `object_copy_from` calls it.
+        → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). Every request that carries it as
+        ``IfMatch`` goes through `retry_bare_etag`; `on_send` is called as `object_copy_from`
+        calls it.
         """
         if src.size < LARGE_OBJECT_THRESHOLD:
             rewrite_args = _new_object_args(src, metadata)
             on_send()
             # `CopySourceIfMatch` guards the read; `IfMatch` guards the write, so a write that
-            # lands while the copy runs is not overwritten. Only `IfMatch` goes through
-            # `if_match`: `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded
-            # where an unquoted `IfMatch` is ignored
-            # → [STORAGE.md](STORAGE.md#s3-conditional-writes).
-            if_match(
+            # lands while the copy runs is not overwritten. Only `IfMatch` is retried bare:
+            # `CopySourceIfMatch` keeps the quoted ETag, so the read stays guarded where an
+            # unquoted `IfMatch` is ignored → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+            retry_bare_etag(
                 lambda etag: self._client.copy_object(
                     Bucket=src.bucket,
                     Key=src.key,
@@ -668,7 +752,7 @@ class S3Client:
             )
             return
         # `IfMatch` keeps a write that lands on the object after the last part.
-        self._multipart_copy(src, src.key, metadata, if_match=if_match, on_send=on_send)
+        self._multipart_copy(src, src.key, metadata, guard=True, on_send=on_send)
 
     def _tag_set(self, src: CopySource) -> list[TagTypeDef]:
         """Return the tags of `src`, read with one request; empty when it has none."""
@@ -682,15 +766,16 @@ class S3Client:
         dst_key: str,
         metadata: Mapping[str, str],
         *,
-        if_match: IfMatchRunner | None,
+        guard: bool,
         on_send: Callable[[], None] = _no_op,
     ) -> None:
         """Copy large `src` to `dst_key` in its bucket.
 
         A multipart upload starts empty, so it is given `metadata` and everything else a single
         copy keeps; the source's tags, read with one more request, are written once the
-        completion returns → [STORAGE.md](STORAGE.md#s3-copies). The completion carries
-        `src.etag` as ``IfMatch`` through `if_match`, and no condition without it. A failure of
+        completion returns → [STORAGE.md](STORAGE.md#s3-copies). With `guard` the completion
+        carries `src.etag` as ``IfMatch`` → `retry_bare_etag`, and no condition without it; a
+        retry resends only the completion, never the part copies. A failure of
         the parts or of the completion aborts the upload, unless the destination shows the upload
         landed and only its response was lost → `_completion_landed`. Nothing reaches `dst_key`
         before the completion, so `on_send` is called just before it.
@@ -714,10 +799,10 @@ class S3Client:
             )
             on_send()
             try:
-                if if_match is None:
-                    complete()
+                if guard:
+                    retry_bare_etag(lambda etag: complete(IfMatch=etag), src.etag)
                 else:
-                    if_match(lambda etag: complete(IfMatch=etag), src.etag)
+                    complete()
             except S3_BACKEND_ERRORS:
                 if not self._completion_landed(src.bucket, dst_key, upload_id, parts, metadata):
                     raise
@@ -781,9 +866,7 @@ class S3Client:
         """Return True iff ``ListParts`` answers ``NoSuchUpload`` for upload `upload_id` of `key`.
 
         A pending upload, a refusal, or a lost response counts as not gone. The code is matched
-        exactly, not through the `_s3_errors` classifiers: a missing bucket is a 404 as well, and
-        this module is a leaf that imports no `txstore` module
-        → [STRUCTURE.md](STRUCTURE.md#dependencies).
+        exactly, not through a not-found classifier: a missing bucket is a 404 as well.
         """
         try:
             self._client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, MaxParts=1)

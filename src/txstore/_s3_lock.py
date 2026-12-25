@@ -548,7 +548,7 @@ def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> _Leas
             if (
                 attempt < LOCK_ADOPT_ATTEMPTS
                 and not is_s3_access_denied(exc.__cause__)
-                and time.monotonic() < deadline
+                and time.monotonic() + LOCK_ADOPT_SLEEP_S < deadline
             ):
                 time.sleep(LOCK_ADOPT_SLEEP_S)
                 continue

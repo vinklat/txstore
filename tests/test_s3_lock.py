@@ -1222,25 +1222,28 @@ def test_s3_lock_write_that_did_not_land_raises_its_own_error(
 
 
 @pytest.mark.parametrize(
-    ("read_error", "timed_out", "reads"),
+    ("code", "status", "sleep", "timeout", "reads"),
     [
-        pytest.param(client_error("SlowDown", 503, "GetObject"), False, 3, id="every-read-fails"),
-        pytest.param(client_error("AccessDenied", 403, "GetObject"), False, 1, id="read-refused"),
-        pytest.param(client_error("SlowDown", 503, "GetObject"), True, 1, id="past-deadline"),
+        pytest.param("SlowDown", 503, 0.0, 300.0, 3, id="every-read-fails"),
+        pytest.param("AccessDenied", 403, 0.0, 300.0, 1, id="read-refused"),
+        pytest.param("SlowDown", 503, 0.0, 0.0, 1, id="past-deadline"),
+        pytest.param("SlowDown", 503, 1.0, 1.0, 1, id="sleep-would-pass-the-deadline"),
     ],
 )
 def test_s3_lock_unread_landed_write_raises_the_write_error(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    read_error: ClientError,
-    timed_out: bool,
+    code: str,
+    status: int,
+    sleep: float,
+    timeout: float,
     reads: int,
 ) -> None:
     """Failed adoption reads are bounded; the write error surfaces and a warning names the key."""
-    monkeypatch.setattr(lock_mod, "LOCK_ADOPT_SLEEP_S", 0.0)
-    if timed_out:
-        monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(lock_mod, "LOCK_ADOPT_SLEEP_S", sleep)
+    monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", timeout)
+    read_error = client_error(code, status, "GetObject")
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
     put = _land_then_fail(client.put_object, "IfNoneMatch", down)

@@ -215,18 +215,19 @@ def _etag_or_drop(lock: _LockObject, etag: str) -> str:
     return _require_etag(lock, etag)
 
 
-def _conditional_write_lost(exc: ClientError, *, if_match: bool) -> bool:
+def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     """Return True if a conditional write lost the race for the lock.
 
-    Covers a refused precondition and a concurrent-write conflict, and for an ``IfMatch`` write
-    a vanished object too: a write against a missing key answers ``NoSuchKey`` on some endpoints
-    and 412 on others. All mean a peer touched the lock, so retry from the top. A create answers
-    no ``NoSuchKey``, so for it a 404 is a failure.
+    A refused precondition (412) and a concurrent-write conflict (409) mean a peer touched the
+    lock, so retry from the top. A take-over also counts a not-found answer: its ``IfMatch``
+    target vanished, which some endpoints answer with ``NoSuchKey`` and others with 412. A create
+    writes only to an absent key, so a 404 there cannot be a lost race; it points at a wrong
+    bucket or endpoint and raises at once instead of retrying until the acquire timeout.
     """
     return (
         is_s3_precondition_failed(exc)
         or is_s3_conditional_conflict(exc)
-        or (if_match and is_s3_not_found(exc))
+        or (take_over and is_s3_not_found(exc))
     )
 
 
@@ -255,7 +256,8 @@ def _try_write(
         StorageException: On any other failure, including the connection errors botocore reports
             as ``BotoCoreError``.
     """
-    verb = "acquire" if if_match is None else "take over"
+    take_over = if_match is not None
+    verb = "take over" if take_over else "acquire"
     body = _lock_body(owner)
     with s3_errors(f"Failed to {verb} history lock"):
         try:
@@ -263,7 +265,7 @@ def _try_write(
                 lock.bucket, lock.key, body, lock.acl, if_match=if_match
             )
         except ClientError as exc:
-            if _conditional_write_lost(exc, if_match=if_match is not None):
+            if _conditional_write_lost(exc, take_over=take_over):
                 if on_lost is not None:
                     on_lost(exc)
                 return None

@@ -443,11 +443,30 @@ def test_s3_lock_conditional_conflict_is_retried_not_fatal(storage: StorageS3) -
     insert/sync instead of looping.
     """
     conflict = client_error("ConditionalRequestConflict", 409, "PutObject")
-    assert _conditional_write_lost(conflict, if_match=False) is True
+    assert _conditional_write_lost(conflict, take_over=False) is True
 
     client = storage._s3_client._client
     with patch.object(client, "put_object", side_effect=conflict):
         assert _try_write(_lock(storage), owner="racer") is None
+    assert not storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_create_treats_a_missing_key_as_a_failure(storage: StorageS3) -> None:
+    """A 404 on the create is no lost race, as it is on a take-over: acquire fails at once.
+
+    A create writes only to an absent key, so a not-found answer points at a wrong bucket or
+    endpoint; retrying would wait out the acquire timeout → STORAGE.md#locking.
+    """
+    missing = client_error("NoSuchKey", 404, "PutObject")
+    assert _conditional_write_lost(missing, take_over=False) is False
+    assert _conditional_write_lost(missing, take_over=True) is True
+
+    client = storage._s3_client._client
+    with (
+        patch.object(client, "put_object", side_effect=missing),
+        pytest.raises(StorageException, match="Failed to acquire history lock"),
+    ):
+        _try_write(_lock(storage), owner="me")
     assert not storage.exists(LOCK_FILENAME)
 
 

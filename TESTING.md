@@ -143,7 +143,7 @@ alone. Files that cover a contract surface rather than one module:
 | File | Covers |
 | -- | -- |
 | `test_transactions.py` | Transaction lifecycle and reclamation shared by every `FootmarkMixin` backend, parametrized over `MemoryTxnStorage`, `StorageFS`, and `StorageS3`, with failure injection. |
-| `test_fs_transactions.py`, `test_s3_transactions.py` | Backend-specific transaction behavior: symlink confinement and the per-path reclaim; ACL carry-over, the batched S3 reclaim, and a locked `prune`. |
+| `test_fs_transactions.py`, `test_s3_transactions.py` | Backend-specific transaction behavior: symlink confinement and the per-path reclaim; ACL carry-over, the batched S3 reclaim, a locked `prune`, a writer lock lost while held, and the conditional history write. |
 | `test_package.py` | Package contracts → [Package contracts](#package-contracts). |
 | `test_check_docs.py` | `scripts/check_docs.py` checks and a clean run on the repository. |
 | `test_check_debian_floors.py` | `scripts/check_debian_floors.py` within, below floor, above ceiling, missing, and extras skipped; its exit status, failing on absent requirement metadata. |

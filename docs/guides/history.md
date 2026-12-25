@@ -64,15 +64,16 @@ lost later, between the commit and the history write, leaves the writes applied 
 they cannot be reverted → [STORAGE.md](../../STORAGE.md#failure-semantics).
 
 When the history write itself fails, the block raises with its writes applied, and on S3 its record
-may still have been saved. Check `load()` before you run the block again: if the newest record is
-this block's, it is complete → [STORAGE.md](../../STORAGE.md#failure-semantics).
+may still have been saved. Before you run the block again, look through `load()` for a record whose
+`timestamp` is when the block began, not only at the newest: another writer may have committed
+since. If it is there, the block is complete → [STORAGE.md](../../STORAGE.md#failure-semantics).
 
-`revert_last`, `pop_last`, and `prune` raise it too, and can be run again. A `revert_last` stopped
-partway may have reverted only some objects; a rerun finishes it →
-[STORAGE.md](../../STORAGE.md#lifecycle). Check `load()` first: `revert_last` and `pop_last` act on
-the newest record. Rerun them only if that is still the one you meant: another writer may have
-committed, or, when S3 failed during the history write, your record may already be gone →
-[STORAGE.md](../../STORAGE.md#locking).
+`revert_last`, `pop_last`, and `prune` also raise `StorageException` when the lock is lost or the
+history write fails, and can be run again. A `revert_last` stopped partway may have reverted only
+some objects; a rerun finishes it → [STORAGE.md](../../STORAGE.md#lifecycle). Check `load()` first:
+`revert_last` and `pop_last` act on the newest record. Rerun them only if that is still the one you
+meant: another writer may have committed, or, when S3 failed during the history write, your record
+may already be gone → [STORAGE.md](../../STORAGE.md#locking).
 
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a

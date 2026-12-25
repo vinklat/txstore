@@ -419,7 +419,8 @@ non-conforming endpoint → the table below.
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
 | Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
-| Unproven history write | One refused, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |
+| Unproven history write | One refused with a 412 or 409, or because the version it replaces is gone, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |
+| Rejected history write | Any other 4xx → `StorageException` with the write's failure, without a read-back. |
 | Refuted history write | Other content or none read back → `StorageException`, naming the changed file if the write was refused, else with the write's failure. |
 | Unread history write | A failing read-back → `StorageException` with the write's failure, refused or not, and a warning that it may have landed. |
 | History read without ETag | Under the held lock → `StorageException`, before anything is staged. |

@@ -56,8 +56,11 @@ On an endpoint that ignores `If-Match` on deletes, the writer lock can fail to e
 [STORAGE.md](../../STORAGE.md#locking); what to do → [Backends](backends.md#s3-specifics).
 
 On S3 a background thread renews the lock. If S3 stays unreachable for longer than the lock lives,
-the block raises `StorageException` at its end and its staged writes are discarded where possible;
-run it again.
+or someone takes or deletes the lock, the block raises `StorageException` at its end and its staged
+writes are discarded where possible; run it again. `revert_last`, `pop_last`, and `prune` raise it
+too, and can be run again. A lock lost later, between the commit and the history write, leaves the
+writes applied but unrecorded, so they cannot be reverted →
+[STORAGE.md](../../STORAGE.md#failure-semantics).
 
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a
@@ -80,13 +83,15 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 transactions can no longer be reverted, and an orphan sweep reclaims their footmarks.
 
 **A process crashed holding the S3 lock.** The next writer takes it over within a few minutes,
-inside its own acquire timeout → [STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once
-you are sure no writer is running, delete the object a waiter's `StorageLockTimeoutException.key`
-names (`.transactions.lock` under the storage prefix) outside txstore, for example with the S3
-console or CLI; `storage.delete` refuses reserved names. A `StorageLockTimeoutException` naming a
-refused take-over usually means the lock stayed expired or corrupt while your S3 endpoint refused
-the conditional overwrite txstore uses to take it over; clear it as above. This recurs whenever a
-lock expires, until the endpoint enforces that conditional overwrite.
+inside its own acquire timeout → [STORAGE.md](../../STORAGE.md#locking). It can take longer if the
+crashed process ran txstore up to 0.1.6 (12 hours) or the waiting one's clock runs behind; a writer
+that times out can just be run again. To clear the lock sooner, once you are sure no writer is
+running, delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock`
+under the storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete`
+refuses reserved names. A `StorageLockTimeoutException` naming a refused take-over usually means the
+lock stayed expired or corrupt while your S3 endpoint refused the conditional overwrite txstore uses
+to take it over; clear it as above. This recurs whenever a lock expires, until the endpoint enforces
+that conditional overwrite.
 
 ## Further reading
 

@@ -24,7 +24,8 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - The history is loaded before `transaction_begin`, so a malformed file aborts the write with
   nothing staged → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - An exception in the body discards the staged footmarks and re-raises unchanged; a failing discard
-  is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard).
+  is logged, never masks it, unless the discard itself is interrupted → [Discard](#discard). A
+  writer lock found lost right after the body discards too.
 - A BACKUP, a staged metadata copy, or a `copy` or `move` onto a path with no PUT footmark yet goes
   through `_copy_to_new_footmark`, which deletes the footmark whenever the copy fails or is
   interrupted, even after it wrote, so a retry copies again; a failed delete is logged and leaves

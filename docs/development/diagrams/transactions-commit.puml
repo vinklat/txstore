@@ -16,10 +16,11 @@ FM -> FM : build_footmarks(id, Timestamp.now())
 Caller -> FM : put("a.txt")
 FM -> Backend : write .a.txt.<PUT token>
 Caller -> MT : exit (no exception)
+MT -> FM : _obj_lock_check()\na lost lock discards the transaction
 MT -> FM : _commit_listed()\ncommit plus the hidden listing it took
-FM -> FM : _checked_footmarks(PUT, BACKUP), _checked_full(original) of every footmark, before any write
+FM -> FM : _checked_footmarks(PUT, BACKUP), _checked_full(original) of every footmark,\n_obj_lock_check(), before any write
 FM -> Backend : copy PUT footmarks over originals, delete DELETE-marked originals
-MT -> TH : append(model, records) when the commit changed anything\nsaved as {id, timestamp}
+MT -> TH : append(model, records) when the commit changed anything\n_obj_lock_check(), then saved as {id, timestamp}\nStorageS3: only over the version load() read
 MT -> TH : _prune_locked(storage, retention, records, listing)\nafter an append, policy enabled
 MT -> TH : release lock
 @enduml

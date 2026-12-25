@@ -8,6 +8,10 @@ Caller -> TH : revert_last()
 TH -> TH : history_lock(), load()\ntokens rebuilt from {id, timestamp}
 TH -> FM : transaction_revert(last)
 FM -> FM : _checked_footmarks(BACKUP), _checked_full(original) of every PUT and BACKUP footmark, before any write
-FM -> Backend : delete new objects, restore BACKUP footmarks, remove footmarks
-TH -> Backend : save(records without last)
+loop every new object, every BACKUP, then the footmarks
+  FM -> FM : _obj_lock_check()\na lost lock stops here; the revert can be run again
+  FM -> Backend : delete a new object / restore a BACKUP / remove the footmarks
+end
+TH -> FM : _obj_lock_check()
+TH -> Backend : save(records without last)\nStorageS3: only over the version load() read
 @enduml

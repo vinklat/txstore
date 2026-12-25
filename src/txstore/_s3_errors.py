@@ -79,6 +79,21 @@ def is_s3_conditional_conflict(exc: ClientError) -> bool:
     return code in _S3_CONFLICT_CODES or http == 409
 
 
+def is_s3_conditional_write_lost(exc: ClientError, *, replacing: bool) -> bool:
+    """Return True iff *exc* says a conditional write found another version than it expected.
+
+    A refused precondition (412) and a concurrent-write conflict (409) mean another writer touched
+    the key. When *replacing* a version under ``IfMatch``, a not-found answer counts too: the
+    target vanished, which some endpoints answer with ``NoSuchKey`` and others with 412. A create
+    writes only to an absent key, so a 404 there points at a wrong bucket or endpoint instead.
+    """
+    return (
+        is_s3_precondition_failed(exc)
+        or is_s3_conditional_conflict(exc)
+        or (replacing and is_s3_not_found(exc))
+    )
+
+
 def is_s3_access_denied(exc: BaseException | None) -> bool:
     """Return True iff *exc* is an S3 refusal on permissions (HTTP 403).
 

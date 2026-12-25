@@ -34,7 +34,7 @@ from txstore._s3_client import (
 from txstore._s3_errors import (
     found,
     is_s3_access_denied,
-    is_s3_conditional_conflict,
+    is_s3_conditional_write_lost,
     is_s3_not_found,
     s3_errors,
 )
@@ -46,11 +46,13 @@ logger.addHandler(logging.NullHandler())
 # Shorter than the acquire timeout, so a waiter outlasts a body nobody renews.
 LOCK_TTL = timedelta(seconds=240)
 LOCK_RENEW_INTERVAL_S = 30.0
+LOCK_RENEW_RETRY_S = 5.0
 # The holder stops trusting its lock this long before a peer may take it over.
 LOCK_LEASE_MARGIN_S = 30.0
-# Two renewal intervals: an expired body unchanged for this long is not being renewed, whatever
-# the clocks say.
-LOCK_WATCH_S = 60.0
+# A waiter sees a body only after it was stamped, so one unchanged for a whole TTL has run out on
+# its holder's side too, however far apart the clocks are. Anything shorter does not prove that:
+# the holder trusts its lock through failed renewals.
+LOCK_WATCH_S = LOCK_TTL.total_seconds()
 # A stamp further ahead than this is corrupt. Not a multiple of the TTL: txstore up to 0.1.6
 # stamps 12 h ahead and never renews, and its live lock must not read as corrupt.
 LOCK_MAX_AHEAD = timedelta(hours=24)
@@ -92,6 +94,10 @@ class _Lease(NamedTuple):
         """The lease on version *etag* whose body is stamped *expires_at*."""
         remaining = (expires_at - datetime.now(UTC)).total_seconds()
         return cls(etag, expires_at, time.monotonic() + remaining)
+
+    def doubtful(self) -> bool:
+        """True once a peer may soon hold the lock, or already does."""
+        return self.remaining() <= LOCK_LEASE_MARGIN_S
 
     def remaining(self) -> float:
         """Seconds left by whichever clock leaves less.
@@ -182,8 +188,8 @@ class _LockState(NamedTuple):
 class _LockWatch:
     """How long one acquire has seen the lock object unchanged, by its monotonic clock.
 
-    Every renewal changes the ETag, so a version that stays is not being renewed, however far the
-    waiter's clock is from the holder's.
+    Every renewal changes the ETag, so the lease on a version that stays for a whole TTL has run
+    out, however far the waiter's clock is from the holder's.
     """
 
     def __init__(self) -> None:
@@ -231,7 +237,7 @@ class HeldLock:
             raise StorageException(
                 f"Lost S3 history lock {self._lock.key}: it was taken or deleted"
             )
-        if self._lease.remaining() <= LOCK_LEASE_MARGIN_S:
+        if self._lease.doubtful():
             raise StorageException(
                 f"Lost S3 history lock {self._lock.key}: its lease ran out without a renewal"
             )
@@ -244,21 +250,22 @@ class HeldLock:
                 self._thread.join()
         finally:
             if not self._lost:
-                _release(self._lock, self._lease.etag, self._owner)
+                _release(self._lock, self._lease, self._owner)
 
     def _run(self) -> None:
         # A write whose response took long may have used up part of the lease already.
         age = LOCK_TTL.total_seconds() - self._lease.remaining()
         delay = max(0.0, LOCK_RENEW_INTERVAL_S - age)
         while not self._stop.wait(delay):
+            delay = LOCK_RENEW_INTERVAL_S
             try:
                 self._renew()
             except Exception as exc:
                 self._renewal_failed(exc)
+                delay = LOCK_RENEW_RETRY_S
             if self._lost:
                 logger.warning("Lost S3 history lock %s: taken or deleted", self._lock.key)
                 return
-            delay = LOCK_RENEW_INTERVAL_S
 
     def _renew(self) -> None:
         """Extend the lease once, adopting an earlier renewal that landed unseen.
@@ -267,16 +274,23 @@ class HeldLock:
             StorageException: If the renewal failed or was refused with the lock still ours; the
                 next one may succeed.
         """
-        refused: list[ClientError] = []
+        refusal = ""
         # Twice: a refusal may only mean that the ETag is one renewal behind.
         for _ in range(2):
-            renewed = _try_write(
-                self._lock, self._owner, if_match=self._lease.etag, on_lost=refused.append
-            )
-            if renewed is not None:
-                self._lease = renewed
-                self._warned = False
-                return
+            with s3_errors("Failed to renew history lock"):
+                try:
+                    renewed = _put_body(self._lock, self._owner, if_match=self._lease.etag)
+                except ClientError as exc:
+                    if not is_s3_conditional_write_lost(exc, replacing=True):
+                        raise
+                    refusal = s3_error_summary(exc)
+                else:
+                    # Without an ETag the body just written is still our lock: keep it, and let
+                    # the next renewal read it back.
+                    _require_etag(self._lock, renewed.etag)
+                    self._lease = renewed
+                    self._warned = False
+                    return
             state = _read_state(self._lock)
             own = _own_lease(state, self._owner) if state is not None else None
             if own is None:
@@ -285,7 +299,7 @@ class HeldLock:
             if own.etag == self._lease.etag:
                 break
             self._lease = own
-        raise StorageException(f"renewal refused: {s3_error_summary(refused[-1])}")
+        raise StorageException(f"renewal refused: {refusal}")
 
     def _renewal_failed(self, exc: Exception) -> None:
         """Log a failed renewal, as a warning once until one succeeds."""
@@ -318,7 +332,10 @@ def s3_lock(
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
-    held = HeldLock(lock, owner, _acquire(lock, owner))
+    # A stalled renewal or release gives up in time for another try. The acquire keeps the patient
+    # client: its adoption reads count on the client's own retries.
+    quick = lock._replace(client=client.quick())
+    held = HeldLock(quick, owner, _acquire(lock, owner))
     logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
     try:
         held.start()
@@ -372,7 +389,7 @@ def _require_etag(lock: _LockObject, etag: str) -> str:
 
 
 def _etag_or_drop(lock: _LockObject, etag: str) -> str:
-    """Return the ETag of a lock write, deleting the object when none was reported.
+    """Return the ETag of an acquiring write, deleting the object when none was reported.
 
     The write already happened, so raising here would abandon a lock body that is inside its
     TTL and block every peer until it expires. The just-written body cannot be broken by anyone
@@ -389,20 +406,24 @@ def _etag_or_drop(lock: _LockObject, etag: str) -> str:
     return _require_etag(lock, etag)
 
 
-def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
-    """Return True if a conditional write lost the race for the lock.
+def _put_body(lock: _LockObject, owner: str, *, if_match: str | None) -> _Lease:
+    """Send one conditional write of a fresh body for *owner*; ``None`` creates the object.
 
-    A refused precondition (412) and a concurrent-write conflict (409) mean a peer touched the
-    lock, so retry from the top. A take-over also counts a not-found answer: its ``IfMatch``
-    target vanished, which some endpoints answer with ``NoSuchKey`` and others with 412. A create
-    writes only to an absent key, so a 404 there cannot be a lost race; it points at a wrong
-    bucket or endpoint and raises at once instead of retrying until the acquire timeout.
+    The lease is timed before the request, so neither a slow answer nor a clock stepped meanwhile
+    extends it.
+
+    Returns:
+        The lease; its ETag is ``""`` when the endpoint omitted it.
+
+    Raises:
+        ClientError, BotoCoreError, OSError: What boto3 raised, for the caller to classify.
     """
-    return (
-        is_s3_precondition_failed(exc)
-        or is_s3_conditional_conflict(exc)
-        or (take_over and is_s3_not_found(exc))
+    expires_at = datetime.now(UTC) + LOCK_TTL
+    lease = _Lease.until("", expires_at)
+    etag = lock.client.object_put_conditional(
+        lock.bucket, lock.key, _lock_body(owner, expires_at), lock.acl, if_match=if_match
     )
+    return lease._replace(etag=etag)
 
 
 def _try_write(
@@ -417,9 +438,10 @@ def _try_write(
     Args:
         lock: The lock object.
         owner: Owner id of this acquire.
-        if_match: ETag of the version to replace: a breakable body for a take-over, our own for a
-            renewal; ``None`` creates the lock object only if it is absent.
-        on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
+        if_match: ETag of the breakable body a take-over replaces; ``None`` creates the lock
+            object only if it is absent.
+        on_lost: Called with the refusal when the write lost the race
+            → `is_s3_conditional_write_lost`.
 
     Returns:
         The new lease, or ``None`` when the write lost the race: a lock object already exists, it
@@ -432,20 +454,17 @@ def _try_write(
     """
     take_over = if_match is not None
     verb = "take over" if take_over else "acquire"
-    expires_at = datetime.now(UTC) + LOCK_TTL
-    body = _lock_body(owner, expires_at)
     with s3_errors(f"Failed to {verb} history lock"):
         try:
-            etag = lock.client.object_put_conditional(
-                lock.bucket, lock.key, body, lock.acl, if_match=if_match
-            )
+            lease = _put_body(lock, owner, if_match=if_match)
         except ClientError as exc:
-            if _conditional_write_lost(exc, take_over=take_over):
+            if is_s3_conditional_write_lost(exc, replacing=take_over):
                 if on_lost is not None:
                     on_lost(exc)
                 return None
             raise
-    return _Lease.until(_etag_or_drop(lock, etag), expires_at)
+    _etag_or_drop(lock, lease.etag)
+    return lease
 
 
 def _read_state(lock: _LockObject) -> _LockState | None:
@@ -626,8 +645,8 @@ def _delete(lock: _LockObject, etag: str) -> bool:
     `S3Client.object_delete_if_match`.
 
     Returns:
-        True when our own version was deleted; False when the object is gone already or now
-        holds another version, so a peer's lock is left alone.
+        True when that version was deleted; False when the object is gone already or the delete
+        was refused, as for another version.
 
     Raises:
         StorageException: On any other delete failure, including the connection errors botocore
@@ -640,31 +659,60 @@ def _delete(lock: _LockObject, etag: str) -> bool:
             if is_s3_not_found(exc):
                 return False
             if is_s3_precondition_failed(exc):
-                logger.warning("S3 history lock %s changed version; skip delete", lock.key)
                 return False
             raise
     return True
 
 
-def _release(lock: _LockObject, etag: str, owner: str) -> None:
+def _delete_own(lock: _LockObject, lease: _Lease, owner: str, *, read_first: bool) -> None:
+    """Delete the lock while its body is *owner*'s; leave any other alone, with a warning.
+
+    A refused delete may only mean that a last renewal landed with its response lost, so the lock
+    is read again and the version found deleted, if it is still ours.
+
+    Args:
+        lock: The lock object.
+        lease: The last lease known.
+        owner: Owner id of this acquire.
+        read_first: Read the lock before the first delete too: a peer may hold it, and an endpoint
+            that ignores ``IfMatch`` on a delete would drop the peer's.
+
+    Raises:
+        StorageException: If a read or delete fails.
+    """
+    etag = None if read_first else lease.etag
+    refused: str | None = None
+    # Ends: with renewal stopped, a version that stays ours stops changing.
+    while True:
+        if etag is None:
+            state = _read_state(lock)
+            if state is None:
+                return
+            own = _own_lease(state, owner)
+            if own is None or own.etag == refused:
+                logger.warning(
+                    "Left S3 history lock %s in place: %s",
+                    lock.key,
+                    "a peer holds it" if own is None else "the endpoint refused its delete",
+                )
+                return
+            etag = own.etag
+        if _delete(lock, etag):
+            logger.debug("Released S3 history lock %s owner=%s", lock.key, owner)
+            return
+        refused, etag = etag, None
+
+
+def _release(lock: _LockObject, lease: _Lease, owner: str) -> None:
     """Release the lock, retrying a failed delete before giving up.
 
     A lock the holder fails to delete makes every peer wait until `LOCK_TTL` expires, so a
-    transient delete error is retried rather than logged once. A refused delete may only mean that
-    a last renewal landed with its response lost: the version is then read again, and deleted
-    while the body is still *owner*'s.
+    transient delete error is retried rather than logged once. A retry reads the lock first, since
+    the failed delete may have landed and let a peer in.
     """
     for attempt in range(1, LOCK_RELEASE_ATTEMPTS + 1):
         try:
-            if not _delete(lock, etag):
-                state = _read_state(lock)
-                own = _own_lease(state, owner) if state is not None else None
-                if own is None or own.etag == etag:
-                    return
-                etag = own.etag
-                if not _delete(lock, etag):
-                    return
-            logger.debug("Released S3 history lock %s owner=%s", lock.key, owner)
+            _delete_own(lock, lease, owner, read_first=attempt > 1 or lease.doubtful())
             return
         except Exception:
             if attempt < LOCK_RELEASE_ATTEMPTS:

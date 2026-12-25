@@ -19,6 +19,7 @@ from txstore._s3_errors import (
     is_s3_access_denied,
     is_s3_bucket_not_found,
     is_s3_conditional_conflict,
+    is_s3_conditional_write_lost,
     is_s3_metadata_too_large,
     is_s3_not_found,
     s3_errors,
@@ -112,6 +113,23 @@ def test_conflict_accepts_every_racing_write_code(code: str) -> None:
 
 def test_conflict_accepts_a_409_status_whatever_the_code_says() -> None:
     assert is_s3_conditional_conflict(client_error("SomeVendorCode", status=409)) is True
+
+
+@pytest.mark.parametrize(
+    ("exc", "creating", "replacing"),
+    [
+        (client_error("PreconditionFailed", status=412), True, True),
+        (client_error("ConditionalRequestConflict", status=409), True, True),
+        (client_error("NoSuchKey", status=404), False, True),
+        (client_error("AccessDenied", status=403), False, False),
+    ],
+    ids=["refused", "conflict", "missing", "denied"],
+)
+def test_conditional_write_lost_counts_a_missing_key_only_when_replacing(
+    exc: ClientError, creating: bool, replacing: bool
+) -> None:
+    assert is_s3_conditional_write_lost(exc, replacing=False) is creating
+    assert is_s3_conditional_write_lost(exc, replacing=True) is replacing
 
 
 def test_conflict_rejects_an_unrelated_failure() -> None:

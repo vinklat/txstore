@@ -1064,7 +1064,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
             transaction: The handle returned by `transaction_begin`.
 
         Raises:
-            StorageException: If a transaction is already active or revert fails.
+            StorageException: If a transaction is already active, the writer lock this instance
+                held was lost, or revert fails.
         """
         self._require_idle("revert")
 
@@ -1078,10 +1079,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         created = [
             full for full in map(self._checked_full, cat.put.values()) if full not in restored
         ]
-        self._obj_lock_check()
+
+        # The writer lock is checked before every step: a revert that stops keeps its footmarks
+        # and can be run again, while one that goes on after losing the lock can overwrite a
+        # peer's object and then delete the BACKUPs that could restore the original.
 
         # 1. Remove newly created originals (PUT footmark without BACKUP).
         for original_full in created:
+            self._obj_lock_check()
             logger.debug("[txn %d] Removing newly created object: %s", txn_id, original_full)
             self._wrap(
                 f"Failed to remove newly created object {original_full}",
@@ -1091,6 +1096,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
         # 2. Restore from backups (covers both modify-revert and delete-revert).
         for backup_full, original_full in backups.items():
+            self._obj_lock_check()
             logger.debug(
                 "[txn %d] Restoring from backup: %s -> %s", txn_id, backup_full, original_full
             )
@@ -1109,6 +1115,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
         # 3. Best-effort cleanup of every footmark for the transaction, BACKUPs last, so a
         # retry after a crash here restores again instead of deleting a restored original.
+        self._obj_lock_check()
         self._delete_footmark_paths(cat.footmark_paths, f"txn {txn_id}", [transaction])
 
     # ------------------------------------------------------------------ #

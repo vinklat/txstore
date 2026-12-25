@@ -426,7 +426,8 @@ class TransactionHistory:
             The reverted transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert, or the history is malformed.
+            StorageException: If the backend cannot revert, the history is malformed, or the
+                writer lock is lost.
         """
         return self._drop_last(revert=True)
 
@@ -441,7 +442,8 @@ class TransactionHistory:
             The removed transaction, or None if history is empty.
 
         Raises:
-            StorageException: If the backend records no history, or the history is malformed.
+            StorageException: If the backend records no history, the history is malformed, or the
+                writer lock is lost.
         """
         return self._drop_last(revert=False)
 
@@ -452,8 +454,8 @@ class TransactionHistory:
             The dropped transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert or records no history, or the history
-                is malformed.
+            StorageException: If the backend cannot revert or records no history, the history is
+                malformed, or the writer lock is lost.
         """
         storage = self._storage
         if not is_transactional(storage):
@@ -500,8 +502,8 @@ class TransactionHistory:
 
         Raises:
             ValueError: If ``now`` is not a timezone-aware datetime.
-            StorageException: If the backend is not transactional, the history
-                is malformed, or a listing or rewrite fails.
+            StorageException: If the backend is not transactional, the history is malformed, the
+                writer lock is lost, or a listing or rewrite fails.
         """
         _check_now(now)
         storage = self._storage
@@ -538,7 +540,7 @@ class TransactionHistory:
             What was removed.
 
         Raises:
-            StorageException: If a rewrite fails.
+            StorageException: If the writer lock is lost or a rewrite fails.
         """
         plan = _plan_prune(storage, records, retention, now, orphans=False, listing=listing)
         return self._apply_prune(storage, records, plan)

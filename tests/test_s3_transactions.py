@@ -19,6 +19,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.s3 import (
     LONG_TAGS,
+    bare_if_match_only,
     client_error,
     expired_lock_body,
     is_public,
@@ -46,6 +47,7 @@ from txstore import (
     StorageS3,
     Timestamp,
     TransactionHistory,
+    history_lock,
     maybe_transaction,
 )
 
@@ -1154,3 +1156,178 @@ def test_lock_lost_before_a_revert_or_prune_changes_nothing(
         run[operation]()
     assert _raw_keys(storage) - {".transactions.lock"} == before
     assert len(history.load()) == 2
+
+
+def _revert_losing_the_lock_after(storage: StorageS3, restores: int) -> list[str]:
+    """Run ``revert_last``, losing the lock after *restores* originals; return those restored."""
+    real = storage._obj_copy
+    restored: list[str] = []
+
+    def copy(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+        real(src, dst, *args, **kwargs)
+        restored.append(dst)
+        if len(restored) == restores:
+            _lose_lock(storage)
+
+    with (
+        patch.object(storage, "_obj_copy", side_effect=copy),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+    ):
+        TransactionHistory(storage).revert_last()
+    return restored
+
+
+@pytest.mark.parametrize("restores", [1, 3], ids=["mid-restore", "before-cleanup"])
+def test_lock_lost_during_a_revert_stops_it_and_a_retry_finishes(
+    storage: StorageS3, restores: int
+) -> None:
+    """Going on could overwrite a peer's object and then delete the BACKUPs that hold ours."""
+    names = ("a", "b", "c")
+    for content in (b"old", b"new"):
+        with maybe_transaction(storage):
+            for name in names:
+                storage.put(name, content)
+    hidden = _hidden_keys(storage)
+
+    restored = _revert_losing_the_lock_after(storage, restores)
+
+    assert len(restored) == restores
+    for name in names:
+        assert storage.get(name) == (b"old" if storage._obj_full(name) in restored else b"new")
+    assert [k for k in _hidden_keys(storage) if k != ".transactions.lock"] == hidden
+    assert len(TransactionHistory(storage).load()) == 2
+
+    storage._s3_client.object_delete(storage.bucket, storage._obj_full(".transactions.lock"))
+    TransactionHistory(storage).revert_last()
+    assert [storage.get(name) for name in names] == [b"old"] * 3
+    assert len(TransactionHistory(storage).load()) == 1
+
+
+def test_lock_lost_during_a_revert_keeps_the_objects_it_would_delete(storage: StorageS3) -> None:
+    with maybe_transaction(storage):
+        storage.put("a", b"a")
+        storage.put("b", b"b")
+    real = storage._obj_delete
+
+    def delete(full: str) -> None:
+        real(full)
+        _lose_lock(storage)
+
+    with (
+        patch.object(storage, "_obj_delete", side_effect=delete),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+    ):
+        TransactionHistory(storage).revert_last()
+    assert sorted(name for name in ("a", "b") if storage.exists(name)) in (["a"], ["b"])
+
+
+# --------------------------------------------------------------------------- #
+# Conditional history writes
+# --------------------------------------------------------------------------- #
+
+
+def _patch_history_put(storage: StorageS3, call: Callable[..., Any]) -> Any:
+    """Send each ``PutObject`` of the history file to *call* with the real method first."""
+    client = storage._s3_client._client
+    real = client.put_object
+
+    def put(**kwargs: Any) -> Any:
+        if kwargs["Key"].endswith(".transactions.json"):
+            return call(real, **kwargs)
+        return real(**kwargs)
+
+    return patch.object(client, "put_object", side_effect=put)
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["first-record", "later-record"])
+def test_a_history_write_landing_after_a_peers_keeps_the_peers_record(
+    storage: StorageS3, moto_server: str, seeded: bool
+) -> None:
+    """The last lock check passed, then the write stalled past the lease."""
+    if seeded:
+        with maybe_transaction(storage):
+            storage.put("base", b"0")
+    peer = s3_storage(moto_server, storage.bucket)
+    peers: list[str] = []
+
+    def stalled(real: Callable[..., Any], **kwargs: Any) -> Any:
+        if not peers:
+            seed_history(peer, [{"id": 1, "timestamp": iso_timestamp(0)}])
+            peers.extend(r.timestamp.to_json() for r in TransactionHistory(peer).load())
+        return real(**kwargs)
+
+    with (
+        _patch_history_put(storage, stalled),
+        pytest.raises(StorageException, match="changed since it was read under the history lock"),
+        maybe_transaction(storage),
+    ):
+        storage.put("mine", b"1")
+    assert [r.timestamp.to_json() for r in TransactionHistory(storage).load()] == peers
+    assert storage._reserved_etags == {}
+
+
+def test_a_history_write_refused_only_on_its_resend_is_a_success(storage: StorageS3) -> None:
+    """botocore resends a write whose response was lost; the landed one then answers 412."""
+
+    def refuse_resend(real: Callable[..., Any], **kwargs: Any) -> Any:
+        real(**kwargs)
+        raise client_error("PreconditionFailed", 412)
+
+    with _patch_history_put(storage, refuse_resend):
+        for content in (b"1", b"2"):
+            with maybe_transaction(storage):
+                storage.put("a", content)
+    assert [r.id for r in TransactionHistory(storage).load()] == [1, 2]
+
+
+def test_a_failed_history_write_keeps_the_version_it_was_based_on(storage: StorageS3) -> None:
+    with history_lock(storage):
+        assert storage._obj_get_reserved(".transactions.json") is None
+        with (
+            _patch_history_put(storage, Mock(side_effect=client_error("SlowDown", 503))),
+            pytest.raises(StorageException, match="SlowDown"),
+        ):
+            storage._obj_put_reserved(".transactions.json", b"[]")
+        assert storage._reserved_etags == {".transactions.json": None}
+
+
+def test_a_later_read_does_not_adopt_a_peers_history(storage: StorageS3) -> None:
+    """The caller merges what it read first, so the write must stay conditional on that."""
+    with history_lock(storage):
+        storage._obj_get_reserved(".transactions.json")
+        storage._upload(
+            ".transactions.json",
+            storage._obj_full(".transactions.json"),
+            io.BytesIO(b"[1]"),
+            None,
+            None,
+        )
+        storage._obj_get_reserved(".transactions.json")
+        with pytest.raises(StorageException, match="changed since it was read"):
+            storage._obj_put_reserved(".transactions.json", b"[]")
+
+
+def test_history_writes_work_with_the_bare_etag_only(storage: StorageS3) -> None:
+    client = storage._s3_client._client
+    with patch.object(client, "put_object", side_effect=bare_if_match_only(client.put_object)):
+        for content in (b"1", b"2"):
+            with maybe_transaction(storage):
+                storage.put("a", content)
+    assert [r.id for r in TransactionHistory(storage).load()] == [1, 2]
+
+
+def test_history_writes_work_without_etags(storage: StorageS3) -> None:
+    """An endpoint that reports no ETag on a write leaves the next one unconditional."""
+    conditions: list[object] = []
+
+    def put(real: Callable[..., Any], **kwargs: Any) -> Any:
+        conditions.append(kwargs.get("IfNoneMatch") or kwargs.get("IfMatch"))
+        real(**kwargs)
+        return {}
+
+    with _patch_history_put(storage, put), history_lock(storage):
+        storage._obj_get_reserved(".transactions.json")
+        for body in (b"[]", b"[ ]"):
+            storage._obj_put_reserved(".transactions.json", body)
+    assert conditions == ["*", None]
+    assert storage._obj_get_reserved(".transactions.json") == b"[ ]"

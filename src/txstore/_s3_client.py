@@ -23,6 +23,7 @@ copy limit and are copied with a multipart copy → [STORAGE.md](STORAGE.md#s3-c
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import logging
@@ -82,6 +83,8 @@ MULTIPART_MAX_PARTS = 10_000
 _TIMEOUT_S = 60
 _POOL_SIZE = 10
 _TOTAL_MAX_ATTEMPTS = 3
+# `S3Client.quick`: a stalled request must leave its caller time for another try.
+_QUICK_TIMEOUT_S = 10
 
 _UPLOAD_CONCURRENCY = 10
 _UPLOAD_PART_SIZE = 50 * MIB
@@ -437,19 +440,14 @@ class S3Client:
             verify: False disables verification; any other value verifies TLS against
                 botocore's CA lookup → [CONFIG.md](CONFIG.md#tls-trust).
         """
-        config = Config(
-            connect_timeout=_TIMEOUT_S,
-            read_timeout=_TIMEOUT_S,
-            max_pool_connections=_POOL_SIZE,
-            retries={"total_max_attempts": _TOTAL_MAX_ATTEMPTS},
-        )
         # A session of its own: each construction reads the AWS config file and variables again,
         # and boto3's process-wide default session neither leaks in nor changes →
         # [CONFIG.md](CONFIG.md#tls-trust). Only the parsed service models are shared.
         botocore_session = botocore.session.Session()
         data_path: str | None = botocore_session.get_config_variable("data_path")
         botocore_session.register_component("data_loader", _shared_loader(data_path))
-        self._s3: S3ServiceResource = Session(botocore_session=botocore_session).resource(
+        self._connect: Callable[..., S3ServiceResource] = functools.partial(
+            Session(botocore_session=botocore_session).resource,
             "s3",
             endpoint_url=endpoint,
             aws_access_key_id=access_key,
@@ -457,8 +455,33 @@ class S3Client:
             # botocore resolves the CA bundle variables only for None; True means certifi alone.
             # Only False turns verification off, so a stray non-bool fails closed.
             verify=False if verify is False else None,
-            config=config,
         )
+        self._s3 = self._connect_with(_TIMEOUT_S, _TOTAL_MAX_ATTEMPTS)
+        self._quick: S3Client | None = None
+
+    def _connect_with(self, timeout: float, attempts: int) -> S3ServiceResource:
+        """Open a boto3 resource with these limits on this client's session."""
+        return self._connect(
+            config=Config(
+                connect_timeout=timeout,
+                read_timeout=timeout,
+                max_pool_connections=_POOL_SIZE,
+                retries={"total_max_attempts": attempts},
+            )
+        )
+
+    def quick(self) -> S3Client:
+        """Return a client like this one that gives a request one short attempt.
+
+        For a caller with a deadline that retries itself, as the history lock does. It is built
+        once, on the first call: boto3 session use is not thread-safe, so call it before starting
+        a thread.
+        """
+        if self._quick is None:
+            quick = copy.copy(self)
+            quick._s3 = self._connect_with(_QUICK_TIMEOUT_S, 1)
+            self._quick = quick
+        return self._quick
 
     @property
     def _client(self) -> BotoS3Client:

@@ -36,7 +36,13 @@ from txstore._s3_client import (
     S3LateTagError,
     is_s3_precondition_failed,
 )
-from txstore._s3_errors import found, is_s3_bucket_not_found, is_s3_metadata_too_large, s3_errors
+from txstore._s3_errors import (
+    found,
+    is_s3_bucket_not_found,
+    is_s3_conditional_write_lost,
+    is_s3_metadata_too_large,
+    s3_errors,
+)
 from txstore._s3_lock import HeldLock, s3_lock
 from txstore._streams import GuardedStream
 from txstore.base import (
@@ -249,6 +255,9 @@ class StorageS3(FootmarkMixin, Storage):
         # → [STORAGE.md](STORAGE.md#s3-acl-rules).
         self._acls: dict[str, ObjectCannedACL] = {}
         self._held_lock: HeldLock | None = None
+        # ETag of each reserved object as first read, or since written, under the held lock; None
+        # is an absent one.
+        self._reserved_etags: dict[str, str | None] = {}
 
         if create_bucket:
             self.create_bucket()
@@ -446,6 +455,7 @@ class StorageS3(FootmarkMixin, Storage):
                 yield
             finally:
                 self._held_lock = None
+                self._reserved_etags.clear()
 
     def _obj_lock_check(self) -> None:
         """Refuse to go on once the lock this instance holds was lost → `HeldLock.check`."""
@@ -457,15 +467,53 @@ class StorageS3(FootmarkMixin, Storage):
         return ("s3", self.endpoint, self.bucket, self._obj_full(LOCK_FILENAME))
 
     def _obj_put_reserved(self, rel: str, data: bytes) -> None:
-        """Write the reserved root object `rel` directly → `_reserved_acl`."""
-        self._upload(rel, self._obj_full(rel), io.BytesIO(data), None, self._reserved_acl())
+        """Write the reserved root object `rel` directly → `_reserved_acl`.
+
+        One read under the held lock is replaced only while it is still the version read, since
+        the lock can be lost before this write lands → [STORAGE.md](STORAGE.md#locking).
+
+        Raises:
+            StorageException: If the write fails, or `rel` is no longer that version.
+        """
+        full = self._obj_full(rel)
+        if rel not in self._reserved_etags:
+            self._upload(rel, full, io.BytesIO(data), None, self._reserved_acl())
+            return
+        known = self._reserved_etags[rel]
+        with s3_errors(f"Error writing S3 object {rel}"):
+            try:
+                etag = self._s3_client.object_put_conditional(
+                    self.bucket, full, data, self._reserved_acl(), if_match=known
+                )
+            except ClientError as exc:
+                if not is_s3_conditional_write_lost(exc, replacing=known is not None):
+                    raise
+                # A resend is refused too when the first attempt landed with its response lost.
+                read = found(lambda: self._s3_client.object_get_with_etag(self.bucket, full))
+                if read is None or read[0] != data:
+                    raise StorageException(
+                        f"Cannot write {rel}: it changed since it was read under the history lock"
+                    ) from exc
+                etag = read[1]
+        if etag:
+            self._reserved_etags[rel] = etag
+        else:
+            del self._reserved_etags[rel]
 
     def _obj_get_reserved(self, rel: str) -> bytes | None:
-        """Read the reserved root object `rel` directly; ``None`` when it is missing."""
+        """Read the reserved root object `rel` directly; ``None`` when it is missing.
+
+        Under the held lock its version is remembered for `_obj_put_reserved`: the first one, so
+        that a later read cannot adopt a peer's write the caller never merged.
+        """
         with s3_errors(f"Error reading S3 object {rel}"):
-            return found(
-                lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))[0]
+            read = found(
+                lambda: self._s3_client.object_get_with_etag(self.bucket, self._obj_full(rel))
             )
+        data, etag = read if read is not None else (None, None)
+        if self._held_lock is not None and etag != "":
+            self._reserved_etags.setdefault(rel, etag)
+        return data
 
     def _record_acl(self, full_key: str, acl: ObjectCannedACL | None) -> None:
         """Remember the canned ACL written to `full_key` in this transaction.

@@ -629,7 +629,7 @@ def test_copy_source_without_public_acl_does_not_grant_public(moto_server: str) 
     ("put_acl", "add_acl", "logged"),
     [
         pytest.param("public-read", None, "public-read", id="kept-group-acl"),
-        pytest.param("private", None, "none (owner-only)", id="owner-only"),
+        pytest.param("private", None, "none sent", id="no-group-acl"),
         pytest.param("private", "public-read", "public-read", id="explicit"),
     ],
 )
@@ -640,7 +640,7 @@ def test_add_metadata_logs_the_acl_the_rewrite_sends(
     add_acl: str | None,
     logged: str,
 ) -> None:
-    # A private bucket, so an owner-only object has no group canned ACL (issue #24).
+    # A private bucket, so a private object has no group canned ACL to send (issue #24).
     with s3_bucket(moto_server) as s:
         s.put("a.txt", b"x", acl=put_acl)
         with caplog.at_level(logging.DEBUG, logger="txstore.storage_s3"):

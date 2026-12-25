@@ -1121,6 +1121,43 @@ def test_add_metadata_replaces_metadata_that_would_exceed_the_limit(
     assert "exceeds the S3 limit" in caplog.text
 
 
+def test_add_metadata_replaces_metadata_that_would_exceed_the_limit_on_a_multipart_rewrite(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At or above the threshold the upload start refuses the merge, so nothing is aborted; the
+    fallback reuses the source and keeps the tags."""
+    monkeypatch.setattr("txstore._s3_client.LARGE_OBJECT_THRESHOLD", 1)
+    storage.put("a.txt", b"x", metadata={"old": "1"})
+    boto = storage._s3_client._client
+    tags: list[Any] = [{"Key": "k", "Value": "v"}]
+    boto.put_object_tagging(Bucket=storage.bucket, Key="a.txt", Tagging={"TagSet": tags})
+    real = boto.create_multipart_upload
+    started: list[dict[str, str]] = []
+
+    def refuse_first(**kwargs: Any) -> Any:
+        started.append(dict(kwargs["Metadata"]))
+        if len(started) == 1:
+            raise client_error("MetadataTooLarge", status=400)
+        return real(**kwargs)
+
+    with (
+        patch.object(boto, "create_multipart_upload", side_effect=refuse_first),
+        patch.object(boto, "head_object", side_effect=boto.head_object) as heads,
+        patch.object(boto, "get_object_acl", side_effect=boto.get_object_acl) as acls,
+        patch.object(
+            boto, "abort_multipart_upload", side_effect=boto.abort_multipart_upload
+        ) as aborts,
+        caplog.at_level(logging.WARNING),
+    ):
+        storage.add_metadata("a.txt", {"new": "2"})
+
+    assert started == [{"old": "1", "new": "2"}, {"new": "2"}]
+    assert (heads.call_count, acls.call_count, aborts.call_count) == (1, 1, 0)
+    assert storage.get_metadata("a.txt") == {"new": "2"}
+    assert boto.get_object_tagging(Bucket=storage.bucket, Key="a.txt")["TagSet"] == tags
+    assert "exceeds the S3 limit" in caplog.text
+
+
 def test_add_metadata_replacing_rewrite_applies_the_acl(
     moto_server: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

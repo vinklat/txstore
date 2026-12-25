@@ -1,17 +1,19 @@
 """S3 writer lock for the history: conditional writes on one lock object.
 
-`s3_lock` creates the lock object with ``IfNoneMatch=*``; a crashed holder is taken over after
-`LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
-step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A write
-that may have landed with its response lost is read back and, when it did, held. The client
-retries a precondition refused against the quoted ETag once with the bare one, which some endpoints
-require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+`s3_lock` creates the lock object with ``IfNoneMatch=*`` and renews it from a thread while it is
+held (`HeldLock`). A body nobody renews, as a crashed holder's, is taken over after `LOCK_TTL` by
+overwriting it under ``IfMatch``, so breaking and acquiring are one atomic step and a peer that
+acquires first is never robbed. Release deletes under ``IfMatch``. A write that may have landed with
+its response lost is read back and, when it did, held. The client retries a precondition refused
+against the quoted ETag once with the bare one, which some endpoints require →
+[STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -41,13 +43,20 @@ from txstore.base import StorageException, StorageLockTimeoutException
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
-LOCK_TTL = timedelta(hours=12)
-# A stamp further ahead than this is corrupt: one TTL of headroom for a fast holder clock.
-LOCK_MAX_AHEAD = 2 * LOCK_TTL
+# Shorter than the acquire timeout, so a waiter outlasts a body nobody renews.
+LOCK_TTL = timedelta(seconds=240)
+LOCK_RENEW_INTERVAL_S = 30.0
+# The holder stops trusting its lock this long before a peer may take it over.
+LOCK_LEASE_MARGIN_S = 30.0
+# Two renewal intervals: an expired body unchanged for this long is not being renewed, whatever
+# the clocks say.
+LOCK_WATCH_S = 60.0
+# A stamp further ahead than this is corrupt. Not a multiple of the TTL: txstore up to 0.1.6
+# stamps 12 h ahead and never renews, and its live lock must not read as corrupt.
+LOCK_MAX_AHEAD = timedelta(hours=24)
 LOCK_ACQUIRE_TIMEOUT_S = 300.0
 LOCK_RETRY_SLEEP_S = 0.25
-# Releasing is the only step that cannot be retried by the next writer: an
-# undeleted lock blocks every peer until the TTL expires, so retry the delete.
+# An undeleted lock makes every peer wait until the TTL expires, so retry the delete.
 LOCK_RELEASE_ATTEMPTS = 3
 LOCK_RELEASE_SLEEP_S = 0.5
 # Reads that settle whether a write with a lost response landed. Few, since the client already
@@ -63,6 +72,35 @@ class _LockObject(NamedTuple):
     bucket: str
     key: str
     acl: ObjectCannedACL | None
+
+
+class _Lease(NamedTuple):
+    """One version of the lock this acquire wrote, and until when it holds.
+
+    Args:
+        etag: Version tag the renewal and the release write against.
+        expires_at: The stamp in the body, by the wall clock.
+        deadline: The same moment by ``time.monotonic``.
+    """
+
+    etag: str
+    expires_at: datetime
+    deadline: float
+
+    @classmethod
+    def until(cls, etag: str, expires_at: datetime) -> _Lease:
+        """The lease on version *etag* whose body is stamped *expires_at*."""
+        remaining = (expires_at - datetime.now(UTC)).total_seconds()
+        return cls(etag, expires_at, time.monotonic() + remaining)
+
+    def remaining(self) -> float:
+        """Seconds left by whichever clock leaves less.
+
+        A stepped wall clock and a monotonic one that stops while the host sleeps each miss time
+        the other counts.
+        """
+        wall = (self.expires_at - datetime.now(UTC)).total_seconds()
+        return min(wall, self.deadline - time.monotonic())
 
 
 class _Refusal(NamedTuple):
@@ -141,8 +179,125 @@ class _LockState(NamedTuple):
     body: dict[str, object] | None
 
 
+class _LockWatch:
+    """How long one acquire has seen the lock object unchanged, by its monotonic clock.
+
+    Every renewal changes the ETag, so a version that stays is not being renewed, however far the
+    waiter's clock is from the holder's.
+    """
+
+    def __init__(self) -> None:
+        self._etag: str | None = None
+        self._since = 0.0
+
+    def unchanged(self, etag: str) -> bool:
+        """Record that a read found version *etag*; True once it stayed for `LOCK_WATCH_S`."""
+        now = time.monotonic()
+        if etag != self._etag:
+            self._etag, self._since = etag, now
+        return now >= self._since + LOCK_WATCH_S
+
+
+class HeldLock:
+    """The held lock: a thread renews it until `release`, and `check` tells whether it still holds.
+
+    A renewal is one ``IfMatch`` write against the held version, so it can never overwrite a
+    peer's lock, and one that succeeds late, after the lease ran out, proves nobody took the lock
+    in between. Rules → [STORAGE.md](STORAGE.md#locking).
+    """
+
+    def __init__(self, lock: _LockObject, owner: str, lease: _Lease) -> None:
+        self._lock = lock
+        self._owner = owner
+        # Written by the renewal thread alone while it runs; each is one reference assignment.
+        self._lease = lease
+        self._lost = False
+        self._warned = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="txstore-s3-lock", daemon=True)
+
+    def start(self) -> None:
+        """Start renewing."""
+        self._thread.start()
+
+    def check(self) -> None:
+        """Refuse to go on once the lock is no longer surely held.
+
+        Raises:
+            StorageException: If a peer took the lock, it vanished, or its lease ran out before a
+                renewal succeeded.
+        """
+        if self._lost:
+            raise StorageException(
+                f"Lost S3 history lock {self._lock.key}: it was taken or deleted"
+            )
+        if self._lease.remaining() <= LOCK_LEASE_MARGIN_S:
+            raise StorageException(
+                f"Lost S3 history lock {self._lock.key}: its lease ran out without a renewal"
+            )
+
+    def release(self) -> None:
+        """Stop renewing, wait for a renewal in flight, and delete the lock unless it was lost."""
+        try:
+            self._stop.set()
+            if self._thread.ident is not None:
+                self._thread.join()
+        finally:
+            if not self._lost:
+                _release(self._lock, self._lease.etag, self._owner)
+
+    def _run(self) -> None:
+        # A write whose response took long may have used up part of the lease already.
+        age = LOCK_TTL.total_seconds() - self._lease.remaining()
+        delay = max(0.0, LOCK_RENEW_INTERVAL_S - age)
+        while not self._stop.wait(delay):
+            try:
+                self._renew()
+            except Exception as exc:
+                self._renewal_failed(exc)
+            if self._lost:
+                logger.warning("Lost S3 history lock %s: taken or deleted", self._lock.key)
+                return
+            delay = LOCK_RENEW_INTERVAL_S
+
+    def _renew(self) -> None:
+        """Extend the lease once, adopting an earlier renewal that landed unseen.
+
+        Raises:
+            StorageException: If the renewal failed or was refused with the lock still ours; the
+                next one may succeed.
+        """
+        refused: list[ClientError] = []
+        # Twice: a refusal may only mean that the ETag is one renewal behind.
+        for _ in range(2):
+            renewed = _try_write(
+                self._lock, self._owner, if_match=self._lease.etag, on_lost=refused.append
+            )
+            if renewed is not None:
+                self._lease = renewed
+                self._warned = False
+                return
+            state = _read_state(self._lock)
+            own = _own_lease(state, self._owner) if state is not None else None
+            if own is None:
+                self._lost = True
+                return
+            if own.etag == self._lease.etag:
+                break
+            self._lease = own
+        raise StorageException(f"renewal refused: {s3_error_summary(refused[-1])}")
+
+    def _renewal_failed(self, exc: Exception) -> None:
+        """Log a failed renewal, as a warning once until one succeeds."""
+        level = logging.DEBUG if self._warned else logging.WARNING
+        self._warned = True
+        logger.log(level, "Cannot renew S3 history lock %s (will retry): %s", self._lock.key, exc)
+
+
 @contextmanager
-def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None) -> Iterator[None]:
+def s3_lock(
+    client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
+) -> Iterator[HeldLock]:
     """Hold the lock object *key*: conditional create, else take over a breakable lock.
 
     Args:
@@ -152,7 +307,7 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
         acl: Canned ACL every lock write carries; ``None`` sends no ACL header.
 
     Yields:
-        None while the lock is held.
+        The held lock, renewed until the block ends.
 
     Raises:
         StorageLockTimeoutException: If the lock is not acquired within
@@ -163,37 +318,43 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
+    held = HeldLock(lock, owner, _acquire(lock, owner))
+    logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
+    try:
+        held.start()
+        yield held
+    finally:
+        held.release()
+
+
+def _acquire(lock: _LockObject, owner: str) -> _Lease:
+    """Wait for the lock and return the lease on it; failures → `s3_lock`."""
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
-    acquire_log = _AcquireLog(key)
+    acquire_log = _AcquireLog(lock.key)
+    watch = _LockWatch()
     while True:
         try:
-            etag = _try_write(lock, owner)
-            if etag is None:
-                etag = _try_steal_breakable(lock, owner, acquire_log)
+            lease = _try_write(lock, owner)
+            if lease is None:
+                lease = _try_steal_breakable(lock, owner, acquire_log, watch)
         except StorageException as exc:
             # Only a write gets past this: the one read failure raised is a 403.
             if not _write_may_have_landed(exc.__cause__):
                 raise
-            etag = _adopt_landed_write(lock, owner, deadline)
-            if etag is None:
+            lease = _adopt_landed_write(lock, owner, deadline)
+            if lease is None:
                 raise
-        if etag is not None:
-            break
+        if lease is not None:
+            return lease
         if time.monotonic() >= deadline:
             raise acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S) from acquire_log.last_failure
         time.sleep(LOCK_RETRY_SLEEP_S)
 
-    logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
-    try:
-        yield
-    finally:
-        _release(lock, etag, owner)
 
-
-def _lock_body(owner: str) -> bytes:
-    """Serialise a lock body claiming ownership until ``now + LOCK_TTL``."""
+def _lock_body(owner: str, expires_at: datetime) -> bytes:
+    """Serialise a lock body claiming ownership until *expires_at*."""
     return json.dumps(
-        {"owner": owner, "expires_at": (datetime.now(UTC) + LOCK_TTL).isoformat()},
+        {"owner": owner, "expires_at": expires_at.isoformat()},
         separators=(",", ":"),
     ).encode("utf-8")
 
@@ -250,18 +411,18 @@ def _try_write(
     *,
     if_match: str | None = None,
     on_lost: Callable[[ClientError], None] | None = None,
-) -> str | None:
+) -> _Lease | None:
     """Write a lock body for *owner*: create the lock object, or replace it under *if_match*.
 
     Args:
         lock: The lock object.
         owner: Owner id of this acquire.
-        if_match: ETag the breakable body was read with, for a take-over; ``None`` creates the
-            lock object only if it is absent.
+        if_match: ETag of the version to replace: a breakable body for a take-over, our own for a
+            renewal; ``None`` creates the lock object only if it is absent.
         on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
 
     Returns:
-        The new ETag, or ``None`` when the write lost the race: a lock object already exists, it
+        The new lease, or ``None`` when the write lost the race: a lock object already exists, it
         changed or vanished since it was read, or a concurrent conditional write conflicted. All
         mean "retry".
 
@@ -271,7 +432,8 @@ def _try_write(
     """
     take_over = if_match is not None
     verb = "take over" if take_over else "acquire"
-    body = _lock_body(owner)
+    expires_at = datetime.now(UTC) + LOCK_TTL
+    body = _lock_body(owner, expires_at)
     with s3_errors(f"Failed to {verb} history lock"):
         try:
             etag = lock.client.object_put_conditional(
@@ -283,7 +445,7 @@ def _try_write(
                     on_lost(exc)
                 return None
             raise
-    return _etag_or_drop(lock, etag)
+    return _Lease.until(_etag_or_drop(lock, etag), expires_at)
 
 
 def _read_state(lock: _LockObject) -> _LockState | None:
@@ -314,12 +476,20 @@ def _read_state(lock: _LockObject) -> _LockState | None:
     return _LockState(etag, data if isinstance(data, dict) else None)
 
 
-def _is_own(lock: _LockObject, state: _LockState, owner: str) -> bool:
-    """Return True, with a warning, if *state* carries *owner*: a write of this acquire landed."""
+def _own_lease(state: _LockState, owner: str) -> _Lease | None:
+    """Return the lease *state* gives *owner*, or ``None`` when the body is not one it wrote."""
     if state.body is None or state.body.get("owner") != owner:
-        return False
-    logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
-    return True
+        return None
+    expires_at = _expires_at(state.body)
+    return None if expires_at is None else _Lease.until(state.etag, expires_at)
+
+
+def _adopt(lock: _LockObject, state: _LockState, owner: str) -> _Lease | None:
+    """Return the lease on a body an earlier write of this acquire left, with a warning."""
+    lease = _own_lease(state, owner)
+    if lease is not None:
+        logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
+    return lease
 
 
 def _write_may_have_landed(cause: BaseException | None) -> bool:
@@ -334,7 +504,7 @@ def _write_may_have_landed(cause: BaseException | None) -> bool:
     return cause is not None
 
 
-def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> str | None:
+def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> _Lease | None:
     """Read the lock back after a write with a lost response; hold it if the write landed.
 
     Without this the body would block every peer until `LOCK_TTL`. A failed read is retried up to
@@ -342,7 +512,7 @@ def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> str |
     ``time.monotonic`` value.
 
     Returns:
-        The ETag when the lock carries *owner*, otherwise ``None``: the write did not land, or no
+        The lease when the lock carries *owner*, otherwise ``None``: the write did not land, or no
         read could tell.
     """
     for attempt in range(1, LOCK_ADOPT_ATTEMPTS + 1):
@@ -365,40 +535,53 @@ def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> str |
                 lock.key,
             )
             return None
-        return state.etag if state is not None and _is_own(lock, state, owner) else None
+        return _adopt(lock, state, owner) if state is not None else None
     return None  # pragma: no cover - the last attempt always returns
 
 
-def _body_is_breakable(data: dict[str, object]) -> bool:
-    """Return True if *data* is past ``expires_at`` or corrupt: no, unparseable, or over-cap."""
+def _expires_at(data: dict[str, object]) -> datetime | None:
+    """Return the ``expires_at`` of *data*; ``None`` if it is missing or unparseable."""
     expires_raw = data.get("expires_at")
     if not isinstance(expires_raw, str):
-        return True
+        return None
     try:
         expires_at = datetime.fromisoformat(expires_raw)
     except ValueError:
+        return None
+    return expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+
+
+def _body_is_breakable(data: dict[str, object], *, unchanged: bool) -> bool:
+    """Return True if *data* is corrupt (no, unparseable, or over-cap stamp) or expired.
+
+    Expired takes both clocks: past ``expires_at`` by ours, and *unchanged* for `LOCK_WATCH_S`, so
+    a waiter whose clock runs fast does not break a lock its holder renews.
+    """
+    expires_at = _expires_at(data)
+    if expires_at is None:
         return True
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=UTC)
     now = datetime.now(UTC)
-    return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
+    return expires_at - now > LOCK_MAX_AHEAD or (unchanged and now >= expires_at)
 
 
-def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> str | None:
+def _try_steal_breakable(
+    lock: _LockObject, owner: str, acquire_log: _AcquireLog, watch: _LockWatch
+) -> _Lease | None:
     """Take the lock over if one consistent read shows it is breakable.
 
-    A missing, corrupt, or past-TTL body is breakable. The take-over is a single conditional
-    write against the ETag read alongside that body, so a peer that acquires in between refuses
-    it instead of losing its own lock. A live body carrying *owner* is already held: a retried
+    A corrupt body, or an expired one nobody renews, is breakable. The take-over is a single
+    conditional write against the ETag read alongside that body, so a peer that acquires in between
+    refuses it instead of losing its own lock. A body carrying *owner* is already held: a retried
     create or take-over whose first attempt committed answers 412 to its replay.
 
     Args:
         lock: The lock object.
         owner: Owner id of this acquire, unique per `s3_lock` call.
         acquire_log: Records this acquire's failed reads and refused take-overs.
+        watch: Follows how long this acquire has seen the lock unchanged.
 
     Returns:
-        The ETag when the lock was taken over or found held by *owner*, otherwise ``None``.
+        The lease when the lock was taken over or found held by *owner*, otherwise ``None``.
 
     Raises:
         StorageException: If the read is refused with a 403: no retry within the acquire timeout
@@ -416,10 +599,12 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     if state is None:
         acquire_log.read_succeeded(breakable=False)
         return None
-    if _is_own(lock, state, owner):
-        # A retried write whose first attempt committed reads back as refused.
-        return state.etag
-    breakable = state.body is None or _body_is_breakable(state.body)
+    # A retried write whose first attempt committed reads back as refused.
+    own = _adopt(lock, state, owner)
+    if own is not None:
+        return own
+    unchanged = watch.unchanged(state.etag)
+    breakable = state.body is None or _body_is_breakable(state.body, unchanged=unchanged)
     acquire_log.read_succeeded(breakable=breakable)
     if not breakable:
         return None
@@ -464,14 +649,22 @@ def _delete(lock: _LockObject, etag: str) -> bool:
 def _release(lock: _LockObject, etag: str, owner: str) -> None:
     """Release the lock, retrying a failed delete before giving up.
 
-    A lock the holder fails to delete is not recoverable by the next writer: its body is still
-    inside the TTL, so every peer waits out the acquire timeout and fails until `LOCK_TTL`
-    expires. A transient delete error must therefore be retried rather than logged once.
+    A lock the holder fails to delete makes every peer wait until `LOCK_TTL` expires, so a
+    transient delete error is retried rather than logged once. A refused delete may only mean that
+    a last renewal landed with its response lost: the version is then read again, and deleted
+    while the body is still *owner*'s.
     """
     for attempt in range(1, LOCK_RELEASE_ATTEMPTS + 1):
         try:
-            if _delete(lock, etag):
-                logger.debug("Released S3 history lock %s owner=%s", lock.key, owner)
+            if not _delete(lock, etag):
+                state = _read_state(lock)
+                own = _own_lease(state, owner) if state is not None else None
+                if own is None or own.etag == etag:
+                    return
+                etag = own.etag
+                if not _delete(lock, etag):
+                    return
+            logger.debug("Released S3 history lock %s owner=%s", lock.key, owner)
             return
         except Exception:
             if attempt < LOCK_RELEASE_ATTEMPTS:

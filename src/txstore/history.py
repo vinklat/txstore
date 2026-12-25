@@ -552,6 +552,7 @@ class TransactionHistory:
             The records dropped and the paths actually deleted; a delete that fails is logged
             and left out.
         """
+        storage._obj_lock_check()
         removed: list[str] = []
         if plan.records:
             removed = storage.transaction_forget(plan.records, paths=plan.footmark_paths)
@@ -590,7 +591,8 @@ class TransactionHistory:
             records: The full history to persist.
 
         Raises:
-            StorageException: If the backend is not transactional or the write fails.
+            StorageException: If the backend is not transactional, the writer lock this storage
+                held was lost, or the write fails.
         """
         storage = self._storage
         if not is_transactional(storage):
@@ -599,6 +601,8 @@ class TransactionHistory:
             [{"id": m.id, "timestamp": m.timestamp.to_json()} for m in records],
             separators=(",", ":"),
         ).encode("utf-8")
+        # A peer may have written its own record since a lost lock; this would drop it.
+        storage._obj_lock_check()
         storage._obj_put_reserved(HISTORY_FILENAME, payload)
 
 
@@ -610,11 +614,12 @@ def maybe_transaction(
 
     Non-transactional backends are a complete no-op. Otherwise the whole begin, body, commit,
     and history append run under `history_lock`, so concurrent writers on the same root cannot
-    collide on ids or overwrite the history. On an exception in the body the staged footmarks
-    are discarded; a failing discard is logged and the original exception propagates unchanged,
-    while an interrupt during the discard propagates instead. A failing commit propagates with
-    nothing recorded. After a failed or interrupted discard, or a failed commit, the transaction
-    is abandoned with its footmarks kept, so the instance can begin again.
+    collide on ids or overwrite the history. On an exception in the body the staged footmarks are
+    discarded, as on a writer lock lost meanwhile; a failing discard is logged and the original
+    exception propagates unchanged, while an interrupt during the discard propagates instead. A
+    failing commit propagates with nothing recorded. After a failed or interrupted discard, or a
+    failed commit, the transaction is abandoned with its footmarks kept, so the instance can begin
+    again.
     A recorded commit is then pruned under the same lock when *retention* asks for it, reusing
     the commit's listing; a prune failure is logged and swallowed because the commit is
     already durable → [STORAGE.md](STORAGE.md#failure-semantics).
@@ -636,6 +641,8 @@ def maybe_transaction(
         model = storage.transaction_begin(transaction_id=history.next_id(records))
         try:
             yield
+            # Inside the `try`: a lock lost during the body discards, with nothing written yet.
+            storage._obj_lock_check()
         except BaseException:
             try:
                 storage.transaction_discard()

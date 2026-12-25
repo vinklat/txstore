@@ -413,6 +413,13 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         raise NotImplementedError
 
+    def _obj_lock_check(self) -> None:
+        """Raise `StorageException` if this instance held the writer lock and lost it.
+
+        Called before a step a peer could collide with. The default is for a lock that cannot
+        expire while held; without a held lock, as in a raw transaction, it does nothing either.
+        """
+
     @abstractmethod
     def _obj_lock_identity(self) -> Hashable:
         """Return what makes two acquires the same root lock → [STORAGE.md](STORAGE.md#locking)."""
@@ -993,6 +1000,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # Checked, never copied: if revert would refuse a BACKUP, commit would overwrite the
         # only other copy of its original. Only the refusal matters; the mapping is unused.
         self._checked_footmarks(cat.backup)
+        self._obj_lock_check()
 
         for footmark_full, original_full in puts.items():
             logger.debug("[txn %d] Committing PUT: %s -> %s", txn.id, footmark_full, original_full)
@@ -1070,6 +1078,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         created = [
             full for full in map(self._checked_full, cat.put.values()) if full not in restored
         ]
+        self._obj_lock_check()
 
         # 1. Remove newly created originals (PUT footmark without BACKUP).
         for original_full in created:

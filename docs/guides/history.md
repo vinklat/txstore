@@ -50,10 +50,14 @@ you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when y
 | Backend | Lock |
 | -- | -- |
 | Filesystem | `flock` on `.transactions.lock`; waits until free. |
-| S3 | A conditional write of `.transactions.lock`; retries until the acquire timeout, and takes over a lock whose TTL has passed → [STORAGE.md](../../STORAGE.md#locking). |
+| S3 | A conditional write of `.transactions.lock`; renewed while held; retries until the acquire timeout, and takes over a lock nobody renews → [STORAGE.md](../../STORAGE.md#locking). |
 
 On an endpoint that ignores `If-Match` on deletes, the writer lock can fail to exclude writers →
 [STORAGE.md](../../STORAGE.md#locking); what to do → [Backends](backends.md#s3-specifics).
+
+On S3 a background thread renews the lock. If S3 stays unreachable for longer than the lock lives,
+the block raises `StorageException` at its end and its staged writes are discarded where possible;
+run it again.
 
 The lock covers the whole `maybe_transaction` block, so a long transfer holds it for its duration.
 It is not re-entrant: `maybe_transaction`, `revert_last`, `pop_last`, or `prune` called inside a
@@ -64,7 +68,7 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Malformed history file or record, lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` | Malformed history file or record, lock failure or a lost S3 lock, a nested lock on the same root, revert on a non-transactional backend. |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageTooLargeException` | `load()` on a storage without transactions (HTTP) meets a history over the cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, a non-integer `TXSTORE_HISTORY_*` value, or a naive or non-`datetime` `now` passed to `prune` → [VALIDATION.md](../../VALIDATION.md#history-retention). |
@@ -75,14 +79,14 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 `mv` or the S3 console; `storage.move` refuses reserved names. Writes resume, the recorded
 transactions can no longer be reverted, and an orphan sweep reclaims their footmarks.
 
-**A process crashed holding the S3 lock.** It expires once its TTL passes →
-[STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once you are sure no writer is running,
-delete the object a waiter's `StorageLockTimeoutException.key` names (`.transactions.lock` under the
-storage prefix) outside txstore, for example with the S3 console or CLI; `storage.delete` refuses
-reserved names. A `StorageLockTimeoutException` naming a refused take-over usually means the lock
-stayed expired or corrupt while your S3 endpoint refused the conditional overwrite txstore uses to
-take it over; clear it as above. This recurs whenever a lock expires, until the endpoint enforces
-that conditional overwrite.
+**A process crashed holding the S3 lock.** The next writer takes it over within a few minutes,
+inside its own acquire timeout → [STORAGE.md](../../STORAGE.md#locking). To clear it sooner, once
+you are sure no writer is running, delete the object a waiter's `StorageLockTimeoutException.key`
+names (`.transactions.lock` under the storage prefix) outside txstore, for example with the S3
+console or CLI; `storage.delete` refuses reserved names. A `StorageLockTimeoutException` naming a
+refused take-over usually means the lock stayed expired or corrupt while your S3 endpoint refused
+the conditional overwrite txstore uses to take it over; clear it as above. This recurs whenever a
+lock expires, until the endpoint enforces that conditional overwrite.
 
 ## Further reading
 

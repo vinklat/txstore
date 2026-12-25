@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.s3 import (
     LONG_TAGS,
     client_error,
+    expired_lock_body,
     is_public,
     s3_bucket,
     s3_storage,
@@ -1063,3 +1064,93 @@ def test_direct_delete_maps_a_client_error(storage: StorageS3) -> None:
 
     assert isinstance(raised.value.__cause__, ClientError)
     assert storage.exists("a.txt")
+
+
+# --------------------------------------------------------------------------- #
+# A writer lock lost while held
+# --------------------------------------------------------------------------- #
+
+
+def _lose_lock(storage: StorageS3) -> None:
+    """Let a peer take the lock *storage* holds, and its next renewal find out."""
+    held = storage._held_lock
+    assert held is not None
+    storage._obj_put_reserved(".transactions.lock", expired_lock_body("peer"))
+    held._renew()
+
+
+def _lose_lock_after(storage: StorageS3, owner: object, name: str) -> Any:
+    """Patch method *name* of *owner* to run, then lose the lock."""
+    real = getattr(owner, name)
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        _lose_lock(storage)
+        return result
+
+    return patch.object(owner, name, side_effect=call)
+
+
+def test_lock_lost_in_the_body_discards_the_transaction(storage: StorageS3) -> None:
+    with (
+        _lose_lock_after(storage, storage, "put"),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"a")
+    # Only the peer's lock is left: no original, no footmark, no history.
+    assert _raw_keys(storage) == {".transactions.lock"}
+    assert storage._held_lock is None
+
+
+def test_lock_lost_while_commit_lists_writes_no_original(storage: StorageS3) -> None:
+    with (
+        _lose_lock_after(storage, storage, "_categorize"),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"a")
+    assert not storage.exists("a.deb")
+    assert TransactionHistory(storage).load() == []
+
+
+def test_lock_lost_before_the_history_write_keeps_the_peers_records(storage: StorageS3) -> None:
+    """The history read at the start is stale by then; writing it back would drop the peer's."""
+    peer = {"id": 1, "timestamp": iso_timestamp(0)}
+    real = storage._commit_listed
+
+    def commit() -> Any:
+        result = real()
+        seed_history(storage, [peer])
+        _lose_lock(storage)
+        return result
+
+    with (
+        patch.object(storage, "_commit_listed", side_effect=commit),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"a")
+    (record,) = TransactionHistory(storage).load()
+    assert record.timestamp.to_json() == peer["timestamp"]
+
+
+@pytest.mark.parametrize("operation", ["revert", "prune"])
+def test_lock_lost_before_a_revert_or_prune_changes_nothing(
+    storage: StorageS3, operation: str
+) -> None:
+    seed_old_and_new(storage)
+    history = TransactionHistory(storage)
+    later = datetime.now(UTC) + timedelta(days=400)
+    run: dict[str, Callable[[], object]] = {
+        "revert": history.revert_last,
+        "prune": lambda: history.prune(HistoryRetention(keep=1, max_age_days=90), now=later),
+    }
+    before = _raw_keys(storage)
+    with (
+        _lose_lock_after(storage, history, "load"),
+        pytest.raises(StorageException, match="Lost S3 history lock"),
+    ):
+        run[operation]()
+    assert _raw_keys(storage) - {".transactions.lock"} == before
+    assert len(history.load()) == 2

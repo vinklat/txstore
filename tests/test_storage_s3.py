@@ -998,7 +998,9 @@ def storage_with_default_acl(
     indirect=["storage_with_default_acl"],
 )
 def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_reserved_acl(
-    storage_with_default_acl: StorageS3, reserved_acl: str | None
+    storage_with_default_acl: StorageS3,
+    reserved_acl: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`NO_ACL` sends no ACL on any write: object, commit copy, lock, or history.
 
@@ -1011,6 +1013,7 @@ def test_storage_s3_writes_carry_no_acl_under_no_acl_and_reserved_objects_the_re
     storage = storage_with_default_acl
     default_acl = storage._default_acl
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    monkeypatch.setattr("txstore._s3_lock.LOCK_WATCH_S", 0.0)
 
     boto = storage._s3_client._client
     with (

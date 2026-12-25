@@ -18,8 +18,8 @@ import builtins
 import io
 import logging
 import os
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import IO, Any, TypeIs, cast, get_args
 from urllib.parse import urlunsplit
 
@@ -37,7 +37,7 @@ from txstore._s3_client import (
     is_s3_precondition_failed,
 )
 from txstore._s3_errors import found, is_s3_bucket_not_found, is_s3_metadata_too_large, s3_errors
-from txstore._s3_lock import s3_lock
+from txstore._s3_lock import HeldLock, s3_lock
 from txstore._streams import GuardedStream
 from txstore.base import (
     CHUNK_SIZE,
@@ -248,6 +248,7 @@ class StorageS3(FootmarkMixin, Storage):
         # re-apply exactly what the caller asked for; cleared when the next transaction begins
         # → [STORAGE.md](STORAGE.md#s3-acl-rules).
         self._acls: dict[str, ObjectCannedACL] = {}
+        self._held_lock: HeldLock | None = None
 
         if create_bucket:
             self.create_bucket()
@@ -431,14 +432,25 @@ class StorageS3(FootmarkMixin, Storage):
             return self._default_acl
         return RESERVED_ACL
 
-    def _obj_lock(self) -> AbstractContextManager[None]:
-        """Return the conditional-write lock on ``.transactions.lock`` → `s3_lock`."""
-        return s3_lock(
+    @contextmanager
+    def _obj_lock(self) -> Iterator[None]:
+        """Hold the conditional-write lock on ``.transactions.lock`` → `s3_lock`."""
+        with s3_lock(
             self._s3_client,
             self.bucket,
             self._obj_full(LOCK_FILENAME),
             self._reserved_acl(),
-        )
+        ) as held:
+            self._held_lock = held
+            try:
+                yield
+            finally:
+                self._held_lock = None
+
+    def _obj_lock_check(self) -> None:
+        """Refuse to go on once the lock this instance holds was lost → `HeldLock.check`."""
+        if self._held_lock is not None:
+            self._held_lock.check()
 
     def _obj_lock_identity(self) -> tuple[str, str, str, str]:
         """Return endpoint, bucket, and lock key → [STORAGE.md](STORAGE.md#locking)."""

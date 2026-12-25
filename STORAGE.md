@@ -419,7 +419,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. |
 | Trusted lease | Checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
-| Unchecked writes | Later writes of a commit and of a prune → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Unchecked writes | Later writes of a commit and of a prune, and a write of any of them, or of a revert, still in flight when the lock is lost → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Conditional history write | A history file read under the held lock is replaced only while it is the version first read, or absent as read, or the version this hold last wrote, so a write landing after the lock is lost cannot drop a peer's record. |
 | History write without a read | Under the held lock, a history file not read there yet is read before its first write, and the lock is then checked again: a lost one → `StorageException`, since the version read may be a peer's. |
 | Unproven history write | One refused with a 412 or 409, or because the version it replaces is gone, or failed in transport or with a 5xx, is read back: the same content is an own write that landed with its response lost, and succeeds. |

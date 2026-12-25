@@ -91,8 +91,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   it the same way with nothing changed.
 - Revert checks the writer lock before each step, not once as commit does: one stopped before its
   cleanup keeps its footmarks and can be run again → [STORAGE.md](../../STORAGE.md#lifecycle), while
-  one that went on could overwrite a peer's object and then delete the BACKUPs →
-  [STORAGE.md](../../STORAGE.md#locking).
+  one that went on could overwrite a peer's objects and then delete the BACKUPs →
+  [STORAGE.md](../../STORAGE.md#locking). A step already in flight when the lock is lost can still
+  land → [ROADMAP.md](../../ROADMAP.md#known-deviations).
 - Revert only copies from its BACKUP footmarks, so only those pass `_obj_checked_footmark` up front;
   a PUT footmark is never read, only deleted in the logged best-effort cleanup, where the same check
   refuses a symlink or non-regular one → [STORAGE.md](../../STORAGE.md#lifecycle).

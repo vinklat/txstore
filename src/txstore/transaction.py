@@ -1086,7 +1086,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
         # The writer lock is checked before every step: a revert that stops keeps its footmarks
         # and can be run again, while one that goes on after losing the lock can overwrite a
-        # peer's object and then delete the BACKUPs that could restore the original.
+        # peer's objects and then delete the BACKUPs that could restore the originals. A step
+        # already in flight when the lock is lost can still land.
 
         # 1. Remove newly created originals (PUT footmark without BACKUP).
         for original_full in created:

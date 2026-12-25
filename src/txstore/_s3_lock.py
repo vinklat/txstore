@@ -80,7 +80,8 @@ class _Lease(NamedTuple):
     Args:
         etag: Version tag the renewal and the release write against.
         expires_at: The stamp in the body, by the wall clock.
-        deadline: The same moment by ``time.monotonic``.
+        deadline: Until when to trust the lease by ``time.monotonic``: the same moment, or already
+            past for a version read back → `_own_lease`.
     """
 
     etag: str
@@ -324,7 +325,8 @@ class HeldLock:
                 return
             if own.etag == self._lease.etag:
                 break
-            self._lease = own
+            # Only the version: the lease it replaces was timed before its own write.
+            self._lease = self._lease._replace(etag=own.etag)
         raise StorageException(f"renewal refused: {refusal}")
 
     def _renewal_failed(self, exc: Exception) -> None:
@@ -523,11 +525,15 @@ def _read_state(lock: _LockObject) -> _LockState | None:
 
 
 def _own_lease(state: _LockState, owner: str) -> _Lease | None:
-    """Return the lease *state* gives *owner*, or ``None`` when the body is not one it wrote."""
+    """Return the lease *state* gives *owner*, or ``None`` when the body is not one it wrote.
+
+    It is in doubt until renewed: its stamp cannot tell how long ago the body was written, as the
+    wall clock may have stepped back since.
+    """
     if state.body is None or state.body.get("owner") != owner:
         return None
     expires_at = _expires_at(state.body)
-    return None if expires_at is None else _Lease.until(state.etag, expires_at)
+    return None if expires_at is None else _Lease(state.etag, expires_at, time.monotonic())
 
 
 def _adopt(lock: _LockObject, state: _LockState, owner: str) -> _Lease | None:

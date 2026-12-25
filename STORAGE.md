@@ -403,12 +403,13 @@ non-conforming endpoint → the table below.
 | ETag form | The take-over, the renewal, the release, and the history write retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
+| Adopted lock | A lock held after a read-back is in doubt until renewed, which is done at once: a wall clock stepped back since its write would make its stamp promise too much. |
 | Expiry | Only a successful read of a corrupt or past-TTL body is breakable. |
 | Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however fast the waiter's clock runs or often a renewal failed. |
 | Renewal | A thread rewrites the body with a new `expires_at` every 30 s, by `put_object` with `IfMatch` on the held ETag. |
 | Renewal that cannot start | Its thread fails to start → `StorageException` before the locked section runs, and the lock is released. |
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
-| Refused renewal | Read back: an own body with a newer ETag is an earlier renewal that landed, and is held. |
+| Refused renewal | Read back: an own body with a newer ETag is an earlier renewal that landed, and is held, without extending the lease. |
 | Renewal without ETag | Counts as failed and deletes nothing, since the body just written is the holder's own; the next renewal reads it back. |
 | Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends. |
 | Acquire requests | The [client](#s3-metadata-rewrites) limits. |

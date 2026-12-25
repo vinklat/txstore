@@ -1560,6 +1560,24 @@ def test_s3_lock_renewal_without_an_etag_keeps_the_lock(storage: StorageS3) -> N
     assert not storage.exists(LOCK_FILENAME)
 
 
+def _step_back(
+    monkeypatch: pytest.MonkeyPatch, real: Callable[..., Any], condition: str
+) -> Callable[..., Any]:
+    """Wrap ``put_object`` to step the wall clock an hour back during a *condition* write."""
+
+    class _Back(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromisoformat((datetime.now(tz) - timedelta(hours=1)).isoformat())
+
+    def call(**kwargs: Any) -> Any:
+        if condition in kwargs:
+            monkeypatch.setattr(lock_mod, "datetime", _Back)
+        return real(**kwargs)
+
+    return call
+
+
 def test_s3_lock_lease_is_timed_before_its_write(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1568,20 +1586,66 @@ def test_s3_lock_lease_is_timed_before_its_write(
     real_put = client.put_object
     deadlines: list[float] = []
 
-    class _Back(datetime):
-        @classmethod
-        def now(cls, tz: tzinfo | None = None) -> Self:
-            return cls.fromisoformat((datetime.now(tz) - timedelta(hours=1)).isoformat())
-
     def put(**kwargs: Any) -> Any:
         deadlines.append(time.monotonic() + lock_mod.LOCK_TTL.total_seconds())
-        monkeypatch.setattr(lock_mod, "datetime", _Back)
         return real_put(**kwargs)
 
-    with patch.object(client, "put_object", side_effect=put):
+    with patch.object(
+        client, "put_object", side_effect=_step_back(monkeypatch, put, "IfNoneMatch")
+    ):
         lease = _try_write(_lock(storage), owner="me")
     assert lease is not None
     assert lease.deadline <= deadlines[0]
+
+
+@pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])
+def test_s3_lock_adopted_body_is_not_trusted_before_a_renewal(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, condition: str
+) -> None:
+    """Its stamp cannot tell how long ago it was written once the wall clock stepped back."""
+    if condition == "IfMatch":
+        storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    down = EndpointConnectionError(endpoint_url=storage.endpoint)
+    land = _land_then_fail(client.put_object, condition, down)
+    put = _step_back(monkeypatch, land, condition)
+    with patch.object(client, "put_object", side_effect=put), deadline(30):
+        lease = lock_mod._acquire(_lock(storage), "me")
+    assert lease.doubtful()
+    held = HeldLock(_lock(storage), "me", lease)
+    with (
+        patch.object(client, "put_object", side_effect=down),
+        pytest.raises(StorageException, match="lease ran out"),
+    ):
+        held.check()
+    held.check()
+    assert not held._lease.doubtful()
+
+
+def test_s3_lock_renewal_adopted_unseen_does_not_extend_the_lease(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the version is taken from the read-back: the lease stays timed before its write."""
+    held = _held(storage)
+    before = held._lease
+    client = storage._s3_client._client
+    down = EndpointConnectionError(endpoint_url=storage.endpoint)
+    land = _land_then_fail(client.put_object, "IfMatch", down)
+    with patch.object(client, "put_object", side_effect=_step_back(monkeypatch, land, "IfMatch")):
+        with pytest.raises(StorageException):
+            held._renew()
+    # The next renewal is refused, reads the landed one back, and fails to confirm it.
+    refused = [client_error("PreconditionFailed", 412), client_error("PreconditionFailed", 412)]
+    with (
+        patch.object(client, "put_object", side_effect=[*refused, down]),
+        pytest.raises(StorageException),
+    ):
+        held._renew()
+    assert held._lease.etag != before.etag
+    assert held._lease.deadline <= before.deadline
+    held._renew()
+    held.release()
+    assert not storage.exists(LOCK_FILENAME)
 
 
 def test_s3_lock_is_released_when_its_renewal_cannot_start(storage: StorageS3) -> None:

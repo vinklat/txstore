@@ -44,6 +44,7 @@ from txstore._s3_lock import (
     HeldLock,
     _AcquireLog,
     _body_is_breakable,
+    _expires_at,
     _Lease,
     _LockObject,
     _LockWatch,
@@ -233,16 +234,12 @@ def test_s3_lock_transient_read_does_not_count_as_expired(storage: StorageS3) ->
         pytest.param(b'"x"', id="string"),
         pytest.param(b"1", id="number"),
         pytest.param(b"{}", id="no-stamp"),
-        # an object stamped beyond the cap, which STORAGE.md#locking reads as corrupt
-        pytest.param(
-            b'{"owner": "ghost", "expires_at": "9999-12-31T23:59:59+00:00"}', id="far-future"
-        ),
     ],
 )
 def test_s3_lock_corrupt_body_is_breakable(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, corrupt: bytes
 ) -> None:
-    """Corrupt lock JSON is broken at once, without the watch an expired body gets."""
+    """A body without a readable stamp is broken at once, without the watch an expired one gets."""
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 20.0)
     monkeypatch.setattr(lock_mod, "LOCK_WATCH_S", 60.0)
     storage._obj_put_reserved(LOCK_FILENAME, corrupt)
@@ -679,9 +676,10 @@ def _stamp(delta: timedelta, *, aware: bool) -> str:
 def test_s3_lock_body_expiry_decides_breakability(body: dict[str, object], breakable: bool) -> None:
     """A corrupt or over-capped `expires_at` is breakable; a naive one is read as UTC.
 
-    See STORAGE.md#locking.
+    Only one that cannot be read is so before the watch period ends. See STORAGE.md#locking.
     """
     assert _body_is_breakable(body, unchanged=True) is breakable
+    assert _body_is_breakable(body, unchanged=False) is (_expires_at(body) is None)
 
 
 def test_s3_lock_stamp_cap_is_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1384,20 +1382,28 @@ def test_s3_lock_body_a_failed_acquire_left_ends_within_one_acquire(
 
 
 @pytest.mark.parametrize("renewed", [True, False])
-def test_s3_lock_expired_by_our_clock_is_broken_only_when_not_renewed(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, renewed: bool
+@pytest.mark.parametrize(
+    "ahead", [timedelta(seconds=-1), timedelta(hours=25)], ids=["expired", "over-cap"]
+)
+def test_s3_lock_out_of_date_by_our_clock_is_broken_only_when_not_renewed(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, renewed: bool, ahead: timedelta
 ) -> None:
-    """A waiter whose clock runs fast reads every stamp as past; a changing ETag still stops it."""
+    """A waiter whose clock is wrong may read a live stamp so; a changing ETag still stops it."""
+
+    def body() -> bytes:
+        stamp = _stamp(ahead, aware=True)
+        return json.dumps({"owner": "ghost", "expires_at": stamp}).encode("utf-8")
+
     monkeypatch.setattr(lock_mod, "LOCK_WATCH_S", 0.3)
     monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.02)
     monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 1.0 if renewed else 20.0)
-    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    storage._obj_put_reserved(LOCK_FILENAME, body())
     client = storage._s3_client._client
     real_get = client.get_object
 
     def get(**kwargs: Any) -> Any:
         if renewed:
-            storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+            storage._obj_put_reserved(LOCK_FILENAME, body())
         return real_get(**kwargs)
 
     started = time.monotonic()

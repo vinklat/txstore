@@ -405,8 +405,8 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
 | Adopted lock | A lock held after a read-back is in doubt until renewed, which is done at once: a wall clock stepped back since its write would make its stamp promise too much. |
 | Token | Fresh in every write and never read: it changes the ETag even when a stopped clock repeats `expires_at`, so no renewal goes unseen in the watch period. |
-| Expiry | Only a successful read of a corrupt or past-TTL body is breakable. |
-| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however fast the waiter's clock runs or often a renewal failed. |
+| Expiry | Only a successful read of a corrupt body, without a readable `expires_at`, or of a past-TTL one is breakable. |
+| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however wrong the waiter's clock is or often a renewal failed. A corrupt body needs no watch. |
 | Renewal | A thread rewrites the body with a new `expires_at` and `token` every 30 s, by `put_object` with `IfMatch` on the held ETag. |
 | Renewal that cannot start | Its thread fails to start → `StorageException` before the locked section runs, and the lock is released. |
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
@@ -428,7 +428,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Unread history write | A failing read-back → `StorageException` with the write's failure, refused or not, and a warning that it may have landed. |
 | History read without ETag | Under the held lock → `StorageException`, before anything is staged. |
 | History write without ETag | One that landed succeeds; a further one under that lock → `StorageException`. |
-| Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock is corrupt. |
+| Stamp cap | An `expires_at` more than 24 h ahead of the breaker's clock counts as past, watch period included. |
 | Legacy stamps | The 12 h stamps of txstore up to 0.1.6, which never renews, stay live. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
 | Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |

@@ -51,8 +51,8 @@ LOCK_LEASE_MARGIN_S = 30.0
 # its holder's side too, however far apart the clocks are. Anything shorter does not prove that:
 # the holder trusts its lock through failed renewals.
 LOCK_WATCH_S = LOCK_TTL.total_seconds()
-# A stamp further ahead than this is corrupt. Not a multiple of the TTL: txstore up to 0.1.6
-# stamps 12 h ahead and never renews, and its live lock must not read as corrupt.
+# A stamp further ahead than this counts as run out, or a garbage one would never expire. Not a
+# multiple of the TTL: txstore up to 0.1.6 stamps 12 h ahead and never renews its live lock.
 LOCK_MAX_AHEAD = timedelta(hours=24)
 LOCK_ACQUIRE_TIMEOUT_S = 300.0
 LOCK_RETRY_SLEEP_S = 0.25
@@ -578,16 +578,17 @@ def _expires_at(data: dict[str, object]) -> datetime | None:
 
 
 def _body_is_breakable(data: dict[str, object], *, unchanged: bool) -> bool:
-    """Return True if *data* is corrupt (no, unparseable, or over-cap stamp) or expired.
+    """Return True if *data* is corrupt (no or an unparseable stamp) or has run out.
 
-    Expired takes both clocks: past ``expires_at`` by ours, and *unchanged* for `LOCK_WATCH_S`, so
-    a waiter whose clock runs fast does not break a lock its holder renews.
+    That takes both clocks: ``expires_at`` past, or beyond `LOCK_MAX_AHEAD`, by ours, and
+    *unchanged* for `LOCK_WATCH_S`, so a waiter whose clock is wrong does not break a lock its
+    holder renews.
     """
     expires_at = _expires_at(data)
     if expires_at is None:
         return True
     now = datetime.now(UTC)
-    return expires_at - now > LOCK_MAX_AHEAD or (unchanged and now >= expires_at)
+    return unchanged and not now < expires_at <= now + LOCK_MAX_AHEAD
 
 
 def _try_steal_breakable(
@@ -595,7 +596,7 @@ def _try_steal_breakable(
 ) -> _Lease | None:
     """Take the lock over if one consistent read shows it is breakable.
 
-    A corrupt body, or an expired one nobody renews, is breakable. The take-over is a single
+    A corrupt body, or one that ran out and nobody renews, is breakable. The take-over is a single
     conditional write against the ETag read alongside that body, so a peer that acquires in between
     refuses it instead of losing its own lock. A body carrying *owner* is already held: a retried
     create or take-over whose first attempt committed answers 412 to its replay.

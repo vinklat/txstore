@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, tzinfo
 from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -2042,6 +2042,51 @@ def test_s3_lock_taken_while_its_host_was_suspended_is_refused(
     monkeypatch.setattr(lock_mod, "_lease_clock", lambda: resumed)
     with pytest.raises(StorageException, match="taken or deleted"):
         held.check()
+
+
+def _doubted_by_the_wall_clock(held: HeldLock) -> None:
+    """Leave *held* a lease that only the wall clock doubts, so that a step back can hide it."""
+    held._lease = held._lease._replace(expires_at=datetime.now(UTC) + timedelta(seconds=10))
+
+
+@pytest.mark.parametrize("newer_etag", [False, True])
+def test_s3_lock_check_renews_a_doubted_lease_though_the_clock_steps_back(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, newer_etag: bool
+) -> None:
+    """Nor does a newer ETag settle the doubt, read back meanwhile by a renewal that then failed."""
+    held = _held(storage)
+    taken = _try_write(_lock(storage), "peer", if_match=held._lease.etag, on_lost=_no_lost_race)
+    assert taken is not None
+    _doubted_by_the_wall_clock(held)
+    reads: list[int] = []
+
+    class _Stepped(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            reads.append(1)
+            if newer_etag and len(reads) == 1:
+                held._lease = held._lease._replace(etag='"newer"')
+            back = timedelta(hours=1 if len(reads) > 1 else 0)
+            return cls.fromisoformat((datetime.now(tz) - back).isoformat())
+
+    monkeypatch.setattr(lock_mod, "datetime", _Stepped)
+    with pytest.raises(StorageException, match="taken or deleted"):
+        held.check()
+
+
+def test_s3_lock_check_reports_a_failed_renewal_though_the_clock_steps_back(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = _held(storage)
+    client = storage._s3_client._client
+    _doubted_by_the_wall_clock(held)
+    down = Mock(side_effect=EndpointConnectionError(endpoint_url=storage.endpoint))
+    with (
+        patch.object(client, "put_object", side_effect=_step_back(monkeypatch, down, "IfMatch")),
+        pytest.raises(StorageException, match="lease ran out") as raised,
+    ):
+        held.check()
+    assert "Failed to renew history lock" in str(raised.value.__cause__)
 
 
 def test_s3_lock_check_sends_nothing_while_the_lease_is_good(storage: StorageS3) -> None:

@@ -245,10 +245,12 @@ class HeldLock:
                 cannot be renewed now.
         """
         failure: StorageException | None = None
-        if self._lease.doubtful():
+        lease = self._lease
+        if lease.doubtful():
             with self._renewing:
-                # A renewal waited for here may have settled it.
-                if self._lease.doubtful():
+                # A renewal waited for here may have settled it, which moves the deadline. A wall
+                # clock stepped back since does not, nor does a newer ETag read back.
+                if self._lease.deadline == lease.deadline or self._lease.doubtful():
                     try:
                         self._renew()
                     except StorageException as exc:
@@ -257,7 +259,7 @@ class HeldLock:
             raise StorageException(
                 f"Lost S3 history lock {self._lock.key}: it was taken or deleted"
             )
-        if self._lease.doubtful():
+        if failure is not None or self._lease.doubtful():
             raise StorageException(
                 f"Lost S3 history lock {self._lock.key}: its lease ran out without a renewal"
             ) from failure

@@ -416,7 +416,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Acquire requests | The [client](#s3-metadata-rewrites) limits. |
 | Lost lock | A renewal finding the lock absent or a peer's loses it for good. |
 | Distrusted lease | The holder stops trusting a lease 30 s before `expires_at`, by the wall clock or by one that counts the time a host is suspended, until a renewal succeeds. |
-| Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. |
+| Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock, even if a clock stepped back meanwhile makes the lease look good again. |
 | Trusted lease | Checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |
 | Unchecked writes | Later writes of a commit, of a prune, and of the cleanup of a revert, and a write of any of them, or of a revert, still in flight when the lock is lost → [ROADMAP.md](ROADMAP.md#known-deviations). |

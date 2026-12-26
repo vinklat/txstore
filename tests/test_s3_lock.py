@@ -508,8 +508,7 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
         pytest.param("SlowDown", 503, 1, id="503"),
         pytest.param("ConditionalRequestConflict", 409, 1, id="409"),
         pytest.param("NoSuchKey", 500, 1, id="not-found-500"),
-        # The client answers this code with the bare ETag, so one attempt sends two deletes.
-        pytest.param("PreconditionFailed", 500, 2, id="precondition-500"),
+        pytest.param("PreconditionFailed", 500, 1, id="precondition-500"),
     ],
 )
 def test_s3_release_lock_retries_transient_delete_failure(
@@ -847,12 +846,14 @@ def test_s3_lock_release_keeps_the_lock_on_a_400_bare_retry(
     assert storage.exists(LOCK_FILENAME)
 
 
-def test_s3_lock_release_retries_after_a_503_bare_retry(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("code", "status"), [("SlowDown", 503), ("InvalidArgument", 500)])
+def test_s3_lock_release_retries_after_a_5xx_bare_retry(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int
 ) -> None:
-    """A 503 on the bare retry is a failed delete: the release tries again and deletes the lock."""
+    """A 5xx on the bare retry is a failed delete, whatever its code: the release tries again and
+    deletes the lock."""
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
-    etag, forms = _release_after_a_quoted_412(storage, client_error("SlowDown", 503))
+    etag, forms = _release_after_a_quoted_412(storage, client_error(code, status))
     assert forms == [etag, etag.strip('"'), etag]
     assert not storage.exists(LOCK_FILENAME)
 
@@ -1340,6 +1341,9 @@ def test_s3_lock_takeovers_that_never_land_leave_no_write_unread(
             client_error("AccessDenied", 500, "GetObject"), False, 3, "acquire", id="denied-500"
         ),
         pytest.param(
+            client_error("NoSuchKey", 500, "GetObject"), False, 3, "acquire", id="absent-500"
+        ),
+        pytest.param(
             client_error("SlowDown", 503, "GetObject"), True, 1, "acquire", id="past-deadline"
         ),
     ],
@@ -1582,6 +1586,37 @@ def test_s3_lock_5xx_with_a_lost_race_code_holds_back_the_next_write(
         pass  # pragma: no cover - the write never settles
     assert raised.value.__cause__ is failed
     assert (put.call_count, get.call_count) == (1, 3)
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param([("PreconditionFailed", 412), ("InvalidArgument", 500)], id="bare-500"),
+        pytest.param([("PreconditionFailed", 500), ("PreconditionFailed", 412)], id="quoted-500"),
+    ],
+)
+def test_s3_lock_5xx_to_either_etag_form_holds_back_the_next_write(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, answers: list[tuple[str, int]]
+) -> None:
+    """The other form's 412 must not turn a take-over that may have landed into a lost race."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    _time_out_when(monkeypatch, lambda: False)
+    client = storage._s3_client._client
+    errors = [client_error(code, status, "PutObject") for code, status in answers]
+    (failed,) = [e for e in errors if e.response["ResponseMetadata"]["HTTPStatusCode"] == 500]
+    # The first create meets the stale lock; no later one is sent.
+    refusals = [client_error("PreconditionFailed", 412, "PutObject"), *errors]
+    stale = client.get_object(Bucket=storage.bucket, Key=storage._obj_full(LOCK_FILENAME))
+    down = client_error("SlowDown", 503, "GetObject")
+    with (
+        patch.object(client, "put_object", side_effect=refusals),
+        patch.object(client, "get_object", side_effect=[stale, down, down, down]) as get,
+        pytest.raises(StorageException, match="Failed to take over history lock") as raised,
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the write never settles
+    assert raised.value.__cause__ is failed
+    assert get.call_count == 1 + lock_mod.LOCK_SETTLE_READS
 
 
 def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> None:

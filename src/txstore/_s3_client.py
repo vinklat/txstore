@@ -106,6 +106,17 @@ def s3_error_summary(exc: ClientError) -> str:
     return f"{http if http is not None else '?'} {code or '?'}"
 
 
+def is_s3_server_error(exc: ClientError) -> bool:
+    """Return True iff *exc* carries a 5xx, which refuses nothing: the request may have landed.
+
+    The other classifiers match their code under any status, which suits copies: botocore reports
+    an error embedded in a 200 response as a 500, code kept. A caller that must not take a 5xx for
+    a refusal asks this first.
+    """
+    _, http = s3_code_and_status(exc)
+    return http is not None and http >= 500
+
+
 def is_s3_precondition_failed(exc: ClientError) -> bool:
     """Return True iff *exc* is a refused conditional write (HTTP 412).
 
@@ -147,7 +158,8 @@ def retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     quoted. Both forms name the same version, so the retry cannot match a peer's newer write.
     s3s-based servers such as RustFS rejected an unquoted ``If-Match`` at header parsing with 400
     ``InvalidArgument`` (rustfs/rustfs#1458); the first 412 then stands, so a lost race stays a
-    lost race → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+    lost race → [STORAGE.md](STORAGE.md#s3-conditional-writes). A 5xx to either form is raised
+    whatever its code: that request may have landed, which the other form's 412 would hide.
 
     Raises:
         ClientError: Any non-412 failure at once; the first 412 when the retry is refused with
@@ -157,14 +169,14 @@ def retry_bare_etag[T](call: Callable[[str], T], etag: str) -> T:
     try:
         return call(etag)
     except ClientError as exc:
-        if bare is None or not is_s3_precondition_failed(exc):
+        if bare is None or is_s3_server_error(exc) or not is_s3_precondition_failed(exc):
             raise
         refused = exc
     # Outside the handlers, so neither failure carries the other as its context.
     try:
         return call(bare)
     except ClientError as exc:
-        if not is_s3_invalid_argument(exc):
+        if is_s3_server_error(exc) or not is_s3_invalid_argument(exc):
             raise
         logger.debug("Unquoted If-Match %s refused: %s", bare, s3_error_summary(exc))
     raise refused

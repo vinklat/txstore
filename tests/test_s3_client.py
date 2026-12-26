@@ -1452,6 +1452,7 @@ def test_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -
         ('""', client_error("PreconditionFailed", 412), ['""']),
         ('"abc"', client_error("ConditionalRequestConflict", 409), ['"abc"']),
         ('"abc"', client_error("NoSuchKey", 404), ['"abc"']),
+        ('"abc"', client_error("PreconditionFailed", 500), ['"abc"']),
     ],
     ids=[
         "quoted-412-retried-bare",
@@ -1459,6 +1460,7 @@ def test_bare_etag_strips_only_surrounding_quotes(etag: str, bare: str | None) -
         "empty-quoted-412-once",
         "quoted-409-not-retried",
         "quoted-404-not-retried",
+        "quoted-500-not-retried",
     ],
 )
 def test_retry_bare_etag_retries_only_a_412_on_a_quoted_etag(
@@ -1480,15 +1482,23 @@ def test_retry_bare_etag_retries_only_a_412_on_a_quoted_etag(
     ("code", "status", "keeps_first"),
     [
         ("InvalidArgument", 400, True),
+        ("InvalidArgument", 500, False),
         ("RequestTimeout", 400, False),
         ("SlowDown", 503, False),
         ("NoSuchKey", 404, False),
     ],
-    ids=["bare-400-keeps-412", "bare-other-400-raised", "bare-503-raised", "bare-404-raised"],
+    ids=[
+        "bare-400-keeps-412",
+        "bare-500-raised",
+        "bare-other-400-raised",
+        "bare-503-raised",
+        "bare-404-raised",
+    ],
 )
 def test_retry_bare_etag_failure(code: str, status: int, keeps_first: bool) -> None:
     """``InvalidArgument`` on the bare retry means the endpoint wants the quoted form, so the first
-    412 stands; any other failure of the retry, another 400 included, is raised."""
+    412 stands; any other failure of the retry, another 400 or a 5xx with that code included, is
+    raised."""
     refused = client_error("PreconditionFailed", 412)
     retry_error = client_error(code, status)
     errors = [refused, retry_error]

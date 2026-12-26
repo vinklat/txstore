@@ -404,7 +404,7 @@ non-conforming endpoint → the table below.
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write; a 5xx does not, whatever its error code. |
-| Read failure | Any other read failure keeps waiting, up to the acquire timeout or the read-back cap, logged as a warning once per acquire. |
+| Read failure | Any other read failure, a 5xx with a not-found code included, keeps waiting, up to the acquire timeout or the read-back cap, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
 | Timeout cause | The acquire timeout names the lost write response its last read followed, and the last failed read and the last refused take-over that no later read retired. |
 | Timeout chain | The acquire timeout chains from the most recent of the failures it names. |
@@ -435,6 +435,7 @@ non-conforming endpoint → the table below.
 | Scope | The `IfMatch` requests of [Locking](#locking) and [S3 metadata rewrites](#s3-metadata-rewrites). |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| Server error | A 5xx to either ETag form is raised, whatever its error code: it is neither retried in the other form nor replaced by the 412. |
 | Endpoint | Every request in scope needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
 | Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
 | Ignored condition | An endpoint that ignores a condition a request in scope carries, in either ETag form, drops that guard, so the request writes or deletes regardless → [ROADMAP.md](ROADMAP.md#known-deviations). |

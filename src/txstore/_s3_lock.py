@@ -26,11 +26,11 @@ from txstore._s3_client import (
     ObjectCannedACL,
     S3Client,
     is_s3_precondition_failed,
+    is_s3_server_error,
     s3_code_and_status,
     s3_error_summary,
 )
 from txstore._s3_errors import (
-    found,
     is_s3_access_denied,
     is_s3_conditional_conflict,
     is_s3_not_found,
@@ -314,16 +314,6 @@ def _etag_or_drop(lock: _LockObject, etag: str) -> str:
     return _require_etag(lock, etag)
 
 
-def _server_failed(exc: ClientError) -> bool:
-    """Return True if *exc* carries a 5xx, which settles nothing for the lock, whatever its code.
-
-    The shared classifiers match the code under any status, which suits copies: botocore reports an
-    error embedded in a 200 response as a 500, code kept.
-    """
-    _, http = s3_code_and_status(exc)
-    return http is not None and http >= 500
-
-
 def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     """Return True if a conditional write lost the race for the lock.
 
@@ -333,7 +323,7 @@ def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     writes only to an absent key, so a 404 there cannot be a lost race; it points at a wrong
     bucket or endpoint and raises at once instead of retrying until the acquire timeout.
     """
-    return not _server_failed(exc) and (
+    return not is_s3_server_error(exc) and (
         is_s3_precondition_failed(exc)
         or is_s3_conditional_conflict(exc)
         or (take_over and is_s3_not_found(exc))
@@ -397,14 +387,16 @@ def _read_state(lock: _LockObject) -> _LockState | None:
         yields ``body=None`` and stays breakable.
 
     Raises:
-        StorageException: On transient / non-404 read failures. Callers must not treat those as
-            a breakable lock — retry instead of taking over.
+        StorageException: On any other read failure, a 5xx included whatever its error code.
+            Callers must not treat those as a breakable lock — retry instead of taking over.
     """
     with s3_errors("Failed to read history lock"):
-        read = found(lambda: lock.client.object_get_with_etag(lock.bucket, lock.key))
-    if read is None:
-        return None
-    raw, etag = read
+        try:
+            raw, etag = lock.client.object_get_with_etag(lock.bucket, lock.key)
+        except ClientError as exc:
+            if is_s3_not_found(exc) and not is_s3_server_error(exc):
+                return None
+            raise
     etag = _require_etag(lock, etag)
     try:
         data = json.loads(raw)
@@ -465,7 +457,7 @@ def _read_back(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> _Read
         if (
             isinstance(cause, ClientError)
             and is_s3_access_denied(cause)
-            and not _server_failed(cause)
+            and not is_s3_server_error(cause)
         ):
             raise
         acquire_log.read_failed(exc)
@@ -496,7 +488,7 @@ def _delete(lock: _LockObject, etag: str) -> bool:
         try:
             lock.client.object_delete_if_match(lock.bucket, lock.key, etag)
         except ClientError as exc:
-            if _server_failed(exc):
+            if is_s3_server_error(exc):
                 raise
             if is_s3_not_found(exc):
                 return False

@@ -387,7 +387,7 @@ non-conforming endpoint → the table below.
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Pass | Each pass writes at most once, then reads the lock once, so a write that lost a race or whose response was lost is read back before the acquire gives up, even past the acquire timeout. |
+| Pass | Each pass writes at most once, then reads the lock once unless that write won or aborted the acquire, so a write that lost a race or whose response was lost is read back before the acquire gives up, even past the acquire timeout. |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 3xx or 4xx → `StorageException`. |
 | Lost write response | A write that fails without a refusal, such as in transport or with a 5xx, may have landed, so no other write is sent until a read succeeds; a read that finds no own body lets the acquire retry. |
 | Lost write warning | Each lost write response is logged as a warning. |

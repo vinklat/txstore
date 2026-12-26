@@ -51,7 +51,8 @@ LOCK_RETRY_SLEEP_S = 0.25
 LOCK_RELEASE_ATTEMPTS = 3
 LOCK_RELEASE_SLEEP_S = 0.5
 # Reads per acquire that may follow a write with a lost response. Few, since the client already
-# retries each request: a dead endpoint must fail the acquire, not hang it.
+# retries each request: a dead endpoint must fail the acquire, not hang it. Not reset by a write
+# that is answered, so one that keeps losing writes in between is not retried until the timeout.
 LOCK_SETTLE_READS = 3
 
 
@@ -195,10 +196,11 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
 def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _AcquireLog) -> str:
     """Create the lock or take it over, retrying until *deadline*, a ``time.monotonic`` value.
 
-    Each pass writes at most once, then reads once, and the read picks the next write: a take-over
-    of a breakable lock, else a create. So every write that did not win is read back before the
-    acquire gives up, even past *deadline*: a landed body left unread would block every peer until
-    `LOCK_TTL`. A write that may have landed holds back the next one until a read succeeds.
+    Each pass writes at most once, then reads once unless that write won or aborted the acquire,
+    and the read picks the next write: a take-over of a breakable lock, else a create. So every
+    write that lost a race or may have landed is read back before the acquire gives up, even past
+    *deadline*: a landed body left unread would block every peer until `LOCK_TTL`. A write that
+    may have landed holds back the next one until a read succeeds.
 
     Returns:
         The ETag of the lock now held by *owner*.

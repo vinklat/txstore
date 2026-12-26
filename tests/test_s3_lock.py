@@ -1072,6 +1072,7 @@ _LOST_RESPONSES = [
     pytest.param(ConnectionResetError("reset"), id="os-error"),
     pytest.param(client_error("InternalError", 500, "PutObject"), id="500"),
     pytest.param(client_error("SlowDown", 503, "PutObject"), id="503"),
+    pytest.param(client_error("AccessDenied", 500, "PutObject"), id="denied-500"),
     pytest.param(client_error("InternalError", op="PutObject"), id="no-status"),
 ]
 

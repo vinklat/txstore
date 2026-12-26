@@ -503,16 +503,24 @@ def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) 
 
 
 @pytest.mark.parametrize(
-    ("code", "status"), [("SlowDown", 503), ("ConditionalRequestConflict", 409)], ids=["503", "409"]
+    ("code", "status", "failing"),
+    [
+        pytest.param("SlowDown", 503, 1, id="503"),
+        pytest.param("ConditionalRequestConflict", 409, 1, id="409"),
+        pytest.param("NoSuchKey", 500, 1, id="not-found-500"),
+        # The client answers this code with the bare ETag, so one attempt sends two deletes.
+        pytest.param("PreconditionFailed", 500, 2, id="precondition-500"),
+    ],
 )
 def test_s3_release_lock_retries_transient_delete_failure(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str, status: int, failing: int
 ) -> None:
     """A transient delete error must be retried, not swallowed after one try.
 
     An undeleted lock blocks every peer until `LOCK_TTL` expires, so the holder
     is the only party that can still fix it. A 409 is a concurrent write racing the
-    delete, not a changed version: the lock is still ours, so it is retried too.
+    delete, not a changed version: the lock is still ours, so it is retried too. A 5xx says
+    nothing about the lock, whatever its code.
     """
     monkeypatch.setattr(lock_mod, "LOCK_RELEASE_SLEEP_S", 0.0)
 
@@ -525,14 +533,14 @@ def test_s3_release_lock_retries_transient_delete_failure(
 
     def flaky_delete(**kwargs: Any) -> Any:
         attempts.append(1)
-        if len(attempts) == 1:
+        if len(attempts) <= failing:
             raise client_error(code, status)
         return real_delete(**kwargs)
 
     with patch.object(client, "delete_object", side_effect=flaky_delete):
         _release(_lock(storage), etag, owner="me")
 
-    assert len(attempts) == 2
+    assert len(attempts) == failing + 1
     assert not storage.exists(LOCK_FILENAME)
 
 
@@ -1329,6 +1337,9 @@ def test_s3_lock_takeovers_that_never_land_leave_no_write_unread(
             client_error("AccessDenied", 403, "GetObject"), False, 1, "read", id="read-refused"
         ),
         pytest.param(
+            client_error("AccessDenied", 500, "GetObject"), False, 3, "acquire", id="denied-500"
+        ),
+        pytest.param(
             client_error("SlowDown", 503, "GetObject"), True, 1, "acquire", id="past-deadline"
         ),
     ],
@@ -1552,6 +1563,25 @@ def test_s3_lock_read_back_cap_spans_the_acquire(
     ):
         pass  # pragma: no cover - the third lost write exhausts the reads
     assert put.call_count == 5
+
+
+@pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])
+def test_s3_lock_5xx_with_a_lost_race_code_holds_back_the_next_write(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """The status decides, not the code: the write may have landed, so its reads are bounded."""
+    _time_out_when(monkeypatch, lambda: False)
+    client = storage._s3_client._client
+    failed = client_error(code, 500, "PutObject")
+    with (
+        patch.object(client, "put_object", side_effect=failed) as put,
+        patch.object(client, "get_object", side_effect=client_error("SlowDown", 503)) as get,
+        pytest.raises(StorageException, match="Failed to acquire history lock") as raised,
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the write never settles
+    assert raised.value.__cause__ is failed
+    assert (put.call_count, get.call_count) == (1, 3)
 
 
 def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> None:

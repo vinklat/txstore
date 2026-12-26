@@ -314,6 +314,16 @@ def _etag_or_drop(lock: _LockObject, etag: str) -> str:
     return _require_etag(lock, etag)
 
 
+def _server_failed(exc: ClientError) -> bool:
+    """Return True if *exc* carries a 5xx, which settles nothing for the lock, whatever its code.
+
+    The shared classifiers match the code under any status, which suits copies: botocore reports an
+    error embedded in a 200 response as a 500, code kept.
+    """
+    _, http = s3_code_and_status(exc)
+    return http is not None and http >= 500
+
+
 def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     """Return True if a conditional write lost the race for the lock.
 
@@ -323,7 +333,7 @@ def _conditional_write_lost(exc: ClientError, *, take_over: bool) -> bool:
     writes only to an absent key, so a 404 there cannot be a lost race; it points at a wrong
     bucket or endpoint and raises at once instead of retrying until the acquire timeout.
     """
-    return (
+    return not _server_failed(exc) and (
         is_s3_precondition_failed(exc)
         or is_s3_conditional_conflict(exc)
         or (take_over and is_s3_not_found(exc))
@@ -451,7 +461,12 @@ def _read_back(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> _Read
         state = _read_state(lock)
     except StorageException as exc:
         # `s3_errors` chains the boto3 failure, so the cause carries the status.
-        if is_s3_access_denied(exc.__cause__):
+        cause = exc.__cause__
+        if (
+            isinstance(cause, ClientError)
+            and is_s3_access_denied(cause)
+            and not _server_failed(cause)
+        ):
             raise
         acquire_log.read_failed(exc)
         return None
@@ -481,6 +496,8 @@ def _delete(lock: _LockObject, etag: str) -> bool:
         try:
             lock.client.object_delete_if_match(lock.bucket, lock.key, etag)
         except ClientError as exc:
+            if _server_failed(exc):
+                raise
             if is_s3_not_found(exc):
                 return False
             if is_s3_precondition_failed(exc):

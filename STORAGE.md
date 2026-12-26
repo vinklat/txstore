@@ -387,24 +387,32 @@ non-conforming endpoint → the table below.
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other error code, or a connection failure → `StorageException`. |
+| Pass | Each pass writes at most once, then reads the lock once unless that write won or aborted the acquire, so a write that lost a race or whose response was lost is read back before the acquire gives up, even past the acquire timeout. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 3xx or 4xx → `StorageException`. A 5xx is never a refusal, whatever its error code. |
+| Lost write response | A write that fails without a refusal, such as in transport or with a 5xx, may have landed, so no other write is sent until a read succeeds; a read that finds no own body lets the acquire retry. |
+| Lost write warning | Each lost write response is logged as a warning. |
+| Read-back cap | The third read of an acquire that follows a lost write response and finds no own body → `StorageException` with the write's failure, or the acquire timeout once that has passed. |
+| Late take-over | A pass past the acquire timeout that finds a breakable lock, and did not itself try a take-over, is followed by one that does, unless the read-back cap ends the acquire. |
+| Unread write | An acquire that gives up before any read succeeded after a lost write response or a lost race logs a warning naming the key that may be left. |
+| Interrupted acquire | An interrupt, such as `KeyboardInterrupt`, during a lock write, or before a read succeeds after a lost write response or a lost race, propagates after the same warning. |
+| Interrupted release | An interrupt during the release propagates after the same warning; the lock may be left to its TTL. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
 | Refused take-over | Logged as a warning once per acquire. |
-| Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a retried write whose first attempt committed is refused on replay. |
+| Own body | Each acquire writes a fresh owner id; a body carrying it is held, not waited on, since a write can land while its response is lost. |
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
-| Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
-| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
+| Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write; a 5xx does not, whatever its error code. |
+| Read failure | Any other read failure, a 5xx with a not-found code included, keeps waiting, up to the acquire timeout or the read-back cap, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
-| Timeout cause | The acquire timeout names the last failed read and the last refused take-over that no later read retired. |
-| Timeout chain | The acquire timeout chains from the more recent of the failures it names. |
+| Timeout cause | The acquire timeout names the lost write response its last read followed, and the last failed read and the last refused take-over that no later read retired. |
+| Timeout chain | The acquire timeout chains from the most recent of the failures it names. |
 | Retired read failure | A successful read retires a failed read. |
 | Retired refusal | A read finding the lock absent or live retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Write without ETag | → `StorageException`; the lock body is already written, so it is deleted best-effort before the failure surfaces rather than left to block peers. |
-| Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |
+| Release | `delete_object` with `IfMatch` on the ETag the holder acquired; a changed version or an absent object is left alone. A failing delete, any 5xx included, is tried 3 times, 0.5 s apart, before the lock is left to its TTL. |
 
 | Non-conforming endpoint | Effect |
 | -- | -- |
@@ -427,6 +435,7 @@ non-conforming endpoint → the table below.
 | Scope | The `IfMatch` requests of [Locking](#locking) and [S3 metadata rewrites](#s3-metadata-rewrites). |
 | ETag form | A request refused with 412 against a quoted ETag other than `""` or `"*"` is retried once with the ETag unquoted, which Ceph RGW requires; both name the same version. |
 | Malformed unquoted ETag | A 400 `InvalidArgument` on the ETag-form retry, as s3s-based servers answer, keeps the 412. |
+| Server error | A 5xx to either ETag form is raised, whatever its error code: it is neither retried in the other form nor replaced by the 412. |
 | Endpoint | Every request in scope needs an endpoint that matches or rejects an unquoted `IfMatch` as well as a quoted one. |
 | Ignored unquoted ETag | An endpoint that ignores an unquoted `IfMatch`, instead of matching or rejecting it, makes the ETag-form retry unconditional, so the request can overwrite a peer's write. |
 | Ignored condition | An endpoint that ignores a condition a request in scope carries, in either ETag form, drops that guard, so the request writes or deletes regardless → [ROADMAP.md](ROADMAP.md#known-deviations). |

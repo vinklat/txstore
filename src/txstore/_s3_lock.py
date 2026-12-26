@@ -512,8 +512,9 @@ def _release(lock: _LockObject, etag: str, owner: str) -> None:
                 time.sleep(LOCK_RELEASE_SLEEP_S)
                 continue
             logger.exception(
-                "Failed to release S3 history lock %s after %d attempts; writers on this root "
-                "stay blocked until the lock expires -- or delete %s to recover sooner",
+                "Failed to release S3 history lock %s after %d attempts; if it is still there, "
+                "writers on this root stay blocked until the lock expires -- or, once no writer "
+                "is running, delete %s to recover sooner",
                 lock.key,
                 LOCK_RELEASE_ATTEMPTS,
                 lock.key,

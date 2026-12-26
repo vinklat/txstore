@@ -545,7 +545,7 @@ def test_s3_release_lock_gives_up_after_all_attempts(
         _release(_lock(storage), '"deadbeef"', owner="me")
 
     assert delete.call_count == 3
-    assert LOCK_FILENAME in caplog.text
+    assert f"once no writer is running, delete {LOCK_FILENAME}" in caplog.messages[-1]
 
 
 def test_s3_lock_connection_error_is_mapped_to_storage_exception(storage: StorageS3) -> None:

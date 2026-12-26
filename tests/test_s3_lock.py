@@ -244,7 +244,7 @@ def test_s3_lock_corrupt_body_is_breakable(
 
 
 def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A valid body whose `expires_at` has passed is taken over by a waiter.
 
@@ -259,6 +259,7 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
         assert body["owner"] != "ghost"
         ttl = datetime.fromisoformat(str(body["expires_at"])) - datetime.now(UTC)
         assert timedelta(hours=11, minutes=59) < ttl <= timedelta(hours=12)
+    assert f"Broke stale S3 history lock {LOCK_FILENAME}" in caplog.text
     assert not storage.exists(LOCK_FILENAME)
 
 
@@ -848,8 +849,10 @@ def test_s3_lock_release_retries_after_a_503_bare_retry(
     assert not storage.exists(LOCK_FILENAME)
 
 
-def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
-    """A 403 on the take-over is no lost race: the acquire raises at once."""
+def test_s3_lock_takeover_denied_aborts_the_acquire(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 403 on the take-over is no lost race: the acquire raises at once, warning of no lock."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
     denied = client_error("AccessDenied", 403)
@@ -865,6 +868,7 @@ def test_s3_lock_takeover_denied_aborts_the_acquire(storage: StorageS3) -> None:
     assert not isinstance(raised.value, StorageLockTimeoutException)
     assert raised.value.__cause__ is denied
     assert _take_over_puts(put) == 1
+    assert "Cannot tell" not in caplog.text
 
 
 def test_s3_lock_takeover_of_a_vanished_lock_retries(storage: StorageS3) -> None:
@@ -1274,6 +1278,7 @@ def test_s3_lock_writes_that_never_land_raise_their_own_error(
     assert type(failure) is StorageException
     assert failure.__cause__ is down
     assert (put.call_count, get.call_count) == (tries, tries)
+    assert sum("may have landed" in m for m in caplog.messages) == tries
     assert "Cannot tell" not in caplog.text
     assert storage.exists(LOCK_FILENAME) is peer
     if peer:
@@ -1410,11 +1415,17 @@ def test_s3_lock_landed_takeover_refused_at_the_deadline_is_read_back(
 
 
 @pytest.mark.parametrize(
-    "last_error",
+    ("last_error", "message"),
     [
-        pytest.param(client_error("SlowDown", 503, "GetObject"), id="read-fails"),
-        pytest.param(client_error("AccessDenied", 403, "GetObject"), id="read-refused"),
-        pytest.param(client_error("AccessDenied", 403, "PutObject"), id="create-refused"),
+        pytest.param(client_error("SlowDown", 503, "GetObject"), "^Timed out", id="read-fails"),
+        pytest.param(
+            client_error("AccessDenied", 403, "GetObject"), "^Failed to read", id="read-refused"
+        ),
+        pytest.param(
+            client_error("AccessDenied", 403, "PutObject"),
+            "^Failed to acquire",
+            id="create-refused",
+        ),
     ],
 )
 def test_s3_lock_refused_takeover_is_warned_of_until_a_read_succeeds(
@@ -1422,6 +1433,7 @@ def test_s3_lock_refused_takeover_is_warned_of_until_a_read_succeeds(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     last_error: ClientError,
+    message: str,
 ) -> None:
     """A landed take-over answered 412 still warns when a create follows it, however that ends."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
@@ -1442,7 +1454,7 @@ def test_s3_lock_refused_takeover_is_warned_of_until_a_read_succeeds(
         ) as get,
     ):
         _time_out_when(monkeypatch, lambda: get.call_count == 3)
-        with pytest.raises(StorageException), history_lock(storage):
+        with pytest.raises(StorageException, match=message), history_lock(storage):
             pass  # pragma: no cover - the landed take-over cannot be read back
 
     # A create, the take-over with each ETag form, and the create that follows.
@@ -1556,17 +1568,21 @@ def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> Non
     assert get.call_count == 0
 
 
-def test_s3_lock_refused_write_is_not_read_back(storage: StorageS3) -> None:
-    """A 4xx is a definite refusal: nothing landed, so the acquire raises without a read."""
+@pytest.mark.parametrize(("code", "status"), [("PermanentRedirect", 301), ("AccessDenied", 403)])
+def test_s3_lock_refused_write_is_not_read_back(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture, code: str, status: int
+) -> None:
+    """A 3xx or 4xx is a definite refusal: nothing landed, so no read and no warning of a lock."""
     client = storage._s3_client._client
     with (
-        patch.object(client, "put_object", side_effect=client_error("AccessDenied", 403)),
+        patch.object(client, "put_object", side_effect=client_error(code, status)),
         patch.object(client, "get_object", side_effect=client.get_object) as get,
         pytest.raises(StorageException, match="Failed to acquire history lock"),
         history_lock(storage),
     ):
         pass  # pragma: no cover - the create is refused
     assert get.call_count == 0
+    assert "Cannot tell" not in caplog.text
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit], ids=["ctrl-c", "exit"])
@@ -1622,21 +1638,23 @@ def test_s3_lock_interrupted_wait_for_a_peer_does_not_warn(
     assert "Cannot tell" not in caplog.text
 
 
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit], ids=["ctrl-c", "exit"])
 @pytest.mark.parametrize("step", ["delete", "retry-sleep"])
 def test_s3_lock_interrupted_release_names_the_key(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     step: str,
+    interrupt: type[BaseException],
 ) -> None:
     """A release interrupted in its delete or between two of them warns of the key."""
-    error = KeyboardInterrupt() if step == "delete" else client_error("SlowDown", 503, "Delete")
-    _time_out_when(monkeypatch, lambda: False, sleep=Mock(side_effect=KeyboardInterrupt))
+    error = interrupt() if step == "delete" else client_error("SlowDown", 503, "Delete")
+    _time_out_when(monkeypatch, lambda: False, sleep=Mock(side_effect=interrupt))
     client = storage._s3_client._client
     with (
         patch.object(client, "delete_object", side_effect=error),
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
-        pytest.raises(KeyboardInterrupt),
+        pytest.raises(interrupt),
         history_lock(storage),
     ):
         pass

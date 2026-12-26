@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, tzinfo
 from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
@@ -74,7 +74,7 @@ def _no_lost_race(exc: ClientError) -> None:
     pytest.fail(f"take-over unexpectedly lost the race: {exc}")
 
 
-def _land_then_fail(real: Callable[..., Any], condition: str, error: Exception) -> Any:
+def _land_then_fail(real: Callable[..., Any], condition: str, error: BaseException) -> Any:
     """Wrap ``put_object`` to commit the first *condition* write, then raise *error*."""
     landed = {"done": False}
 
@@ -1566,3 +1566,97 @@ def test_s3_lock_refused_write_is_not_read_back(storage: StorageS3) -> None:
     ):
         pass  # pragma: no cover - the create is refused
     assert get.call_count == 0
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit], ids=["ctrl-c", "exit"])
+@pytest.mark.parametrize("step", ["create", "take-over", "read-back", "sleep"])
+def test_s3_lock_interrupted_acquire_names_a_lock_it_may_leave(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+    interrupt: type[BaseException],
+) -> None:
+    """An interrupt before a landed write is read back propagates after a warning of the key."""
+    condition = "IfMatch" if step == "take-over" else "IfNoneMatch"
+    if step == "take-over":
+        storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    lost = EndpointConnectionError(endpoint_url=storage.endpoint)
+    stop = interrupt()
+    put = _land_then_fail(
+        client.put_object, condition, stop if step in ("create", "take-over") else lost
+    )
+    read_error = {"read-back": stop, "sleep": lost}.get(step)
+    sleep = Mock(side_effect=stop)
+    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    with (
+        patch.object(client, "put_object", side_effect=put),
+        patch.object(client, "get_object", side_effect=read_error or client.get_object),
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        pytest.raises(interrupt) as raised,
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the acquire is interrupted
+
+    assert raised.value is stop
+    assert sleep.called is (step == "sleep")
+    assert storage.exists(LOCK_FILENAME)
+    (warning,) = [m for m in caplog.messages if "Cannot tell" in m]
+    assert f"delete {LOCK_FILENAME}" in warning
+
+
+def test_s3_lock_interrupted_wait_for_a_peer_does_not_warn(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every write was refused and read back, so nothing of this acquire can be left."""
+    assert _try_write(_lock(storage), owner="peer") is not None
+    sleep = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        pytest.raises(KeyboardInterrupt),
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the peer holds the lock
+    assert "Cannot tell" not in caplog.text
+
+
+@pytest.mark.parametrize("step", ["delete", "retry-sleep"])
+def test_s3_lock_interrupted_release_names_the_key(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+) -> None:
+    """A release interrupted in its delete or between two of them warns of the key."""
+    error = KeyboardInterrupt() if step == "delete" else client_error("SlowDown", 503, "Delete")
+    monkeypatch.setattr(
+        lock_mod,
+        "time",
+        SimpleNamespace(monotonic=lambda: 0.0, sleep=Mock(side_effect=KeyboardInterrupt)),
+    )
+    client = storage._s3_client._client
+    with (
+        patch.object(client, "delete_object", side_effect=error),
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        pytest.raises(KeyboardInterrupt),
+        history_lock(storage),
+    ):
+        pass
+    assert storage.exists(LOCK_FILENAME)
+    assert f"delete {LOCK_FILENAME}" in caplog.text
+
+
+def test_s3_lock_interrupted_acquired_log_releases(storage: StorageS3) -> None:
+    def debug(msg: str, *args: object) -> None:
+        if msg.startswith("Acquired"):
+            raise KeyboardInterrupt
+
+    with (
+        patch.object(lock_mod.logger, "debug", side_effect=debug),
+        pytest.raises(KeyboardInterrupt),
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover
+    assert not storage.exists(LOCK_FILENAME)

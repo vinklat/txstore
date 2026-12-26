@@ -394,6 +394,8 @@ non-conforming endpoint → the table below.
 | Read-back cap | The third read of an acquire that follows a lost write response and finds no own body → `StorageException` with the write's failure, or the acquire timeout once that has passed. |
 | Late take-over | A pass past the acquire timeout that finds a breakable lock, and did not itself try a take-over, is followed by one that does, unless the read-back cap ends the acquire. |
 | Unread write | An acquire that gives up before any read succeeded after a lost write response or a refused take-over logs a warning naming the key that may be left. |
+| Interrupted acquire | An interrupt, such as `KeyboardInterrupt`, during a lock write, or before a read succeeds after a lost write response or a refused take-over, propagates after the same warning. |
+| Interrupted release | An interrupt during the release propagates after the same warning; the lock may be left to its TTL. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |

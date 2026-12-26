@@ -72,6 +72,7 @@ not copied here.
 | History lock lost response | On `s3`, a create and a take-over that landed but failed in transport or with a 5xx held and released; one landing after its first read back held; one that did not land retried, then raising its own failure, or the timeout past the deadline, with a peer's lock untouched. |
 | History lock deadline | On `s3`, a take-over refused at the deadline read back, or warned of when no read succeeds; a stale lock first seen past it taken over. |
 | History lock read-back bounds | On `s3`, reads back after a lost response bounded; a 4xx and a write without an ETag not read back. |
+| History lock interrupt | On `s3`, `KeyboardInterrupt` in the create, take-over, read back, or retry sleep after a lost response, or in the release, warned of with the key; one while waiting on a peer not warned of; one right after the acquire releasing the lock. |
 | History lock nesting | Every lock taker refused, not left waiting, inside an active transaction, begun by hand or by `maybe_transaction`, and on an `fs` root the thread already locked through another instance, symlink, or case alias. |
 | History retention | Age expiry with the keep-count floor by id; a record exactly at the age limit kept; a young record sharing an expired record's id kept; a malformed history fails before any delete; a committed write never fails. |
 | History reclaim | Expired footmarks reclaimed from the commit's own listing with the removed paths reported; dry run reports the same paths; a footmark matched only on its exact `.<token>` tail. |

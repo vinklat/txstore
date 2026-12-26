@@ -181,11 +181,15 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
     owner = str(uuid.uuid4())
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
     etag = _acquire(lock, owner, deadline, _AcquireLog(key))
-    logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
     try:
+        logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
         yield
     finally:
-        _release(lock, etag, owner)
+        try:
+            _release(lock, etag, owner)
+        except BaseException:  # only an interrupt: `_release` logs its own failures
+            _warn_left_behind(lock)
+            raise
 
 
 def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _AcquireLog) -> str:
@@ -207,63 +211,63 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
     unread: StorageException | None = None  # failure of a write that may have landed
     may_be_left = False  # a write that may have landed awaits its first successful read
     settle_reads = 0
-    while True:
-        if unread is None:
-            on_lost = partial(acquire_log.take_over_refused, target) if target else None
-            try:
-                etag = _try_write(lock, owner, if_match=target, on_lost=on_lost)
-            except StorageException as exc:
-                if not _write_may_have_landed(exc.__cause__):
-                    if may_be_left:
-                        _warn_left_behind(lock)
-                    raise
-                unread = exc
-                logger.warning(
-                    "Write of S3 history lock %s may have landed (will read it back): %s",
-                    lock.key,
-                    exc,
-                )
-            else:
-                if etag is not None:
-                    return etag
-        if unread is not None:
-            settle_reads += 1
-        # A refused take-over may have landed too: its replay is refused by our own body.
-        if unread is not None or target is not None:
-            may_be_left = True
-        try:
+    try:
+        while True:
+            if unread is None:
+                on_lost = partial(acquire_log.take_over_refused, target) if target else None
+                earlier_left, may_be_left = may_be_left, True  # in flight: an interrupt hides it
+                try:
+                    etag = _try_write(lock, owner, if_match=target, on_lost=on_lost)
+                except StorageException as exc:
+                    if not _write_may_have_landed(exc.__cause__):
+                        may_be_left = earlier_left
+                        raise
+                    unread = exc
+                    logger.warning(
+                        "Write of S3 history lock %s may have landed (will read it back): %s",
+                        lock.key,
+                        exc,
+                    )
+                else:
+                    if etag is not None:
+                        return etag
+                    # A refused take-over may have landed too: our own body refuses its replay.
+                    may_be_left = earlier_left or target is not None
+            if unread is not None:
+                settle_reads += 1
             seen = _read_back(lock, owner, acquire_log)
-        except StorageException:
-            if may_be_left:
-                _warn_left_behind(lock)
-            raise
-        if seen is not None and seen.held is not None:
-            return seen.held
-        # Tried at once, and even past the deadline: otherwise an endpoint slow enough to spend the
-        # whole timeout on one pass would never clear a stale lock.
-        take_over_next = seen is not None and seen.breakable is not None and target is None
-        capped = unread is not None and settle_reads >= LOCK_SETTLE_READS
-        timed_out = time.monotonic() >= deadline
-        if capped or (timed_out and not take_over_next):
-            if seen is None and may_be_left:
-                _warn_left_behind(lock)
-            if unread is not None and not timed_out:
-                raise unread
-            timeout = acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S, lost_write=unread)
-            # A successful read leaves only a refusal on record, which is older than *unread*.
-            newest = acquire_log.last_failure if seen is None or unread is None else unread
-            raise timeout from newest
-        target = None
-        if seen is not None:
-            unread, target, may_be_left = None, seen.breakable, False
-        if not take_over_next:
-            time.sleep(LOCK_RETRY_SLEEP_S)
+            if seen is not None:
+                if seen.held is not None:
+                    return seen.held
+                may_be_left = False
+            # Tried at once, and even past the deadline: otherwise an endpoint slow enough to spend
+            # the whole timeout on one pass would never clear a stale lock.
+            take_over_next = seen is not None and seen.breakable is not None and target is None
+            capped = unread is not None and settle_reads >= LOCK_SETTLE_READS
+            timed_out = time.monotonic() >= deadline
+            if capped or (timed_out and not take_over_next):
+                if unread is not None and not timed_out:
+                    raise unread
+                timeout = acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S, lost_write=unread)
+                # A successful read leaves only a refusal on record, which is older than *unread*.
+                newest = acquire_log.last_failure if seen is None or unread is None else unread
+                raise timeout from newest
+            target = None
+            if seen is not None:
+                unread, target = None, seen.breakable
+            if not take_over_next:
+                time.sleep(LOCK_RETRY_SLEEP_S)
+    except BaseException:
+        # Interrupts included: no later step names the key.
+        if may_be_left:
+            _warn_left_behind(lock)
+        raise
 
 
 def _warn_left_behind(lock: _LockObject) -> None:
-    """Name the key of a lock write that may have landed and was never read back."""
+    """Name the key of a lock body that an unread write or an interrupted release may leave."""
     logger.warning(
-        "Cannot tell whether a failed write left S3 history lock %s behind; if it did, "
+        "Cannot tell whether S3 history lock %s was left behind; if it was, "
         "writers on this root stay blocked until the lock expires -- or, once no writer "
         "is running, delete %s to recover sooner",
         lock.key,

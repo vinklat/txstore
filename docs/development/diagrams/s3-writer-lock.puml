@@ -5,7 +5,7 @@ participant S3Client
 database Backend
 
 StorageS3 -> Lock : _obj_lock() → s3_lock(client, bucket, key, _reserved_acl())
-loop until acquired or the acquire timeout
+loop until acquired, or past the acquire timeout with no late take-over left to try
   alt last read found a body corrupt or past TTL
     Lock -> S3Client : object_put_conditional(body {owner, expires_at}, if_match=etag)
     S3Client -> Backend : PutObject IfMatch=<ETag>
@@ -23,12 +23,12 @@ loop until acquired or the acquire timeout
       Lock -> StorageS3 : StorageException (acquire aborted)
     else body carries this acquire's owner id
       Lock -> Lock : held: the write landed, its response was lost
-    else third read back of a failed write, before the acquire timeout
+    else third read of this acquire after a lost write response, before the acquire timeout
       Lock -> StorageS3 : StorageException (the write's failure)
     end
   end
 end
-alt acquire timeout passed
+alt not acquired by the acquire timeout, nor by a late take-over
   Lock -> StorageS3 : StorageLockTimeoutException(key)
 else acquired
   StorageS3 -> StorageS3 : critical section

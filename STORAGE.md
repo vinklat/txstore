@@ -387,12 +387,13 @@ non-conforming endpoint → the table below.
 
 | S3 lock step | Behavior |
 | -- | -- |
-| Pass | Each pass writes at most once, then reads the lock once, so a write that did not acquire is read back before the acquire gives up, even past the acquire timeout. |
+| Pass | Each pass writes at most once, then reads the lock once, so a write that lost a race or whose response was lost is read back before the acquire gives up, even past the acquire timeout. |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 3xx or 4xx → `StorageException`. |
-| Lost write response | A write that fails without a refusal, such as in transport or with a 5xx, may have landed, so it is logged as a warning and no other write is sent until a read succeeds: an own body is held, as below; otherwise the acquire retries. |
+| Lost write response | A write that fails without a refusal, such as in transport or with a 5xx, may have landed, so no other write is sent until a read succeeds; a read that finds no own body lets the acquire retry. |
+| Lost write warning | Each lost write response is logged as a warning. |
 | Read-back cap | The third read of an acquire that follows a lost write response and finds no own body → `StorageException` with the write's failure, or the acquire timeout once that has passed. |
 | Late take-over | A pass past the acquire timeout that finds a breakable lock, and did not itself try a take-over, is followed by one that does, unless the read-back cap ends the acquire. |
-| Unread write | An acquire that gives up before any read succeeded after a lost write response, or whose last read fails after a refused take-over, logs a warning naming the key that may be left. |
+| Unread write | An acquire that gives up before any read succeeded after a lost write response or a refused take-over logs a warning naming the key that may be left. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |
@@ -401,10 +402,10 @@ non-conforming endpoint → the table below.
 | Expiry | Only a successful read of a missing, corrupt, or past-TTL body is breakable. |
 | Stamp cap | An `expires_at` more than two TTLs ahead of the breaker's clock is corrupt, so a far-future body blocks peers for at most that long. |
 | Read refused | A 403 on the read aborts the acquire → `StorageException`, as for a refused write. |
-| Read failure | Any other read failure keeps waiting, logged as a warning once per acquire. |
+| Read failure | Any other read failure keeps waiting, up to the acquire timeout or the read-back cap, logged as a warning once per acquire. |
 | Timeout key | The acquire timeout's `StorageLockTimeoutException.key` holds the lock object's S3 key under the storage prefix. |
 | Timeout cause | The acquire timeout names the lost write response its last read followed, and the last failed read and the last refused take-over that no later read retired. |
-| Timeout chain | The acquire timeout chains from the more recent of the failures it names. |
+| Timeout chain | The acquire timeout chains from the most recent of the failures it names. |
 | Retired read failure | A successful read retires a failed read. |
 | Retired refusal | A read finding the lock absent or live retires a refused take-over, which lost a race. |
 | Clocks | The holder stamps `expires_at` from its UTC clock and the breaker judges it by its own → [ROADMAP.md](ROADMAP.md#known-deviations). |

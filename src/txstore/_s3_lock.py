@@ -205,6 +205,7 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
     """
     target: str | None = None  # ETag the next write takes the lock over against
     unread: StorageException | None = None  # failure of a write that may have landed
+    may_be_left = False  # a write that may have landed awaits its first successful read
     settle_reads = 0
     while True:
         if unread is None:
@@ -213,6 +214,8 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
                 etag = _try_write(lock, owner, if_match=target, on_lost=on_lost)
             except StorageException as exc:
                 if not _write_may_have_landed(exc.__cause__):
+                    if may_be_left:
+                        _warn_left_behind(lock)
                     raise
                 unread = exc
                 logger.warning(
@@ -226,7 +229,8 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
         if unread is not None:
             settle_reads += 1
         # A refused take-over may have landed too: its replay is refused by our own body.
-        may_be_left = unread is not None or target is not None
+        if unread is not None or target is not None:
+            may_be_left = True
         try:
             seen = _read_back(lock, owner, acquire_log)
         except StorageException:
@@ -251,7 +255,7 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
             raise timeout from newest
         target = None
         if seen is not None:
-            unread, target = None, seen.breakable
+            unread, target, may_be_left = None, seen.breakable, False
         if not take_over_next:
             time.sleep(LOCK_RETRY_SLEEP_S)
 

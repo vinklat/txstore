@@ -1402,6 +1402,48 @@ def test_s3_lock_landed_takeover_refused_at_the_deadline_is_read_back(
     assert storage.exists(LOCK_FILENAME) is (read_error is not None)
 
 
+@pytest.mark.parametrize(
+    "last_error",
+    [
+        pytest.param(client_error("SlowDown", 503, "GetObject"), id="read-fails"),
+        pytest.param(client_error("AccessDenied", 403, "GetObject"), id="read-refused"),
+        pytest.param(client_error("AccessDenied", 403, "PutObject"), id="create-refused"),
+    ],
+)
+def test_s3_lock_refused_takeover_is_warned_of_until_a_read_succeeds(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    last_error: ClientError,
+) -> None:
+    """A landed take-over answered 412 still warns when a create follows it, however that ends."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    refused = client_error("PreconditionFailed", 412, "PutObject")
+    land = _land_then_fail(client.put_object, "IfMatch", refused)
+    down = client_error("SlowDown", 503, "GetObject")
+
+    def put(**kwargs: Any) -> Any:
+        if puts.call_count == 4 and last_error.operation_name == "PutObject":
+            raise last_error
+        return land(**kwargs)
+
+    with (
+        patch.object(client, "put_object", side_effect=put) as puts,
+        patch.object(
+            client, "get_object", wraps=client.get_object, side_effect=[DEFAULT, down, last_error]
+        ) as get,
+    ):
+        _time_out_when(monkeypatch, lambda: get.call_count == 3)
+        with pytest.raises(StorageException), history_lock(storage):
+            pass  # pragma: no cover - the landed take-over cannot be read back
+
+    # A create, the take-over with each ETag form, and the create that follows.
+    assert puts.call_count == 4
+    assert "IfNoneMatch" in puts.call_args.kwargs
+    assert "Cannot tell" in caplog.text
+
+
 @pytest.mark.parametrize("lost", [False, True], ids=["create-refused", "create-lost"])
 def test_s3_lock_stale_lock_first_seen_past_the_deadline_is_taken_over(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, lost: bool

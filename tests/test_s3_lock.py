@@ -16,10 +16,10 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, tzinfo
 from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from helpers.backends import backend_unavailable
 from helpers.s3 import (
     bare_if_match_only,
@@ -1065,6 +1065,7 @@ def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixtur
 
 _LOST_RESPONSES = [
     pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="transport"),
+    pytest.param(ConnectionResetError("reset"), id="os-error"),
     pytest.param(client_error("InternalError", 500, "PutObject"), id="500"),
     pytest.param(client_error("SlowDown", 503, "PutObject"), id="503"),
     pytest.param(client_error("InternalError", op="PutObject"), id="no-status"),
@@ -1208,7 +1209,7 @@ def test_s3_lock_retries_a_write_that_did_not_land(
     assert not storage.exists(LOCK_FILENAME)
 
 
-@pytest.mark.parametrize("later", ["past-deadline", "creates-refused"])
+@pytest.mark.parametrize("later", ["past-deadline", "creates-refused", "create-lost-first"])
 def test_s3_lock_lost_takeover_is_read_back_whatever_follows(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch, later: str
 ) -> None:
@@ -1221,13 +1222,15 @@ def test_s3_lock_lost_takeover_is_read_back_whatever_follows(
     def put(**kwargs: Any) -> Any:
         if landed:
             raise client_error("AccessDenied", 403, "PutObject")
+        if later == "create-lost-first" and "IfNoneMatch" in kwargs:
+            raise ReadTimeoutError(endpoint_url=storage.endpoint)
         resp = real_put(**kwargs)
         if "IfMatch" in kwargs:
             landed.append(kwargs["IfMatch"])
             raise EndpointConnectionError(endpoint_url=storage.endpoint)
         return resp
 
-    _time_out_when(monkeypatch, lambda: later == "past-deadline" and bool(landed))
+    _time_out_when(monkeypatch, lambda: later != "creates-refused" and bool(landed))
     with patch.object(client, "put_object", side_effect=put), history_lock(storage):
         assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
     assert landed
@@ -1255,9 +1258,7 @@ def test_s3_lock_writes_that_never_land_raise_their_own_error(
         assert _try_write(_lock(storage), owner="peer") is not None
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
-    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
-    if timed_out:
-        monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.0)
+    _time_out_when(monkeypatch, lambda: timed_out)
     with (
         patch.object(client, "put_object", side_effect=down) as put,
         patch.object(client, "get_object", side_effect=client.get_object) as get,
@@ -1283,7 +1284,7 @@ def test_s3_lock_writes_that_never_land_raise_their_own_error(
 
 
 def test_s3_lock_takeovers_that_never_land_leave_no_write_unread(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The last read back starts no take-over, so the expired body stays as it was."""
     storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
@@ -1308,6 +1309,8 @@ def test_s3_lock_takeovers_that_never_land_leave_no_write_unread(
         pass  # pragma: no cover - every take-over fails
 
     assert raised.value.__cause__ is down
+    # Every failed take-over was read back, though each read found a breakable lock.
+    assert "Cannot tell" not in caplog.text
     # The first read finds the expired lock; the other three each follow a failed take-over.
     assert _take_over_puts(put) == 3
     assert get.call_count == 4
@@ -1338,9 +1341,7 @@ def test_s3_lock_landed_write_never_read_back_names_the_key(
     message: str,
 ) -> None:
     """Failed reads back are bounded, and a warning names the key that may be left."""
-    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
-    if timed_out:
-        monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.0)
+    _time_out_when(monkeypatch, lambda: timed_out)
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
     put = _land_then_fail(client.put_object, "IfNoneMatch", down)
@@ -1456,6 +1457,50 @@ def test_s3_lock_timeout_chains_from_a_lost_write_over_an_older_refusal(
     assert "last take-over refused: 409 ConditionalRequestConflict" in str(raised.value)
     assert raised.value.__cause__ is not None
     assert raised.value.__cause__.__cause__ is lost
+
+
+def test_s3_lock_adopts_a_landed_write_on_the_last_read_back(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last read back starts no take-over but still holds an own body it finds."""
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
+    client = storage._s3_client._client
+    lost = ReadTimeoutError(endpoint_url=storage.endpoint)
+    down = client_error("SlowDown", 503, "GetObject")
+    put = _land_then_fail(client.put_object, "IfNoneMatch", lost)
+    with (
+        patch.object(client, "put_object", side_effect=put),
+        patch.object(
+            client, "get_object", wraps=client.get_object, side_effect=[down, down, DEFAULT]
+        ) as get,
+        history_lock(storage),
+    ):
+        assert get.call_count == lock_mod.LOCK_SETTLE_READS
+    assert not storage.exists(LOCK_FILENAME)
+
+
+def test_s3_lock_read_back_cap_spans_the_acquire(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lost writes with a refused one between them still share one read-back budget."""
+    assert _try_write(_lock(storage), owner="peer") is not None
+    client = storage._s3_client._client
+    real_put = client.put_object
+    down = client_error("SlowDown", 503, "PutObject")
+
+    def lose_every_other(**kwargs: Any) -> Any:
+        if put.call_count % 2:
+            raise down
+        return real_put(**kwargs)
+
+    _time_out_when(monkeypatch, lambda: False)
+    with (
+        patch.object(client, "put_object", side_effect=lose_every_other) as put,
+        pytest.raises(StorageException, match="Failed to acquire history lock"),
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the third lost write exhausts the reads
+    assert put.call_count == 5
 
 
 def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> None:

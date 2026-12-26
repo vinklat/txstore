@@ -7,7 +7,6 @@ Planned releases, deferred work, and places the code does not yet meet a contrac
 
 | Version | Goal | Blocked by |
 | -- | -- | -- |
-| 0.1.7 | An S3 lock write ambiguous in transport meets the held-body rule → [STORAGE.md](STORAGE.md#locking) | — |
 | 0.2.0 | Debian package `python3-txstore` for forky | Upload path and deadline → [SETUP.md](SETUP.md#debian-package) |
 | 1.0.0 | Stable API: the façade frozen before the forky freeze, so forky ships an API maintained for the whole release | Backlog rows whose trigger names 1.0.0 |
 

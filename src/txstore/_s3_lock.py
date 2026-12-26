@@ -3,10 +3,9 @@
 `s3_lock` creates the lock object with ``IfNoneMatch=*``; a crashed holder is taken over after
 `LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
 step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A write
-that may have landed with its response lost is read back before anything else is written and,
-when it did land, held. The client
-retries a precondition refused against the quoted ETag once with the bare one, which some endpoints
-require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
+that may have landed with its response lost is read back before anything else is written and, when
+it did land, held. The client retries a precondition refused against the quoted ETag once with the
+bare one, which some endpoints require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
 
 from __future__ import annotations
@@ -399,9 +398,11 @@ def _read_state(lock: _LockObject) -> _LockState | None:
 def _write_may_have_landed(cause: BaseException | None) -> bool:
     """Return True if a lock write that failed with *cause* may still have been stored.
 
-    A transport failure or a 5xx says nothing about the write; a 4xx refuses it. A failure
-    before anything was sent, such as an invalid bucket name, counts as unknown too: it costs only
-    the reads that settle it. No cause is a response without an ETag, whose body was dropped.
+    A transport failure or a 5xx says nothing about the write; a 3xx or 4xx refuses it. A failure
+    before anything was sent, such as an invalid bucket name, counts as unknown too: the error does
+    not say whether an earlier attempt was sent, since botocore signs each one anew. It costs the
+    reads that settle it and warnings about a lock never written; the raised error names the cause.
+    No cause is a response without an ETag, whose body was dropped.
     """
     if isinstance(cause, ClientError):
         _, http = s3_code_and_status(cause)

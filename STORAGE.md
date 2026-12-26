@@ -388,8 +388,8 @@ non-conforming endpoint → the table below.
 | S3 lock step | Behavior |
 | -- | -- |
 | Pass | Each pass writes at most once, then reads the lock once, so a write that did not acquire is read back before the acquire gives up, even past the acquire timeout. |
-| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 4xx → `StorageException`. |
-| Lost write response | A write failing in transport or with a 5xx may have landed, so it is logged as a warning and no other write is sent until a read succeeds: an own body is held, as below; otherwise the acquire retries. |
+| Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 3xx or 4xx → `StorageException`. |
+| Lost write response | A write that fails without a refusal, such as in transport or with a 5xx, may have landed, so it is logged as a warning and no other write is sent until a read succeeds: an own body is held, as below; otherwise the acquire retries. |
 | Read-back cap | The third read of an acquire that follows a lost write response and finds no own body → `StorageException` with the write's failure, or the acquire timeout once that has passed. |
 | Late take-over | A pass past the acquire timeout that finds a breakable lock, and did not itself try a take-over, is followed by one that does, unless the read-back cap ends the acquire. |
 | Unread write | An acquire that gives up before any read succeeded after a lost write response, or whose last read fails after a refused take-over, logs a warning naming the key that may be left. |

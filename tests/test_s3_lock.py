@@ -74,6 +74,20 @@ def _no_lost_race(exc: ClientError) -> None:
     pytest.fail(f"take-over unexpectedly lost the race: {exc}")
 
 
+def _land_then_fail(real: Callable[..., Any], condition: str, error: Exception) -> Any:
+    """Wrap ``put_object`` to commit the first *condition* write, then raise *error*."""
+    landed = {"done": False}
+
+    def call(**kwargs: Any) -> Any:
+        resp = real(**kwargs)
+        if condition in kwargs and not landed["done"]:
+            landed["done"] = True
+            raise error
+        return resp
+
+    return call
+
+
 def test_lock_constants_match_the_contract() -> None:
     """Behaviour tests override these to run fast, so only this pins the STORAGE.md values."""
     assert lock_mod.LOCK_TTL == timedelta(hours=12)
@@ -298,21 +312,11 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
         storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
 
     client = storage._s3_client._client
-    real_put = client.put_object
-    replayed = {"done": False}
+    refused = client_error("PreconditionFailed", 412, "PutObject")
+    put = _land_then_fail(client.put_object, condition, refused)
+    with patch.object(client, "put_object", side_effect=put), history_lock(storage):
+        assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
 
-    def commit_then_refuse_replay(**kwargs: Any) -> dict[str, object]:
-        resp = real_put(**kwargs)  # passthrough of botocore kwargs
-        if condition in kwargs and not replayed["done"]:
-            replayed["done"] = True
-            raise client_error("PreconditionFailed", 412, "PutObject")
-        return dict(resp)
-
-    with patch.object(client, "put_object", side_effect=commit_then_refuse_replay):
-        with history_lock(storage):
-            assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
-
-    assert replayed["done"]
     assert "Adopted own S3 history lock" in caplog.text
     assert not storage.exists(LOCK_FILENAME)
 
@@ -1070,20 +1074,6 @@ _LOST_RESPONSES = [
     pytest.param(client_error("SlowDown", 503, "PutObject"), id="503"),
     pytest.param(client_error("InternalError", op="PutObject"), id="no-status"),
 ]
-
-
-def _land_then_fail(real: Callable[..., Any], condition: str, error: Exception) -> Any:
-    """Wrap ``put_object`` to commit the first *condition* write, then raise *error*."""
-    landed = {"done": False}
-
-    def call(**kwargs: Any) -> Any:
-        resp = real(**kwargs)
-        if condition in kwargs and not landed["done"]:
-            landed["done"] = True
-            raise error
-        return resp
-
-    return call
 
 
 @pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])

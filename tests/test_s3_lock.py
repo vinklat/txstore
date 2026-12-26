@@ -89,7 +89,7 @@ def _written(storage: StorageS3, owner: str) -> str:
 def _lease(etag: str, seconds: float = 240) -> _Lease:
     """A lease on version *etag* with *seconds* left."""
     expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
-    return _Lease(etag, expires_at, time.monotonic() + seconds)
+    return _Lease(etag, expires_at, lock_mod._lease_clock() + seconds)
 
 
 def _no_lost_race(exc: ClientError) -> None:
@@ -1336,9 +1336,9 @@ def test_s3_lock_whose_renewals_fail_is_not_taken_while_its_holder_trusts_it(
     lock, log, watch = _lock(storage), _AcquireLog(LOCK_FILENAME), _LockWatch()
     monkeypatch.setattr(lock_mod, "datetime", _Fast)
     while _try_steal_breakable(lock, "peer", log, watch) is None:
-        assert time.monotonic() < trusted_until + 10
+        assert lock_mod._lease_clock() < trusted_until + 10
         time.sleep(0.02)
-    assert time.monotonic() > trusted_until
+    assert lock_mod._lease_clock() > trusted_until
 
 
 @pytest.mark.parametrize("left_by", ["unread", "late", "refused-resend"])
@@ -1663,7 +1663,7 @@ def test_s3_lock_lease_is_timed_before_its_write(
     deadlines: list[float] = []
 
     def put(**kwargs: Any) -> Any:
-        deadlines.append(time.monotonic() + lock_mod.LOCK_TTL.total_seconds())
+        deadlines.append(lock_mod._lease_clock() + lock_mod.LOCK_TTL.total_seconds())
         return real_put(**kwargs)
 
     with patch.object(
@@ -1975,17 +1975,17 @@ def test_s3_lock_release_reads_the_lock_before_a_second_delete(
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 
 
-@pytest.mark.parametrize(("wall", "monotonic"), [(10.0, 500.0), (500.0, 10.0)])
+@pytest.mark.parametrize(("wall", "elapsed"), [(10.0, 500.0), (500.0, 10.0)])
 def test_s3_lock_lease_ends_by_either_clock(
-    storage: StorageS3, wall: float, monotonic: float
+    storage: StorageS3, wall: float, elapsed: float
 ) -> None:
-    """A suspended host stops the monotonic clock; a stepped one moves the wall clock."""
+    """A paused machine may stop the lease clock; a stepped wall clock moves only itself."""
     held = _held(storage)
     held.check()
     held._lease = _Lease(
         held._lease.etag,
         datetime.now(UTC) + timedelta(seconds=wall),
-        time.monotonic() + monotonic,
+        lock_mod._lease_clock() + elapsed,
     )
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
@@ -2022,6 +2022,26 @@ def test_s3_lock_check_settles_a_run_out_lease_with_a_renewal(
         held.check()
         assert held._lease.remaining() > 200
     assert json.loads(storage.get(LOCK_FILENAME))["owner"] == ("peer" if peer else "me")
+
+
+def test_s3_lock_lease_is_timed_by_a_clock_that_counts_suspension(storage: StorageS3) -> None:
+    """`time.monotonic` stops while the host sleeps, so it would outlast a peer's take-over."""
+    clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+    left = _held(storage)._lease.deadline - time.clock_gettime(clock)
+    assert 200 < left <= lock_mod.LOCK_TTL.total_seconds()
+
+
+def test_s3_lock_taken_while_its_host_was_suspended_is_refused(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wall clock was set back on resume, so only the lease clock tells the time that passed."""
+    held = _held(storage)
+    taken = _try_write(_lock(storage), "peer", if_match=held._lease.etag, on_lost=_no_lost_race)
+    assert taken is not None
+    resumed = lock_mod._lease_clock() + lock_mod.LOCK_TTL.total_seconds()
+    monkeypatch.setattr(lock_mod, "_lease_clock", lambda: resumed)
+    with pytest.raises(StorageException, match="taken or deleted"):
+        held.check()
 
 
 def test_s3_lock_check_sends_nothing_while_the_lease_is_good(storage: StorageS3) -> None:

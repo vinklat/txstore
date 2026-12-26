@@ -64,6 +64,11 @@ LOCK_RELEASE_SLEEP_S = 0.5
 LOCK_ADOPT_ATTEMPTS = 3
 LOCK_ADOPT_SLEEP_S = 0.5
 
+# Times a lease through a suspended host, which stops `time.monotonic`. macOS has no CLOCK_BOOTTIME,
+# but its CLOCK_MONOTONIC counts sleep. A waiter's watch and the timeouts stay on `time.monotonic`:
+# time asleep is not time spent watching or waiting.
+_lease_clock = partial(time.clock_gettime, getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+
 
 class _LockObject(NamedTuple):
     """Where the lock object lives."""
@@ -80,8 +85,8 @@ class _Lease(NamedTuple):
     Args:
         etag: Version tag the renewal and the release write against.
         expires_at: The stamp in the body, by the wall clock.
-        deadline: Until when to trust the lease by ``time.monotonic``: the same moment, or already
-            past for a version read back → `_own_lease`.
+        deadline: Until when to trust the lease by `_lease_clock`: the same moment, or already past
+            for a version read back → `_own_lease`.
     """
 
     etag: str
@@ -95,11 +100,11 @@ class _Lease(NamedTuple):
     def remaining(self) -> float:
         """Seconds left by whichever clock leaves less.
 
-        A stepped wall clock and a monotonic one that stops while the host sleeps each miss time
-        the other counts.
+        A wall clock stepped back misses time that the lease clock counts. A paused virtual machine
+        may stop both, until its wall clock is set right.
         """
         wall = (self.expires_at - datetime.now(UTC)).total_seconds()
-        return min(wall, self.deadline - time.monotonic())
+        return min(wall, self.deadline - _lease_clock())
 
 
 class _Refusal(NamedTuple):
@@ -427,9 +432,9 @@ def _put_body(lock: _LockObject, owner: str, *, if_match: str | None) -> _Lease:
     Raises:
         ClientError, BotoCoreError, OSError: What boto3 raised, for the caller to classify.
     """
-    # Monotonic first, and never derived from the wall clock: a pause, or a clock stepped back
+    # The lease clock first, and never derived from the wall clock: a pause, or a clock stepped back
     # between the two, can then only shorten the lease.
-    deadline = time.monotonic() + LOCK_TTL.total_seconds()
+    deadline = _lease_clock() + LOCK_TTL.total_seconds()
     expires_at = datetime.now(UTC) + LOCK_TTL
     etag = lock.client.object_put_conditional(
         lock.bucket, lock.key, _lock_body(owner, expires_at), lock.acl, if_match=if_match
@@ -519,7 +524,7 @@ def _own_lease(state: _LockState, owner: str) -> _Lease | None:
     if state.body is None or state.body.get("owner") != owner:
         return None
     expires_at = _expires_at(state.body)
-    return None if expires_at is None else _Lease(state.etag, expires_at, time.monotonic())
+    return None if expires_at is None else _Lease(state.etag, expires_at, _lease_clock())
 
 
 def _adopt(lock: _LockObject, state: _LockState, owner: str) -> _Lease | None:

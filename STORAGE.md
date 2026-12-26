@@ -406,7 +406,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Adopted lock | A lock held after a read-back is in doubt until renewed, which is done at once: a wall clock stepped back since its write would make its stamp promise too much. The locked section may start meanwhile; its first lock check waits for that renewal. |
 | Token | Fresh in every write and never read: it changes the ETag even when a stopped clock repeats `expires_at`, so no renewal goes unseen in the watch period. |
 | Expiry | Only a successful read of a corrupt body, without a readable `expires_at`, or of a past-TTL one is breakable. |
-| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however wrong the waiter's clock is or often a renewal failed. A corrupt body needs no watch. |
+| Watch period | A past-TTL body is taken over only once this acquire has seen its ETag unchanged for a whole TTL: by then the holder has stopped trusting it, however wrong the waiter's clock is or often a renewal failed. A corrupt body needs no watch. A holder whose clocks all stopped → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Renewal | A thread rewrites the body with a new `expires_at` and `token` every 30 s, by `put_object` with `IfMatch` on the held ETag. |
 | Renewal that cannot start | Its thread fails to start → `StorageException` before the locked section runs, and the lock is released. |
 | Failed renewal | Tried again after 5 s, logged as a warning once until one succeeds. |
@@ -415,7 +415,7 @@ and `IfMatch` on `DeleteObject`; a non-conforming endpoint → the table below.
 | Renewal and release requests | One attempt with a 10 s connect and read timeout, so a stalled one leaves time for another before the lease ends. |
 | Acquire requests | The [client](#s3-metadata-rewrites) limits. |
 | Lost lock | A renewal finding the lock absent or a peer's loses it for good. |
-| Distrusted lease | The holder stops trusting a lease 30 s before `expires_at`, by the wall or the monotonic clock, until a renewal succeeds. |
+| Distrusted lease | The holder stops trusting a lease 30 s before `expires_at`, by the wall clock or by one that counts the time a host is suspended, until a renewal succeeds. |
 | Lease in doubt | A check that finds the lease no longer trusted renews it first: a success proves nobody took the lock, and the check passes; a failure is a lost lock. |
 | Trusted lease | Checked without a request. |
 | Lost lock checks | After the `maybe_transaction` body, before the first write of a commit or prune, before each delete, restore, and the cleanup of a revert, and before every history write: a lost lock → `StorageException`, which an auto-prune swallows → [Retention](#retention). |

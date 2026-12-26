@@ -16,7 +16,7 @@ loop until acquired, or past the acquire timeout with no late take-over left to 
     Lock -> S3Client : object_put_conditional(body {owner, expires_at}, if_match=None)
     S3Client -> Backend : PutObject IfNoneMatch=*
   end
-  opt 412 / 409, or a write failed in transport or with a 5xx
+  opt 412 / 409, a 404 on the take-over, or a write failed in transport or with a 5xx
     Lock -> S3Client : object_get_with_etag()
     S3Client -> Backend : GetObject (body + ETag)
     alt 403

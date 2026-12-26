@@ -84,20 +84,23 @@ class _AcquireLog:
         self._key = key
         self._read_failure: StorageException | None = None
         self._refusal: _Refusal | None = None
-        self._last_failure: Exception | None = None
         self._read_warned = False
         self._refusal_warned = False
 
-    @property
-    def last_failure(self) -> Exception | None:
-        """The more recent of the failed read and the refused take-over still on record."""
-        return self._last_failure
+    def newest_failure(self, lost_write: StorageException | None) -> Exception | None:
+        """The most recent failure `timeout_error` names, when asked right after a read.
+
+        A failed read is that read. No write follows *lost_write* until a read succeeds, so a
+        refusal on record is older.
+        """
+        refused = self._refusal.exc if self._refusal is not None else None
+        return self._read_failure or lost_write or refused
 
     def read_failed(self, exc: StorageException) -> None:
         """Record a failed lock read."""
         level = logging.DEBUG if self._read_warned else logging.WARNING
         self._read_warned = True
-        self._read_failure = self._last_failure = exc
+        self._read_failure = exc
         logger.log(level, "Cannot read S3 history lock %s (will retry): %s", self._key, exc)
 
     def read_succeeded(self, *, breakable: bool) -> None:
@@ -105,7 +108,6 @@ class _AcquireLog:
         self._read_failure = None
         if not breakable:
             self._refusal = None
-        self._last_failure = self._refusal.exc if self._refusal is not None else None
 
     def take_over_refused(self, etag: str, exc: ClientError) -> None:
         """Record that the take-over against *etag*, the ETag as read, was refused with *exc*."""
@@ -113,7 +115,6 @@ class _AcquireLog:
         self._refusal_warned = True
         summary = f"{s3_error_summary(exc)} (If-Match {etag} as read)"
         self._refusal = _Refusal(exc, summary)
-        self._last_failure = exc
         logger.log(
             level, "Take-over of S3 history lock %s refused (will retry): %s", self._key, summary
         )
@@ -243,20 +244,19 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
                 may_be_left = False
             # Tried at once, and even past the deadline: otherwise an endpoint slow enough to spend
             # the whole timeout on one pass would never clear a stale lock.
-            take_over_next = seen is not None and seen.breakable is not None and target is None
-            capped = unread is not None and settle_reads >= LOCK_SETTLE_READS
+            take_over_now = seen is not None and seen.breakable is not None and target is None
+            capped = unread if settle_reads >= LOCK_SETTLE_READS else None
             timed_out = time.monotonic() >= deadline
-            if capped or (timed_out and not take_over_next):
-                if unread is not None and not timed_out:
-                    raise unread
-                timeout = acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S, lost_write=unread)
-                # A successful read leaves only a refusal on record, which is older than *unread*.
-                newest = acquire_log.last_failure if seen is None or unread is None else unread
-                raise timeout from newest
+            if capped is not None and not timed_out:
+                raise capped
+            if capped is not None or (timed_out and not take_over_now):
+                raise acquire_log.timeout_error(
+                    LOCK_ACQUIRE_TIMEOUT_S, lost_write=unread
+                ) from acquire_log.newest_failure(unread)
             target = None
             if seen is not None:
                 unread, target = None, seen.breakable
-            if not take_over_next:
+            if not take_over_now:
                 time.sleep(LOCK_RETRY_SLEEP_S)
     except BaseException:
         # Interrupts included: no later step names the key.

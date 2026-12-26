@@ -683,7 +683,7 @@ def test_s3_lock_read_and_read_back_of_an_absent_lock_return_none(storage: Stora
     acquire_log.take_over_refused('"e"', client_error("PreconditionFailed", 412))
     assert _read_state(_lock(storage)) is None
     assert _read_back(_lock(storage), "me", acquire_log) == (None, None)
-    assert acquire_log.last_failure is None
+    assert acquire_log.newest_failure(None) is None
     assert "take-over refused" not in str(acquire_log.timeout_error(1))
 
 

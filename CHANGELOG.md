@@ -5,6 +5,12 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.7 - 2026-12-26
+
+S3 copies and metadata rewrites are conditional and keep storage headers and tags, and the S3
+history lock survives lost responses and unquoted-ETag endpoints. Release →
+[v0.1.7](https://github.com/vinklat/txstore/releases/tag/v0.1.7).
+
 | Change | Migration |
 | -- | -- |
 | S3 copies keep storage headers | `copy`, `move`, and transaction copies keep the storage headers and class instead of resetting them; a restored archive object lands in the endpoint's default class → [STORAGE.md](STORAGE.md#s3-copies). |

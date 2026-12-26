@@ -88,6 +88,16 @@ def _land_then_fail(real: Callable[..., Any], condition: str, error: BaseExcepti
     return call
 
 
+def _put_without_etag(real: Callable[..., Any]) -> Callable[..., dict[str, object]]:
+    """Wrap ``put_object`` to commit the write but answer without an ETag."""
+
+    def call(**kwargs: Any) -> dict[str, object]:
+        real(**kwargs)
+        return {}
+
+    return call
+
+
 def test_lock_constants_match_the_contract() -> None:
     """Behaviour tests override these to run fast, so only this pins the STORAGE.md values."""
     assert lock_mod.LOCK_TTL == timedelta(hours=12)
@@ -482,14 +492,8 @@ def test_s3_lock_create_treats_a_missing_key_as_a_failure(storage: StorageS3) ->
 
 def test_s3_lock_untaggable_create_does_not_orphan_the_lock(storage: StorageS3) -> None:
     """A write whose response carries no ETag must not leave a live lock behind."""
-    real_put = storage._s3_client._client.put_object
-
-    def put_without_etag(**kwargs: Any) -> dict[str, object]:
-        real_put(**kwargs)  # passthrough of botocore kwargs
-        return {}
-
     client = storage._s3_client._client
-    with patch.object(client, "put_object", side_effect=put_without_etag):
+    with patch.object(client, "put_object", side_effect=_put_without_etag(client.put_object)):
         with pytest.raises(StorageException, match="carried no ETag"):
             _try_write(_lock(storage), owner="untaggable")
 
@@ -672,7 +676,7 @@ def test_s3_lock_read_failure_warns_once_per_acquire(
     assert isinstance(raised.value.__cause__, StorageException)
 
 
-def test_s3_lock_read_and_steal_of_an_absent_lock_return_none(storage: StorageS3) -> None:
+def test_s3_lock_read_and_read_back_of_an_absent_lock_return_none(storage: StorageS3) -> None:
     """Finding the lock absent also retires an earlier refused take-over: it lost a race."""
     acquire_log = _AcquireLog(LOCK_FILENAME)
     acquire_log.take_over_refused('"e"', client_error("PreconditionFailed", 412))
@@ -904,7 +908,11 @@ _FAKE_CLOCK_READS = 1000
 _REFUSED_PUTS = 10
 
 
-def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) -> None:
+def _time_out_when(
+    monkeypatch: pytest.MonkeyPatch,
+    done: Callable[[], bool],
+    sleep: Callable[[float], None] = lambda _s: None,
+) -> None:
     """Pass the acquire deadline as soon as *done* holds, whatever the runner's speed.
 
     It swaps the lock module's own ``time`` binding, not the global module: moto serves from
@@ -921,9 +929,7 @@ def _time_out_when(monkeypatch: pytest.MonkeyPatch, done: Callable[[], bool]) ->
             raise AssertionError(f"acquire still running after {_FAKE_CLOCK_READS} clock reads")
         return math.inf if done() else 0.0
 
-    monkeypatch.setattr(
-        lock_mod, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda _s: None)
-    )
+    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=monotonic, sleep=sleep))
 
 
 def test_s3_lock_refused_takeovers_wait_for_the_timeout(
@@ -1539,14 +1545,8 @@ def test_s3_lock_read_back_cap_spans_the_acquire(
 def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> None:
     """A write without an ETag raises even when its body stays behind and could be read back."""
     client = storage._s3_client._client
-    real_put = client.put_object
-
-    def put_without_etag(**kwargs: Any) -> dict[str, object]:
-        real_put(**kwargs)
-        return {}
-
     with (
-        patch.object(client, "put_object", side_effect=put_without_etag),
+        patch.object(client, "put_object", side_effect=_put_without_etag(client.put_object)),
         patch.object(client, "delete_object", side_effect=client_error("SlowDown", 503)),
         patch.object(client, "get_object", side_effect=client.get_object) as get,
         pytest.raises(StorageException, match="carried no ETag"),
@@ -1590,7 +1590,7 @@ def test_s3_lock_interrupted_acquire_names_a_lock_it_may_leave(
     )
     read_error = {"read-back": stop, "sleep": lost}.get(step)
     sleep = Mock(side_effect=stop)
-    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    _time_out_when(monkeypatch, lambda: False, sleep=sleep)
     with (
         patch.object(client, "put_object", side_effect=put),
         patch.object(client, "get_object", side_effect=read_error or client.get_object),
@@ -1612,8 +1612,7 @@ def test_s3_lock_interrupted_wait_for_a_peer_does_not_warn(
 ) -> None:
     """Every write was refused and read back, so nothing of this acquire can be left."""
     assert _try_write(_lock(storage), owner="peer") is not None
-    sleep = Mock(side_effect=KeyboardInterrupt)
-    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    _time_out_when(monkeypatch, lambda: False, sleep=Mock(side_effect=KeyboardInterrupt))
     with (
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
         pytest.raises(KeyboardInterrupt),
@@ -1632,11 +1631,7 @@ def test_s3_lock_interrupted_release_names_the_key(
 ) -> None:
     """A release interrupted in its delete or between two of them warns of the key."""
     error = KeyboardInterrupt() if step == "delete" else client_error("SlowDown", 503, "Delete")
-    monkeypatch.setattr(
-        lock_mod,
-        "time",
-        SimpleNamespace(monotonic=lambda: 0.0, sleep=Mock(side_effect=KeyboardInterrupt)),
-    )
+    _time_out_when(monkeypatch, lambda: False, sleep=Mock(side_effect=KeyboardInterrupt))
     client = storage._s3_client._client
     with (
         patch.object(client, "delete_object", side_effect=error),

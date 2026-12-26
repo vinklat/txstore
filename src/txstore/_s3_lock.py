@@ -231,8 +231,7 @@ def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _Acqui
                 else:
                     if etag is not None:
                         return etag
-                    # A refused take-over may have landed too: our own body refuses its replay.
-                    may_be_left = earlier_left or target is not None
+                    # A write that lost the race may have landed: our own body refuses its resend.
             if unread is not None:
                 settle_reads += 1
             seen = _read_back(lock, owner, acquire_log)

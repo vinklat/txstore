@@ -1661,3 +1661,39 @@ def test_s3_lock_interrupted_acquired_log_releases(storage: StorageS3) -> None:
     ):
         pass  # pragma: no cover
     assert not storage.exists(LOCK_FILENAME)
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        pytest.param(None, id="read"),
+        pytest.param(client_error("SlowDown", 503, "GetObject"), id="read-fails"),
+        pytest.param(client_error("AccessDenied", 403, "GetObject"), id="read-refused"),
+        pytest.param(KeyboardInterrupt(), id="interrupt"),
+    ],
+)
+def test_s3_lock_landed_create_refused_is_read_back_or_warned_of(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stop: BaseException | None,
+) -> None:
+    """The resend of a landed create answers 412: held once read, else warned of with the key."""
+    client = storage._s3_client._client
+    put = _land_then_fail(
+        client.put_object, "IfNoneMatch", client_error("PreconditionFailed", 412, "PutObject")
+    )
+    _time_out_when(monkeypatch, lambda: True)
+    with (
+        patch.object(client, "put_object", side_effect=put) as puts,
+        patch.object(client, "get_object", side_effect=stop or client.get_object),
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        nullcontext() if stop is None else pytest.raises((StorageException, KeyboardInterrupt)),
+        history_lock(storage),
+    ):
+        pass
+    assert puts.call_count == 1
+    assert storage.exists(LOCK_FILENAME) is (stop is not None)
+    warnings = [m for m in caplog.messages if "Cannot tell" in m]
+    assert len(warnings) == (stop is not None)
+    assert all(f"delete {LOCK_FILENAME}" in m for m in warnings)

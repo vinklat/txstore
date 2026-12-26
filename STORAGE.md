@@ -388,8 +388,9 @@ non-conforming endpoint → the table below.
 | S3 lock step | Behavior |
 | -- | -- |
 | Refused write | A precondition failure (412) and a concurrent-write conflict (409) both mean "retry", until the acquire timeout. Any other 4xx → `StorageException`. |
-| Lost write response | A write failing in transport or with a 5xx may have landed, so the lock is read back: an own body is held, as below; anything else → `StorageException` with the write's failure. |
-| Adoption read | A failing read after a lost write response is tried 3 times, 0.5 s apart, but not again after a 403 or past the acquire timeout; then → `StorageException` with the write's failure, and a warning names the key that may be left. |
+| Lost write response | A write failing in transport or with a 5xx may have landed, so it is logged as a warning and the lock is read back before any other write, even past the acquire timeout: an own body is held, as below; otherwise the acquire retries. |
+| Read-back cap | The third read of an acquire that follows a lost write response, or one past the acquire timeout, that finds no own body → `StorageException` with the write's failure; the third starts no take-over. |
+| Unread write | An acquire that fails before any read succeeded after a lost write response logs a warning naming the key that may be left. |
 | Take-over | One `get_object` yields body and ETag together; a breakable body is overwritten by `put_object` with `IfMatch` on that ETag, so breaking and acquiring are one step and no delete is issued while breaking. |
 | Vanished lock | An object deleted between the take-over read and write retries, as a refused write does. |
 | ETag form | The take-over and the release retry the unquoted ETag → [S3 conditional writes](#s3-conditional-writes). |

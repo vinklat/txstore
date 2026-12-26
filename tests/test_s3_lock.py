@@ -81,8 +81,7 @@ def test_lock_constants_match_the_contract() -> None:
     assert lock_mod.LOCK_RETRY_SLEEP_S == 0.25
     assert lock_mod.LOCK_RELEASE_ATTEMPTS == 3
     assert lock_mod.LOCK_RELEASE_SLEEP_S == 0.5
-    assert lock_mod.LOCK_ADOPT_ATTEMPTS == 3
-    assert lock_mod.LOCK_ADOPT_SLEEP_S == 0.5
+    assert lock_mod.LOCK_SETTLE_READS == 3
 
 
 def test_s3_history_lock_serialises_maybe_transaction(storage_public_verify: StorageS3) -> None:
@@ -282,7 +281,10 @@ def test_s3_lock_live_body_is_never_broken(
 
 @pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])
 def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
-    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, condition: str
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    condition: str,
 ) -> None:
     """A committed create or take-over whose replay is refused is held, not waited on.
 
@@ -310,6 +312,7 @@ def test_s3_lock_adopts_its_own_body_after_a_lost_write_response(
             assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
 
     assert replayed["done"]
+    assert "Adopted own S3 history lock" in caplog.text
     assert not storage.exists(LOCK_FILENAME)
 
 
@@ -1061,7 +1064,9 @@ def test_s3_lock_acquire_log_warns_once_per_kind(caplog: pytest.LogCaptureFixtur
 
 _LOST_RESPONSES = [
     pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="transport"),
-    pytest.param(client_error("InternalError", 500, "PutObject"), id="5xx"),
+    pytest.param(client_error("InternalError", 500, "PutObject"), id="500"),
+    pytest.param(client_error("SlowDown", 503, "PutObject"), id="503"),
+    pytest.param(client_error("InternalError", op="PutObject"), id="no-status"),
 ]
 
 
@@ -1084,7 +1089,10 @@ def _land_then_fail(real: Callable[..., Any], condition: str, error: Exception) 
 def test_s3_lock_adopts_a_landed_write_whose_every_response_was_lost(
     storage: StorageS3, caplog: pytest.LogCaptureFixture, condition: str, error: Exception
 ) -> None:
-    """A write that landed but failed in transport or with a 5xx is held, not left to its TTL."""
+    """A write that landed but failed in transport or with a 5xx is held, not left to its TTL.
+
+    The warning says whether an expired holder may have been displaced.
+    """
     if condition == "IfMatch":
         storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
     client = storage._s3_client._client
@@ -1096,6 +1104,8 @@ def test_s3_lock_adopts_a_landed_write_whose_every_response_was_lost(
     ):
         assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
     assert "Adopted own S3 history lock" in caplog.text
+    verb = "take over" if condition == "IfMatch" else "acquire"
+    assert f"may have landed (will read it back): Failed to {verb} history lock" in caplog.text
     assert not storage.exists(LOCK_FILENAME)
 
 
@@ -1121,37 +1131,131 @@ def test_s3_lock_adopts_a_takeover_whose_bare_etag_retry_failed(storage: Storage
     assert not storage.exists(LOCK_FILENAME)
 
 
-def test_s3_lock_adoption_read_is_retried(
+def test_s3_lock_failed_read_back_is_retried_before_another_write(
     storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(lock_mod, "LOCK_ADOPT_SLEEP_S", 0.0)
+    """A write that may have landed is read back until a read succeeds, with no second create."""
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
+    put = _land_then_fail(client.put_object, "IfNoneMatch", down)
     get, reads = _fail_read(client, failing=1)
     with (
-        patch.object(
-            client,
-            "put_object",
-            side_effect=_land_then_fail(client.put_object, "IfNoneMatch", down),
-        ),
+        patch.object(client, "put_object", side_effect=put) as puts,
         patch.object(client, "get_object", side_effect=get),
         history_lock(storage),
     ):
         assert reads["n"] == 2
+        assert puts.call_count == 1
     assert not storage.exists(LOCK_FILENAME)
 
 
-@pytest.mark.parametrize("peer", [False, True], ids=["absent", "peer"])
-def test_s3_lock_write_that_did_not_land_raises_its_own_error(
-    storage: StorageS3, caplog: pytest.LogCaptureFixture, peer: bool
+def test_s3_lock_adopts_a_create_that_lands_after_its_read_back(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One read that finds no body of ours settles it; a peer's lock is left alone."""
+    """The first read finds nothing; the next create is refused by our own late body."""
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
+    client = storage._s3_client._client
+    real_put, real_get = client.put_object, client.get_object
+    delayed: list[dict[str, Any]] = []
+    reads = {"n": 0}
+
+    def put(**kwargs: Any) -> Any:
+        if not delayed:
+            delayed.append(kwargs)
+            raise EndpointConnectionError(endpoint_url=storage.endpoint)
+        return real_put(**kwargs)
+
+    def get(**kwargs: Any) -> Any:
+        reads["n"] += 1
+        try:
+            return real_get(**kwargs)
+        finally:
+            if reads["n"] == 1:
+                real_put(**delayed[0])
+
+    with (
+        patch.object(client, "put_object", side_effect=put) as puts,
+        patch.object(client, "get_object", side_effect=get),
+        history_lock(storage),
+    ):
+        assert (puts.call_count, reads["n"]) == (2, 2)
+    assert not storage.exists(LOCK_FILENAME)
+
+
+@pytest.mark.parametrize("condition", ["IfNoneMatch", "IfMatch"])
+def test_s3_lock_retries_a_write_that_did_not_land(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, condition: str
+) -> None:
+    """One transport failure does not abort the acquire once a read finds no body of ours."""
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
+    if condition == "IfMatch":
+        storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    failed: list[str] = []
+
+    def put(**kwargs: Any) -> Any:
+        if condition in kwargs and not failed:
+            failed.append(condition)
+            raise EndpointConnectionError(endpoint_url=storage.endpoint)
+        return real_put(**kwargs)
+
+    with patch.object(client, "put_object", side_effect=put), history_lock(storage):
+        assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+    assert failed
+    assert not storage.exists(LOCK_FILENAME)
+
+
+@pytest.mark.parametrize("later", ["past-deadline", "creates-refused"])
+def test_s3_lock_lost_takeover_is_read_back_whatever_follows(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """A landed take-over is held although the deadline passed or a new create would fail."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_put = client.put_object
+    landed: list[str] = []
+
+    def put(**kwargs: Any) -> Any:
+        if landed:
+            raise client_error("AccessDenied", 403, "PutObject")
+        resp = real_put(**kwargs)
+        if "IfMatch" in kwargs:
+            landed.append(kwargs["IfMatch"])
+            raise EndpointConnectionError(endpoint_url=storage.endpoint)
+        return resp
+
+    _time_out_when(monkeypatch, lambda: later == "past-deadline" and bool(landed))
+    with patch.object(client, "put_object", side_effect=put), history_lock(storage):
+        assert json.loads(storage.get(LOCK_FILENAME))["owner"] != "ghost"
+    assert landed
+    assert not storage.exists(LOCK_FILENAME)
+
+
+@pytest.mark.parametrize(
+    ("timed_out", "tries"),
+    [pytest.param(False, 3, id="cap"), pytest.param(True, 1, id="past-deadline")],
+)
+@pytest.mark.parametrize("peer", [False, True], ids=["absent", "peer"])
+def test_s3_lock_writes_that_never_land_raise_their_own_error(
+    storage: StorageS3,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    peer: bool,
+    timed_out: bool,
+    tries: int,
+) -> None:
+    """Every read back finds no body of ours: the write error surfaces, a peer's lock is kept."""
     if peer:
         assert _try_write(_lock(storage), owner="peer") is not None
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
+    if timed_out:
+        monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.0)
     with (
-        patch.object(client, "put_object", side_effect=down),
+        patch.object(client, "put_object", side_effect=down) as put,
         patch.object(client, "get_object", side_effect=client.get_object) as get,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
         pytest.raises(StorageException, match="Failed to acquire history lock") as raised,
@@ -1160,49 +1264,108 @@ def test_s3_lock_write_that_did_not_land_raises_its_own_error(
         pass  # pragma: no cover - the create fails
 
     assert raised.value.__cause__ is down
-    assert get.call_count == 1
-    assert not [r for r in caplog.records if r.name == "txstore._s3_lock"]
+    assert (put.call_count, get.call_count) == (tries, tries)
+    assert "Cannot tell" not in caplog.text
     assert storage.exists(LOCK_FILENAME) is peer
     if peer:
         assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "peer"
 
 
+def test_s3_lock_takeovers_that_never_land_leave_no_write_unread(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last read back starts no take-over, so the expired body stays as it was."""
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
+    client = storage._s3_client._client
+    real_put = client.put_object
+    down = client_error("SlowDown", 503, "PutObject")
+
+    def fail_take_over(**kwargs: Any) -> Any:
+        if "IfMatch" not in kwargs:
+            return real_put(**kwargs)
+        # An unread take-over outlives the acquire timeout, so an unbounded one would never end.
+        assert _take_over_puts(put) <= 3, "take-over started after the last read back"
+        raise down
+
+    with (
+        patch.object(client, "put_object", side_effect=fail_take_over) as put,
+        patch.object(client, "get_object", side_effect=client.get_object) as get,
+        pytest.raises(StorageException, match="Failed to take over history lock") as raised,
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - every take-over fails
+
+    assert raised.value.__cause__ is down
+    # The first read finds the expired lock; the other three each follow a failed take-over.
+    assert _take_over_puts(put) == 3
+    assert get.call_count == 4
+    assert json.loads(storage.get(LOCK_FILENAME))["owner"] == "ghost"
+
+
 @pytest.mark.parametrize(
-    ("read_error", "timed_out", "reads"),
+    ("read_error", "timed_out", "reads", "message"),
     [
-        pytest.param(client_error("SlowDown", 503, "GetObject"), False, 3, id="every-read-fails"),
-        pytest.param(client_error("AccessDenied", 403, "GetObject"), False, 1, id="read-refused"),
-        pytest.param(client_error("SlowDown", 503, "GetObject"), True, 1, id="past-deadline"),
+        pytest.param(
+            client_error("SlowDown", 503, "GetObject"), False, 3, "acquire", id="every-read-fails"
+        ),
+        pytest.param(
+            client_error("AccessDenied", 403, "GetObject"), False, 1, "read", id="read-refused"
+        ),
+        pytest.param(
+            client_error("SlowDown", 503, "GetObject"), True, 1, "acquire", id="past-deadline"
+        ),
     ],
 )
-def test_s3_lock_unread_landed_write_raises_the_write_error(
+def test_s3_lock_landed_write_never_read_back_names_the_key(
     storage: StorageS3,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     read_error: ClientError,
     timed_out: bool,
     reads: int,
+    message: str,
 ) -> None:
-    """Failed adoption reads are bounded; the write error surfaces and a warning names the key."""
-    monkeypatch.setattr(lock_mod, "LOCK_ADOPT_SLEEP_S", 0.0)
+    """Failed reads back are bounded, and a warning names the key that may be left."""
+    monkeypatch.setattr(lock_mod, "LOCK_RETRY_SLEEP_S", 0.0)
     if timed_out:
         monkeypatch.setattr(lock_mod, "LOCK_ACQUIRE_TIMEOUT_S", 0.0)
     client = storage._s3_client._client
     down = EndpointConnectionError(endpoint_url=storage.endpoint)
     put = _land_then_fail(client.put_object, "IfNoneMatch", down)
     with (
-        patch.object(client, "put_object", side_effect=put),
+        patch.object(client, "put_object", side_effect=put) as puts,
         patch.object(client, "get_object", side_effect=read_error) as get,
         caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
-        pytest.raises(StorageException, match="Failed to acquire history lock") as raised,
+        pytest.raises(StorageException, match=f"Failed to {message} history lock") as raised,
         history_lock(storage),
     ):
         pass  # pragma: no cover - the landed write cannot be read back
 
-    assert raised.value.__cause__ is down
-    assert get.call_count == reads
-    (warning,) = [r.getMessage() for r in caplog.records if r.name == "txstore._s3_lock"]
+    assert raised.value.__cause__ is (down if message == "acquire" else read_error)
+    assert (puts.call_count, get.call_count) == (1, reads)
+    (warning,) = [m for m in caplog.messages if "Cannot tell" in m]
     assert f"delete {LOCK_FILENAME}" in warning
+
+
+def test_s3_lock_write_without_an_etag_is_not_adopted(storage: StorageS3) -> None:
+    """A write without an ETag raises even when its body stays behind and could be read back."""
+    client = storage._s3_client._client
+    real_put = client.put_object
+
+    def put_without_etag(**kwargs: Any) -> dict[str, object]:
+        real_put(**kwargs)
+        return {}
+
+    with (
+        patch.object(client, "put_object", side_effect=put_without_etag),
+        patch.object(client, "delete_object", side_effect=client_error("SlowDown", 503)),
+        patch.object(client, "get_object", side_effect=client.get_object) as get,
+        pytest.raises(StorageException, match="carried no ETag"),
+        history_lock(storage),
+    ):
+        pass  # pragma: no cover - the create reports no ETag
+    assert get.call_count == 0
 
 
 def test_s3_lock_refused_write_is_not_read_back(storage: StorageS3) -> None:

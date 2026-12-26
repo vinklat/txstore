@@ -3,7 +3,8 @@
 `s3_lock` creates the lock object with ``IfNoneMatch=*``; a crashed holder is taken over after
 `LOCK_TTL` by overwriting its body under ``IfMatch``, so breaking and acquiring are one atomic
 step and a peer that acquires first is never robbed. Release deletes under ``IfMatch``. A write
-that may have landed with its response lost is read back and, when it did, held. The client
+that may have landed with its response lost is read back before anything else is written and,
+when it did land, held. The client
 retries a precondition refused against the quoted ETag once with the bare one, which some endpoints
 require → [STORAGE.md](STORAGE.md#s3-conditional-writes).
 """
@@ -50,10 +51,9 @@ LOCK_RETRY_SLEEP_S = 0.25
 # undeleted lock blocks every peer until the TTL expires, so retry the delete.
 LOCK_RELEASE_ATTEMPTS = 3
 LOCK_RELEASE_SLEEP_S = 0.5
-# Reads that settle whether a write with a lost response landed. Few, since the client already
-# retries each one: a dead endpoint must fail the acquire, not hang it.
-LOCK_ADOPT_ATTEMPTS = 3
-LOCK_ADOPT_SLEEP_S = 0.5
+# Reads per acquire that may follow a write with a lost response. Few, since the client already
+# retries each request: a dead endpoint must fail the acquire, not hang it.
+LOCK_SETTLE_READS = 3
 
 
 class _LockObject(NamedTuple):
@@ -73,11 +73,12 @@ class _Refusal(NamedTuple):
 
 
 class _AcquireLog:
-    """Record the failed reads and refused take-overs that explain why one acquire still waits.
+    """Record the failures one acquire waits through, and the write it has yet to read back.
 
-    The acquire retries every `LOCK_RETRY_SLEEP_S`, so each kind logs at WARNING once per acquire,
-    then at DEBUG. Which failures a later read retires, and what the timeout names →
-    [STORAGE.md](STORAGE.md#locking).
+    The acquire retries every `LOCK_RETRY_SLEEP_S`, so failed reads and refused take-overs each
+    log at WARNING once per acquire, then at DEBUG. `LOCK_SETTLE_READS` bounds the unsettled
+    writes, so each one logs at WARNING. Which failures a later read retires, and what the timeout
+    names → [STORAGE.md](STORAGE.md#locking).
     """
 
     def __init__(self, key: str) -> None:
@@ -87,11 +88,24 @@ class _AcquireLog:
         self._last_failure: Exception | None = None
         self._read_warned = False
         self._refusal_warned = False
+        self._unsettled: StorageException | None = None
+
+    @property
+    def unsettled(self) -> StorageException | None:
+        """The failure of a write that may have landed, until a read succeeds."""
+        return self._unsettled
 
     @property
     def last_failure(self) -> Exception | None:
         """The more recent of the failed read and the refused take-over still on record."""
         return self._last_failure
+
+    def write_unsettled(self, exc: StorageException) -> None:
+        """Record a lock write that failed with *exc* but may have landed."""
+        self._unsettled = exc
+        logger.warning(
+            "Write of S3 history lock %s may have landed (will read it back): %s", self._key, exc
+        )
 
     def read_failed(self, exc: StorageException) -> None:
         """Record a failed lock read."""
@@ -103,6 +117,7 @@ class _AcquireLog:
     def read_succeeded(self, *, breakable: bool) -> None:
         """Record a successful lock read; *breakable* is False for an absent or live lock."""
         self._read_failure = None
+        self._unsettled = None
         if not breakable:
             self._refusal = None
         self._last_failure = self._refusal.exc if self._refusal is not None else None
@@ -158,36 +173,71 @@ def s3_lock(client: S3Client, bucket: str, key: str, acl: ObjectCannedACL | None
         StorageLockTimeoutException: If the lock is not acquired within
             `LOCK_ACQUIRE_TIMEOUT_S`, chained from the most recent failed read or refused
             take-over that no later read retired, when there is one.
-        StorageException: If a write fails for a reason other than a lost race and is not found
-            to have landed, or a lock read is refused with a 403.
+        StorageException: If a write is refused for a reason other than a lost race, if
+            `LOCK_SETTLE_READS` reads did not find a write that may have landed, or if a lock read
+            is refused with a 403.
     """
     lock = _LockObject(client, bucket, key, acl)
     owner = str(uuid.uuid4())
     deadline = time.monotonic() + LOCK_ACQUIRE_TIMEOUT_S
     acquire_log = _AcquireLog(key)
-    while True:
-        try:
-            etag = _try_write(lock, owner)
-            if etag is None:
-                etag = _try_steal_breakable(lock, owner, acquire_log)
-        except StorageException as exc:
-            # Only a write gets past this: the one read failure raised is a 403.
-            if not _write_may_have_landed(exc.__cause__):
-                raise
-            etag = _adopt_landed_write(lock, owner, deadline)
-            if etag is None:
-                raise
-        if etag is not None:
-            break
-        if time.monotonic() >= deadline:
-            raise acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S) from acquire_log.last_failure
-        time.sleep(LOCK_RETRY_SLEEP_S)
+    try:
+        etag = _acquire(lock, owner, deadline, acquire_log)
+    except StorageException:
+        if acquire_log.unsettled is not None:
+            logger.warning(
+                "Cannot tell whether a failed write left S3 history lock %s behind; if it did, "
+                "writers on this root stay blocked until the lock expires -- or, once no writer "
+                "is running, delete %s to recover sooner",
+                key,
+                key,
+            )
+        raise
 
     logger.debug("Acquired S3 history lock %s owner=%s", key, owner)
     try:
         yield
     finally:
         _release(lock, etag, owner)
+
+
+def _acquire(lock: _LockObject, owner: str, deadline: float, acquire_log: _AcquireLog) -> str:
+    """Create the lock or take it over, retrying until *deadline*, a ``time.monotonic`` value.
+
+    A write that may have landed is read back before the next write, even past *deadline*: left
+    unread, its body would block every peer until `LOCK_TTL`.
+
+    Returns:
+        The ETag of the lock now held by *owner*.
+
+    Raises:
+        StorageLockTimeoutException: As `s3_lock`.
+        StorageException: As `s3_lock`; `_AcquireLog.unsettled` is still set when a write that may
+            have landed was never read back.
+    """
+    settle_reads = 0
+    while True:
+        if acquire_log.unsettled is None:
+            etag = _try_write(lock, owner, on_unsettled=acquire_log.write_unsettled)
+            if etag is not None:
+                return etag
+        settling = acquire_log.unsettled
+        if settling is not None:
+            settle_reads += 1
+        # The last read must not start a take-over that nothing would read back.
+        last_read = settle_reads >= LOCK_SETTLE_READS
+        etag = _try_steal_breakable(lock, owner, acquire_log, take_over=not last_read)
+        if etag is not None:
+            return etag
+        take_over_unread = acquire_log.unsettled not in (None, settling)
+        if not take_over_unread:
+            timed_out = time.monotonic() >= deadline
+            if settling is not None and (last_read or timed_out):
+                raise settling
+            if timed_out:
+                timeout = acquire_log.timeout_error(LOCK_ACQUIRE_TIMEOUT_S)
+                raise timeout from acquire_log.last_failure
+        time.sleep(LOCK_RETRY_SLEEP_S)
 
 
 def _lock_body(owner: str) -> bytes:
@@ -250,6 +300,7 @@ def _try_write(
     *,
     if_match: str | None = None,
     on_lost: Callable[[ClientError], None] | None = None,
+    on_unsettled: Callable[[StorageException], None] | None = None,
 ) -> str | None:
     """Write a lock body for *owner*: create the lock object, or replace it under *if_match*.
 
@@ -259,30 +310,35 @@ def _try_write(
         if_match: ETag the breakable body was read with, for a take-over; ``None`` creates the
             lock object only if it is absent.
         on_lost: Called with the refusal when the write lost the race → `_conditional_write_lost`.
+        on_unsettled: Called with the failure when the write may have landed all the same →
+            `_write_may_have_landed`; ``None`` raises it instead.
 
     Returns:
-        The new ETag, or ``None`` when the write lost the race: a lock object already exists, it
-        changed or vanished since it was read, or a concurrent conditional write conflicted. All
-        mean "retry".
+        The new ETag, or ``None`` when the write lost the race or was handed to *on_unsettled*. A
+        lost race is a lock object that already exists, changed or vanished since it was read, or
+        a concurrent conditional write. All mean "read the lock, then retry".
 
     Raises:
-        StorageException: On any other failure, including the connection errors botocore reports
-            as ``BotoCoreError``.
+        StorageException: On any other failure, including a response without an ETag.
     """
     take_over = if_match is not None
     verb = "take over" if take_over else "acquire"
     body = _lock_body(owner)
-    with s3_errors(f"Failed to {verb} history lock"):
-        try:
+    try:
+        with s3_errors(f"Failed to {verb} history lock"):
             etag = lock.client.object_put_conditional(
                 lock.bucket, lock.key, body, lock.acl, if_match=if_match
             )
-        except ClientError as exc:
-            if _conditional_write_lost(exc, take_over=take_over):
-                if on_lost is not None:
-                    on_lost(exc)
-                return None
+    except StorageException as exc:
+        cause = exc.__cause__
+        if isinstance(cause, ClientError) and _conditional_write_lost(cause, take_over=take_over):
+            if on_lost is not None:
+                on_lost(cause)
+            return None
+        if on_unsettled is None or not _write_may_have_landed(cause):
             raise
+        on_unsettled(exc)
+        return None
     return _etag_or_drop(lock, etag)
 
 
@@ -314,59 +370,17 @@ def _read_state(lock: _LockObject) -> _LockState | None:
     return _LockState(etag, data if isinstance(data, dict) else None)
 
 
-def _is_own(lock: _LockObject, state: _LockState, owner: str) -> bool:
-    """Return True, with a warning, if *state* carries *owner*: a write of this acquire landed."""
-    if state.body is None or state.body.get("owner") != owner:
-        return False
-    logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
-    return True
-
-
 def _write_may_have_landed(cause: BaseException | None) -> bool:
     """Return True if a lock write that failed with *cause* may still have been stored.
 
-    A transport failure or a 5xx says nothing about the write; a 4xx refuses it. ``None`` is a
-    failure txstore raised itself, on a response without an ETag → `_etag_or_drop`.
+    A transport failure or a 5xx says nothing about the write; a 4xx refuses it. A failure
+    before anything was sent, such as an invalid bucket name, counts as unknown too: it costs only
+    the reads that settle it.
     """
     if isinstance(cause, ClientError):
         _, http = s3_code_and_status(cause)
         return http is None or http >= 500
-    return cause is not None
-
-
-def _adopt_landed_write(lock: _LockObject, owner: str, deadline: float) -> str | None:
-    """Read the lock back after a write with a lost response; hold it if the write landed.
-
-    Without this the body would block every peer until `LOCK_TTL`. A failed read is retried up to
-    `LOCK_ADOPT_ATTEMPTS` reads in all, unless refused with a 403 or past *deadline*, a
-    ``time.monotonic`` value.
-
-    Returns:
-        The ETag when the lock carries *owner*, otherwise ``None``: the write did not land, or no
-        read could tell.
-    """
-    for attempt in range(1, LOCK_ADOPT_ATTEMPTS + 1):
-        try:
-            state = _read_state(lock)
-        except StorageException as exc:
-            if (
-                attempt < LOCK_ADOPT_ATTEMPTS
-                and not is_s3_access_denied(exc.__cause__)
-                and time.monotonic() < deadline
-            ):
-                time.sleep(LOCK_ADOPT_SLEEP_S)
-                continue
-            logger.warning(
-                "Cannot tell whether a failed write left S3 history lock %s behind: %s; if it did, "
-                "writers on this root stay blocked until the lock expires -- or, once no writer "
-                "is running, delete %s to recover sooner",
-                lock.key,
-                exc,
-                lock.key,
-            )
-            return None
-        return state.etag if state is not None and _is_own(lock, state, owner) else None
-    return None  # pragma: no cover - the last attempt always returns
+    return True
 
 
 def _body_is_breakable(data: dict[str, object]) -> bool:
@@ -384,18 +398,21 @@ def _body_is_breakable(data: dict[str, object]) -> bool:
     return now >= expires_at or expires_at - now > LOCK_MAX_AHEAD
 
 
-def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog) -> str | None:
+def _try_steal_breakable(
+    lock: _LockObject, owner: str, acquire_log: _AcquireLog, *, take_over: bool = True
+) -> str | None:
     """Take the lock over if one consistent read shows it is breakable.
 
     A missing, corrupt, or past-TTL body is breakable. The take-over is a single conditional
     write against the ETag read alongside that body, so a peer that acquires in between refuses
-    it instead of losing its own lock. A live body carrying *owner* is already held: a retried
-    create or take-over whose first attempt committed answers 412 to its replay.
+    it instead of losing its own lock. A body carrying *owner* is already held: a create or
+    take-over of this acquire landed while its response was lost.
 
     Args:
         lock: The lock object.
         owner: Owner id of this acquire, unique per `s3_lock` call.
-        acquire_log: Records this acquire's failed reads and refused take-overs.
+        acquire_log: Records this acquire's failed reads, refused take-overs, and unsettled writes.
+        take_over: False only reads: a breakable lock is left as it is.
 
     Returns:
         The ETag when the lock was taken over or found held by *owner*, otherwise ``None``.
@@ -416,18 +433,19 @@ def _try_steal_breakable(lock: _LockObject, owner: str, acquire_log: _AcquireLog
     if state is None:
         acquire_log.read_succeeded(breakable=False)
         return None
-    if _is_own(lock, state, owner):
-        # A retried write whose first attempt committed reads back as refused.
+    if state.body is not None and state.body.get("owner") == owner:
+        logger.warning("Adopted own S3 history lock %s after a lost write response", lock.key)
         return state.etag
     breakable = state.body is None or _body_is_breakable(state.body)
     acquire_log.read_succeeded(breakable=breakable)
-    if not breakable:
+    if not breakable or not take_over:
         return None
     taken = _try_write(
         lock,
         owner,
         if_match=state.etag,
         on_lost=partial(acquire_log.take_over_refused, state.etag),
+        on_unsettled=acquire_log.write_unsettled,
     )
     if taken is not None:
         logger.warning("Broke stale S3 history lock %s owner=%s", lock.key, owner)

@@ -7,7 +7,8 @@ release steps → [SETUP.md](SETUP.md#release).
 
 | Change | Migration |
 | -- | -- |
-| HTTP `+` sent as `%2B` | `StorageHTTP` sends each `+` in the base path and key as `%2B`, so an S3-hosted repository serves such an object instead of answering 404; keys are unchanged. Log lines and messages that name a request URL show its path as sent; a test mock or proxy rule that matches the raw `+` URL needs it too → [STORAGE.md](STORAGE.md#backend-specifics). |
+| HTTP `+` sent as `%2B` | `StorageHTTP` sends each `+` in the base path and key as `%2B`, so an S3-hosted repository serves such an object instead of answering 404; keys are unchanged. A test mock or proxy rule that matches the raw `+` URL needs `%2B` too → [STORAGE.md](STORAGE.md#backend-specifics). |
+| HTTP `+` in a shown URL | Log lines and messages that name a request URL spell its `+` as sent, so a match on the raw `+` may need `%2B` → [CONFIG.md](CONFIG.md#secrets). |
 
 ## 0.1.7 - 2026-12-26
 

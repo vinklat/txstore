@@ -1,8 +1,9 @@
 """Filesystem helpers used by `StorageFS`.
 
 Path validation (rejecting absolute paths and ``..``-traversal), temp-file naming,
-exclusive no-follow opens, tmp-file cleanup, parent-directory mkdir, xattr reads, writes, and
-removal with their error translation, and a true-replace ``copy_with_xattrs`` helper.
+exclusive no-follow opens, tmp-file cleanup, the ``atomic_replace`` every file write goes
+through, parent-directory mkdir, xattr reads, writes, and removal with their error translation,
+and a true-replace ``copy_with_xattrs`` helper.
 
 Kept out of `storage_fs.py` so the concrete `StorageFS` class stays
 focused on the public `Storage` surface.
@@ -33,6 +34,8 @@ logger.addHandler(logging.NullHandler())
 _XATTR_ABSENT_ERRNOS = frozenset({errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA)})
 # errno of a filesystem that stores no xattrs at all.
 _XATTR_UNSUPPORTED_ERRNOS = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP})
+# errno of fsyncing a directory on a filesystem that cannot, such as some network mounts.
+_DIR_FSYNC_UNSUPPORTED_ERRNOS = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
 # Mode bits a written or copied file may carry: permissions only, never setuid, setgid, or sticky.
 FILE_MODE_MASK = 0o777
 
@@ -142,6 +145,62 @@ def cleanup_tmp_file(tmp_path: str) -> None:
         logger.warning("Failed to cleanup temp file %s: %s", tmp_path, exc)
 
 
+def _fsync_dir(path: str) -> None:
+    """Flush the entries of directory `path`, where its filesystem supports that.
+
+    Raises:
+        OSError: If the directory cannot be opened or the flush fails.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _DIR_FSYNC_UNSUPPORTED_ERRNOS:
+            raise
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def atomic_replace(
+    dst: str, *, mode: int | None = None, durable: bool = False
+) -> Iterator[BinaryIO]:
+    """Yield an exclusive temp file beside `dst` that replaces `dst` when the block succeeds.
+
+    The mode is applied after the block, so the block can still set ``user.`` xattrs, which
+    need owner-write. A link at `dst` is replaced, not followed.
+
+    Args:
+        dst: File to create or replace.
+        mode: Exact final mode; until then the temp file is ``0o600``. None → ``0o666`` less
+            the umask.
+        durable: Fsync the file before the rename and its directory after it
+            → [STORAGE.md](STORAGE.md#failure-semantics).
+
+    Yields:
+        The temp file, open for binary writing.
+
+    Raises:
+        OSError: If a step fails. The temp file is removed, and `dst` is unchanged unless only
+            the directory fsync failed.
+    """
+    tmp = temp_path(dst)
+    try:
+        with open_exclusive(tmp, 0o666 if mode is None else 0o600) as f:
+            yield f
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
+        os.replace(tmp, dst)
+        if durable:
+            _fsync_dir(os.path.dirname(dst) or os.curdir)
+    except BaseException:
+        cleanup_tmp_file(tmp)
+        raise
+
+
 @contextmanager
 def _encodable_xattr(key: str) -> Iterator[None]:
     """Raise a name or value the OS cannot take (NUL, lone surrogate) as `OSError` EINVAL."""
@@ -151,8 +210,8 @@ def _encodable_xattr(key: str) -> Iterator[None]:
         raise OSError(errno.EINVAL, f"Invalid xattr {key!r}: {exc}") from exc
 
 
-def set_xattrs(abs_path: str, metadata: dict[str, str]) -> None:
-    """Apply `metadata` as ``user.<key>`` xattrs on an already-resolved absolute path.
+def set_xattrs(target: str | int, metadata: dict[str, str]) -> None:
+    """Apply `metadata` as ``user.<key>`` xattrs on a resolved absolute path or a descriptor.
 
     Keys never reach another namespace (``security.``, ``trusted.``, ``system.``), whatever
     the caller passes → [STORAGE.md](STORAGE.md#storage-abi).
@@ -164,7 +223,7 @@ def set_xattrs(abs_path: str, metadata: dict[str, str]) -> None:
     for key, value in metadata.items():
         with _encodable_xattr(key):
             # nofollow: a link swapped in at the path must not redirect the write.
-            xattr.set(abs_path, key, str(value), nofollow=True, namespace=xattr.NS_USER)
+            xattr.set(target, key, str(value), nofollow=True, namespace=xattr.NS_USER)
 
 
 def get_xattrs(abs_path: str) -> list[tuple[bytes, bytes]]:
@@ -237,10 +296,10 @@ def xattr_errors(
         logger.warning("Failed to %s xattrs of %s: %s", action, abs_path, exc)
 
 
-def copy_with_xattrs(src: str, dst: str) -> None:
+def copy_with_xattrs(src: str, dst: str, *, durable: bool = False) -> None:
     """Copy `src` to `dst` (data, permission bits, and ``user.`` xattrs) as a true replace.
 
-    The copy is written to an exclusive temp file beside `dst` and renamed over it, so `dst`
+    The copy goes through `atomic_replace`, which `durable` is passed to, so `dst`
     ends with exactly `src`'s xattrs: a staged ``delete_metadata`` / ``delete_metadata_fields``
     propagates the removal on commit, and a ``transaction_revert`` cannot leave attrs added
     during the transaction on the original.
@@ -262,16 +321,11 @@ def copy_with_xattrs(src: str, dst: str) -> None:
         OSError: If `src` cannot be opened or is not a regular file, or the copy or rename
             fails.
     """
-    tmp = temp_path(dst)
-    try:
-        with open(src, "rb", opener=regular_opener) as fsrc, open_exclusive(tmp, 0o600) as fdst:
+    with open(src, "rb", opener=regular_opener) as fsrc:
+        mode = os.fstat(fsrc.fileno()).st_mode & FILE_MODE_MASK
+        with atomic_replace(dst, mode=mode, durable=durable) as fdst:
             shutil.copyfileobj(fsrc, fdst, CHUNK_SIZE)
-            os.fchmod(fdst.fileno(), os.fstat(fsrc.fileno()).st_mode & FILE_MODE_MASK)
             _copy_xattrs(fsrc.fileno(), fdst.fileno(), src, dst)
-        os.replace(tmp, dst)
-    except BaseException:
-        cleanup_tmp_file(tmp)
-        raise
 
 
 def _copy_xattrs(src_fd: int, dst_fd: int, src: str, dst: str) -> None:

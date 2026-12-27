@@ -20,6 +20,7 @@ from helpers.storage import deadline
 
 from txstore import StorageException, StorageNotFoundException
 from txstore._fs_paths import (
+    atomic_replace,
     cleanup_tmp_file,
     copy_with_xattrs,
     mkdir_parent,
@@ -454,3 +455,92 @@ def test_copy_with_xattrs_copies_only_the_permission_bits(tmp_path: Path) -> Non
     copy_with_xattrs(str(src), str(dst))
 
     assert dst.stat().st_mode & 0o7777 == 0o750
+
+
+# --- atomic_replace -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("durable", "expected"),
+    [
+        pytest.param(True, ["fsync-file", "replace", "fsync-dir"], id="durable"),
+        pytest.param(False, ["replace"], id="unsynced"),
+    ],
+)
+def test_atomic_replace_fsyncs_around_the_rename_only_when_durable(
+    tmp_path: Path, durable: bool, expected: list[str]
+) -> None:
+    dst = tmp_path / "dst.bin"
+    steps: list[str] = []
+    real_replace = os.replace
+
+    def fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            steps.append("fsync-dir")
+        else:
+            assert st.st_size == len(b"payload")  # Flushed before the fsync.
+            steps.append("fsync-file")
+
+    def replace(src: str, target: str) -> None:
+        steps.append("replace")
+        real_replace(src, target)
+
+    with (
+        patch("txstore._fs_paths.os.fsync", side_effect=fsync),
+        patch("txstore._fs_paths.os.replace", side_effect=replace),
+        atomic_replace(str(dst), durable=durable) as f,
+    ):
+        f.write(b"payload")
+
+    assert steps == expected
+    assert dst.read_bytes() == b"payload"
+
+
+def test_atomic_replace_removes_the_temp_file_when_the_fsync_fails(tmp_path: Path) -> None:
+    dst = tmp_path / "dst.bin"
+    dst.write_bytes(b"old")
+    with (
+        patch("txstore._fs_paths.os.fsync", side_effect=OSError(errno.EIO, "io")),
+        pytest.raises(OSError, match="io"),
+        atomic_replace(str(dst), durable=True) as f,
+    ):
+        f.write(b"new")
+
+    assert list(tmp_path.iterdir()) == [dst]
+    assert dst.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("err", [errno.EINVAL, errno.ENOTSUP, errno.EIO])
+def test_atomic_replace_ignores_only_an_unsupported_directory_fsync(
+    tmp_path: Path, err: int
+) -> None:
+    dst = tmp_path / "dst.bin"
+    ignored = err != errno.EIO
+    with (
+        patch("txstore._fs_paths.os.fsync", side_effect=[None, OSError(err, "dir")]),
+        contextlib.nullcontext() if ignored else pytest.raises(OSError, match="dir"),
+        atomic_replace(str(dst), durable=True) as f,
+    ):
+        f.write(b"new")
+
+    assert list(tmp_path.iterdir()) == [dst]
+    assert dst.read_bytes() == b"new"
+
+
+def test_atomic_replace_applies_the_mode_after_the_body(tmp_path: Path) -> None:
+    """The body can set xattrs, which need owner-write; no wider mode shows meanwhile."""
+    dst = tmp_path / "dst.bin"
+    with atomic_replace(str(dst), mode=0o444) as f:
+        assert os.fstat(f.fileno()).st_mode & 0o7777 == 0o600
+
+    assert dst.stat().st_mode & 0o7777 == 0o444
+
+
+def test_set_xattrs_accepts_a_descriptor(tmp_path: Path) -> None:
+    skip_without_user_xattrs(tmp_path)
+    target = tmp_path / "f.bin"
+    with target.open("wb") as f:
+        set_xattrs(f.fileno(), {"k": "v"})
+
+    assert xattr.get(str(target), "user.k") == b"v"

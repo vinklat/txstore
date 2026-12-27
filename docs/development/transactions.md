@@ -48,7 +48,7 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - An empty commit (no PUT, DELETE, or BACKUP footmark) appends no record and skips the prune →
   [STORAGE.md](../../STORAGE.md#recording-rules).
 - Auto-prune reuses the hidden-object listing the commit already made, and any prune failure is
-  logged and swallowed because the commit is already durable.
+  logged and swallowed because the commit is already applied and recorded.
 - A failing commit raises and records no history. After a failing copy or delete, a direct
   `transaction_commit()` keeps the transaction active for a retry. Every attempt checks the listing
   against `_staged_footmarks`, the instance's ledger of what it staged, so a footmark gone from

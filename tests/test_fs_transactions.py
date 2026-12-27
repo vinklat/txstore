@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from helpers.backends import make_setgid
+from helpers.backends import make_setgid, skip_without_user_xattrs
 from helpers.storage import commit_transaction, deadline
 
 from txstore import (
@@ -24,7 +24,9 @@ from txstore import (
     StorageFS,
     StorageNotFoundException,
     Timestamp,
+    TransactionHistory,
     TransactionModel,
+    maybe_transaction,
 )
 
 
@@ -624,3 +626,44 @@ def test_move_keeps_attributes_only_as_a_native_rename(
         storage.transaction_commit()
 
     assert Path(storage.base_dir, "b.txt").stat().st_mode & 0o7777 == mode
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_revert_with_an_unreadable_directory_changes_nothing_and_keeps_the_record(
+    storage: StorageFS,
+) -> None:
+    """A partial revert would drop the record of objects it never saw → STORAGE.md."""
+    with maybe_transaction(storage):
+        storage.put("a/x", b"new")
+        storage.put("b/y", b"new")
+    history = TransactionHistory(storage)
+    locked = Path(storage.base_dir, "a")
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(StorageException, match="Cannot list"):
+            history.revert_last()
+    finally:
+        locked.chmod(0o755)
+    assert sorted(storage.list()) == ["a/x", "b/y"]
+    assert len(history.load()) == 1
+
+    history.revert_last()
+
+    assert storage.list() == []
+    assert history.load() == []
+
+
+def test_commit_and_revert_keep_the_metadata_of_a_read_only_object(storage: StorageFS) -> None:
+    skip_without_user_xattrs(Path(storage.base_dir))
+    path = Path(storage.base_dir, "k")
+    storage.put("k", b"old", metadata={"v": "old"}, acl="0444")
+
+    model = storage.transaction_begin()
+    storage.put("k", b"new", metadata={"v": "new"}, acl="0444")
+    storage.transaction_commit()
+    assert (storage.get("k"), storage.get_metadata("k")) == (b"new", {"v": "new"})
+    assert path.stat().st_mode & 0o7777 == 0o444
+
+    storage.transaction_revert(model)
+    assert (storage.get("k"), storage.get_metadata("k")) == (b"old", {"v": "old"})
+    assert path.stat().st_mode & 0o7777 == 0o444

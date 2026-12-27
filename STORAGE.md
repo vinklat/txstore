@@ -30,7 +30,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
 | Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS, with its case kept; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
 | `put(path, data, metadata=None, acl=None)` / `put_stream(...)` | Write bytes / stream with optional metadata and a backend ACL (`fs` octal mode → [VALIDATION.md](VALIDATION.md#filename-safety), `s3` canned ACL → [S3 ACL rules](#s3-acl-rules)). |
-| `put` metadata on `fs` | Best-effort: an xattr failure after the bytes are written is logged, not raised, and the object stays written. |
+| `put` metadata on `fs` | Best-effort: an xattr failure is logged, not raised, and the object is still written. Set before the file mode, so a mode without owner-write keeps the metadata. |
 | `put_stream` from a failing stream | → `StorageException` chained from the stream's error. |
 | `put_stream` from a stream raising `StorageException` | The exception propagates unchanged; a `transfer` source's failed read or size-cap refusal arrives this way. |
 | `put_stream` cleanup after a stream failure | One write error is counted and no object or temp file is left, whatever the stream raised. |
@@ -233,12 +233,12 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | Primitive | Purpose |
 | -- | -- |
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
-| `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike. |
+| `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
 | `_obj_exists` callers | Footmark probes and the write backup, so a write onto a container fails the backup copy at staging, not at commit. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
-| `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies). |
+| `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies); FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
 | `_obj_rename(src_full, dst_full) -> bool` | Native rename for a `move` outside a transaction; `False` → copy then delete. Defaults to `False`; FS uses `os.replace`, which changes nothing when it fails, and returns `False` across devices. FS attributes → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_checked_footmark(rel) -> str` | Full path of a footmark that came from a listing: commit and revert copy from or check it, reclamation and discard delete it. Defaults to `_obj_full(rel)`. |
@@ -253,7 +253,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
 | `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
+| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). The backend picks the access: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
@@ -283,6 +283,9 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| `fs` directory that cannot be listed | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record; a directory gone since the walk began is skipped. |
+| `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |
+| `fs` power loss, not fsynced | A `put`, a `move` by rename, and a delete, the deletes of a commit or revert included. A `put` in a transaction reaches the original through the commit's fsynced copy. |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 
@@ -351,7 +354,7 @@ arguments or variables → [CONFIG.md](CONFIG.md#history-retention); values →
 | Partial reclaim | A footmark delete that fails is logged and left for an orphan sweep, in the cleanup order → [Lifecycle](#lifecycle); the record is still dropped and the result lists only the paths removed. S3 reports per-key `Errors` from one batched call. |
 | Not a revert | Committed objects are untouched; the transactions stay applied and stop being revertable. |
 | Auto-prune | `maybe_transaction` prunes after a recorded commit when a policy is passed, without orphans, under the lock it already holds, reusing the commit's full `hidden_objects()` listing. |
-| Auto-prune failure | Logged and swallowed: the commit is already durable. |
+| Auto-prune failure | Logged and swallowed: the commit is already applied and recorded. |
 | Auto-prune no-op | Nothing is listed or rewritten when no record is expirable. |
 | Orphan sweep | `prune(..., orphans=True)` also deletes footmark objects of no recorded transaction → `find_orphaned_footmarks` in [Lifecycle](#lifecycle). |
 | Orphan origins | A writer that died between begin and commit, a discarded transaction whose cleanup failed or was interrupted, a commit that failed inside `maybe_transaction`, a raw `transaction_begin` / `transaction_commit`, which records nothing, or a history file moved away to recover from corruption. |

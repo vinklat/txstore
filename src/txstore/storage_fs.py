@@ -42,16 +42,14 @@ from typing import IO, Any, cast
 from txstore._fs_paths import (
     FILE_MODE_MASK,
     NotRegularFileError,
-    cleanup_tmp_file,
+    atomic_replace,
     copy_with_xattrs,
     get_xattrs,
     mkdir_parent,
-    open_exclusive,
     regular_opener,
     remove_all_xattrs,
     remove_xattr,
     set_xattrs,
-    temp_path,
     validate_path,
     xattr_errors,
 )
@@ -72,8 +70,6 @@ logger.addHandler(logging.NullHandler())
 
 # An `acl` of three or four octal digits is a file mode; any other ACL is ignored.
 _FILE_MODE_RE = re.compile(r"[0-7]{3,4}")
-# Creation mode of a written file without a mode `acl`; the umask applies, as for `open`.
-_DEFAULT_FILE_MODE = 0o666
 
 
 class StorageFS(FootmarkMixin, Storage):
@@ -137,16 +133,27 @@ class StorageFS(FootmarkMixin, Storage):
         return join_path(self.base_dir, rel, no_root=False)
 
     def _obj_iter_rel_all(self) -> Iterable[str]:
-        """Yield every file in `base_dir` as a POSIX relative path."""
+        """Yield every file in `base_dir` as a POSIX relative path.
+
+        Raises:
+            StorageException: If a directory cannot be listed: skipping it would hide its
+                footmarks, so a revert would drop the record of objects it did not restore.
+        """
         base = self.base_dir
-        base_prefix_len = len(base) + 1
-        for dirpath, _dirnames, filenames in os.walk(base):
+        base_prefix_len = len(os.path.join(base, ""))  # "/" already ends with the separator.
+        for dirpath, _dirnames, filenames in os.walk(base, onerror=self._raise_unlistable):
             if dirpath == base:
                 rel_dir = ""
             else:
                 rel_dir = dirpath[base_prefix_len:].replace(os.sep, "/") + "/"
             for filename in filenames:
                 yield rel_dir + filename
+
+    @staticmethod
+    def _raise_unlistable(exc: OSError) -> None:
+        """Raise an `os.walk` failure, except for a directory that is missing or gone meanwhile."""
+        if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            raise StorageException(f"Cannot list {exc.filename}: {exc}") from exc
 
     def _stat_mode(self, full: str) -> int | None:
         """Return the `st_mode` of `full`, or None when it is missing.
@@ -197,8 +204,12 @@ class StorageFS(FootmarkMixin, Storage):
         return True
 
     def _obj_copy(self, src_full: str, dst_full: str) -> None:
-        """Copy data + xattrs from `src_full` to `dst_full` (true replace)."""
-        copy_with_xattrs(src_full, dst_full)
+        """Copy data + xattrs from `src_full` to `dst_full` (true replace), fsynced.
+
+        A commit overwrites the only other copy of what its BACKUP holds, so staging copies are
+        fsynced as commit and revert are → [STORAGE.md](STORAGE.md#failure-semantics).
+        """
+        copy_with_xattrs(src_full, dst_full, durable=True)
 
     def _obj_delete(self, full: str) -> None:
         """Hard-delete the file at `full`; an absent file is no error, as on S3.
@@ -354,9 +365,11 @@ class StorageFS(FootmarkMixin, Storage):
     def _obj_put_reserved(self, rel: str, data: bytes) -> None:
         """Write the reserved root object `rel` directly, replacing a link instead of following it.
 
-        The umask applies, as for objects → [ROADMAP.md](ROADMAP.md#features).
+        The umask applies, as for objects → [ROADMAP.md](ROADMAP.md#features). Fsynced, since a
+        truncated history blocks every write → [STORAGE.md](STORAGE.md#failure-semantics).
         """
-        self._write_file(os.path.join(self.base_dir, rel), io.BytesIO(data), None, None)
+        path = os.path.join(self.base_dir, rel)
+        self._write_file(path, io.BytesIO(data), None, None, durable=True)
 
     def _obj_get_reserved(self, rel: str) -> bytes | None:
         """Read the reserved root object `rel` directly, refusing a link, FIFO, or device.
@@ -498,12 +511,14 @@ class StorageFS(FootmarkMixin, Storage):
         stream: IO[bytes],
         metadata: dict[str, str] | None,
         acl: str | None,
+        *,
+        durable: bool = False,
     ) -> int:
-        """Write `stream` to `fpath` through an exclusive temp file and a rename.
+        """Write `stream` to `fpath` through `atomic_replace`, which `durable` is passed to.
 
         The temp file has an unpredictable name and is created with ``O_EXCL | O_NOFOLLOW``,
-        so a planted file or symlink fails the write instead of redirecting it, and it gets its
-        final mode at creation. Metrics are the caller's → [STORAGE.md](STORAGE.md#storage-abi).
+        so a planted file or symlink fails the write instead of redirecting it. Metrics are the
+        caller's → [STORAGE.md](STORAGE.md#storage-abi).
 
         Returns:
             The number of bytes written.
@@ -511,22 +526,19 @@ class StorageFS(FootmarkMixin, Storage):
         Raises:
             StorageException: If the parent is missing or the write or rename fails.
         """
-        tmp_path = temp_path(fpath)
         explicit_mode = _FILE_MODE_RE.fullmatch(acl) if acl is not None else None
-        mode = int(explicit_mode[0], 8) & FILE_MODE_MASK if explicit_mode else _DEFAULT_FILE_MODE
+        mode = int(explicit_mode[0], 8) & FILE_MODE_MASK if explicit_mode else None
 
         try:
-            try:
-                with open_exclusive(tmp_path, mode) as f:
-                    if explicit_mode:
-                        # The umask masks the creation mode; an explicit mode is set as given.
-                        os.fchmod(f.fileno(), mode)
-                    shutil.copyfileobj(stream, f, CHUNK_SIZE)
-                    nbytes = f.tell()
-                os.rename(tmp_path, fpath)
-            except BaseException:
-                cleanup_tmp_file(tmp_path)
-                raise
+            with atomic_replace(fpath, mode=mode, durable=durable) as f:
+                shutil.copyfileobj(stream, f, CHUNK_SIZE)
+                nbytes = f.tell()
+                if metadata:
+                    try:
+                        set_xattrs(f.fileno(), metadata)
+                    except OSError as exc:
+                        # Metadata on a write is best-effort → [STORAGE.md](STORAGE.md#storage-abi).
+                        logger.warning("Failed to set xattrs of %s: %s", fpath, exc)
         except FileNotFoundError as exc:
             raise StorageException(f"Parent directory not found: {fpath}") from exc
         except PermissionError as exc:
@@ -538,14 +550,6 @@ class StorageFS(FootmarkMixin, Storage):
         except Exception as exc:
             # Only the source stream raises past OSError, e.g. urllib3 from a caller's HTTP body.
             raise StorageException(f"Error reading the stream for {fpath}: {exc}") from exc
-
-        if metadata:
-            try:
-                set_xattrs(fpath, metadata)
-            except OSError as exc:
-                # The bytes are already in place: metadata on a write is best-effort
-                # → [STORAGE.md](STORAGE.md#storage-abi).
-                logger.warning("Failed to set xattrs of %s: %s", fpath, exc)
         return nbytes
 
     def add_metadata(

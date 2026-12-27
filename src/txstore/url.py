@@ -234,7 +234,7 @@ def join_url(base_url: str, path: str) -> str:
 
     normalized_base = base_url.rstrip("/") + "/"
     base_path = urlsplit(normalized_base).path
-    # The request goes to the base as written, so the pin takes the base path as written too.
+    # The pin takes the base path as written, so one that resolving would change is refused.
     base_problem = url_path_problem(base_path)
     if base_problem:
         raise ValueError(f"Cannot join URLs: base path {base_problem}: {redact_url(base_url)!r}")

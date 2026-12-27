@@ -5,6 +5,10 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+| Change | Migration |
+| -- | -- |
+| HTTP `+` sent as `%2B` | `StorageHTTP` sends each `+` in the base path and key as `%2B`, so an S3-hosted repository serves such an object instead of answering 404; keys are unchanged. Log lines and messages show `%2B`; a test mock or proxy rule that matches the raw `+` URL needs it too → [STORAGE.md](STORAGE.md#backend-specifics). |
+
 ## 0.1.7 - 2026-12-26
 
 S3 copies and metadata rewrites are conditional and keep storage headers and tags, and the S3

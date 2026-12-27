@@ -41,6 +41,18 @@ def storage() -> StorageHTTP:
     return StorageHTTP("http://repo.example.com", verify=False)
 
 
+_READ_METHODS = pytest.mark.parametrize(
+    ("method", "verb"),
+    [
+        ("get", responses.GET),
+        ("get_stream", responses.GET),
+        ("get_digests", responses.GET),
+        ("get_metadata", responses.HEAD),
+        ("exists", responses.HEAD),
+    ],
+)
+
+
 def _sent_kwargs() -> list[dict[str, Any]]:
     """The keyword arguments each recorded request was sent with; `responses` adds them."""
     return [call.request.req_kwargs for call in responses.calls]  # type: ignore[attr-defined]
@@ -92,6 +104,34 @@ def test_storage_http_sends_a_key_with_path_parameters_as_written(storage: Stora
     responses.add(responses.GET, "http://repo.example.com/pool/a;b/c;v=1.deb", body=b"x")
     assert storage.get("pool/a;b/c;v=1.deb") == b"x"
     assert responses.calls[0].request.url == "http://repo.example.com/pool/a;b/c;v=1.deb"
+
+
+@responses.activate
+@_READ_METHODS
+def test_storage_http_sends_a_plus_in_a_key_encoded(
+    storage: StorageHTTP, method: str, verb: str
+) -> None:
+    """Amazon S3 answers 404 to a raw `+` → STORAGE.md#backend-specifics."""
+    url = "http://repo.example.com/pool/libfoo%2B%2B1_1.0.deb"
+    responses.add(verb, url, body=b"x")
+    _read(storage, method, "pool/libfoo++1_1.0.deb")
+    assert [call.request.url for call in responses.calls] == [url]
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("base", "key", "sent"),
+    [
+        pytest.param("https://h/deb", "a%2Bb", "https://h/deb/a%2Bb", id="encoded-key"),
+        pytest.param("https://h/c++", "a", "https://h/c%2B%2B/a", id="base-path"),
+    ],
+)
+def test_storage_http_encodes_each_plus_of_the_path_once(base: str, key: str, sent: str) -> None:
+    responses.add(responses.GET, sent, body=b"x")
+    storage = StorageHTTP(base)
+    assert storage.get(key) == b"x"
+    assert responses.calls[0].request.url == sent
+    assert storage.base_url == base
 
 
 @pytest.mark.parametrize(
@@ -567,18 +607,6 @@ def test_storage_http_get_connection_error_raises_storage_exception(
 # --------------------------------------------------------------------------- #
 
 
-_READ_METHODS = pytest.mark.parametrize(
-    ("method", "verb"),
-    [
-        ("get", responses.GET),
-        ("get_stream", responses.GET),
-        ("get_digests", responses.GET),
-        ("get_metadata", responses.HEAD),
-        ("exists", responses.HEAD),
-    ],
-)
-
-
 @responses.activate
 @_READ_METHODS
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
@@ -902,6 +930,18 @@ def test_storage_http_upgrades_plain_http_then_follows_the_cdn(no_netrc: None) -
     storage = StorageHTTP("http://repo.example/debian", redirects=CDN_POLICY)
     assert storage.get("Release") == b"x"
     assert storage.metrics.read_objects_total == 1
+
+
+@responses.activate
+@pytest.mark.parametrize("name", ["a+b", "a%2Bb"])
+def test_storage_http_upgrades_a_plus_key_in_the_spelling_of_the_server(
+    name: str, no_netrc: None
+) -> None:
+    _redirect(responses.GET, "http://repo.example/debian/a%2Bb", f"{_REPO}/{name}", 301)
+    responses.add(responses.GET, f"{_REPO}/{name}", body=b"x")
+    storage = StorageHTTP("http://repo.example/debian", redirects=RedirectPolicy())
+    assert storage.get("a+b") == b"x"
+    assert responses.calls[1].request.url == f"{_REPO}/{name}"
 
 
 @responses.activate

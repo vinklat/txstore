@@ -90,6 +90,16 @@ def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
     return request
 
 
+def _encode_plus(url: str) -> str:
+    """Return url with each `+` of its path sent as `%2B`.
+
+    Amazon S3 does not serve an object at a raw `+`, and `requests` leaves one as written
+    → [STORAGE.md](STORAGE.md#backend-specifics).
+    """
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=parts.path.replace("+", "%2B")))
+
+
 class _ContentReader:
     """Readable view of a streamed response body, decoded by `iter_content`.
 
@@ -234,7 +244,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
             StorageException: If the join is rejected, a request fails, or a redirect is refused.
         """
         try:
-            url = join_url(self.base_url, path)
+            url = _encode_plus(join_url(self.base_url, path))
         except ValueError as exc:
             raise StorageException(str(exc)) from exc
         hops = 0

@@ -68,16 +68,15 @@ cleanup. One that writes the file `d` raises `StorageException` until the direct
 Usually nothing is at risk: a refused commit applied nothing. In these cases, act before you delete
 a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycle):
 
-- **Another program replaced the file `d` with a directory.** The original exists only in its
-  backup, the hidden object `.d.<token>`. The staged write has nearly the same name, and `get("d")`
-  returns that one, not the original.
-- **Another program replaced `d` with a symlink to a directory.** Remove the link itself; until
-  then, `get("d")` does not find the staged write.
-- **You moved an object out of a directory and then called `rmdir` on it.** The copy staged at the
-  new path is the only one left, and the move cannot be repeated.
+- **Another program replaced the file `d` with a directory, or with a symlink to one.** The original
+  exists only in its backup, the hidden object `.d.<token>`. The staged write has nearly the same
+  name, and `get("d")` never returns the original. Remove a symlink itself, not its target; with raw
+  calls, do that before you read the staged write.
+- **You moved or copied an object out of a directory and then called `rmdir` on it.** The copy
+  staged at the new path is the only one left, and the call cannot be repeated.
 
-With raw calls, `model` from `transaction_begin` finds every backup, and `get` reads a moved object
-at its new path:
+With raw calls, `model` from `transaction_begin` finds every backup, and `get` reads a moved or
+copied object at its new path:
 
 ```python
 from txstore import ObjectOperation
@@ -91,6 +90,9 @@ A `maybe_transaction` block gives you no model. Read the hidden objects named af
 
 ### Clear the directory
 
+With raw calls, these steps fail while the transaction is active: start at
+[Finish the work](#finish-the-work), which says when to take them.
+
 1. Delete the footmarks the refused commit left in `d`. This dry run changes nothing and lists the
    footmarks of no recorded transaction:
 
@@ -101,9 +103,9 @@ A `maybe_transaction` block gives you no model. Read the hidden objects named af
    print(history.prune(HistoryRetention(), orphans=True, dry_run=True).orphans)
    ```
 
-   Delete those under `d/` one by one, with `storage.delete("d/.child.<token>")`. The list also
-   holds the footmarks of raw transactions and of commits that failed part-way: keep these. If you
-   cannot tell them apart, delete none.
+   Delete those under `d/` one by one, unless one is the only copy, with
+   `storage.delete("d/.child.<token>")`. The list also holds the footmarks of raw transactions and
+   of commits that failed part-way: keep these. If you cannot tell them apart, delete none.
 
 2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
    first, outside a transaction: `storage.move("d/child", "kept/child")`.
@@ -125,8 +127,12 @@ After a `maybe_transaction` block, put back what you saved, then change the bloc
 again, or it is refused again: write only one of `d` and `d/child`, and do not call `rmdir` on a
 directory in which the block changed something.
 
-With raw calls the transaction is still active. If an earlier commit attempt failed part-way, clear
-the directory and retry the commit; a discard would lose the originals it already overwrote.
+With raw calls the transaction is still active. If an earlier commit attempt failed part-way, do not
+discard: that would lose the originals it already overwrote. Move what you staged below `d`
+elsewhere, for example `storage.move("d/child", "kept/child")`, clear the directory from a second
+storage instance on the same root, and retry the commit. If the directory cannot be cleared, save
+every backup before you discard.
+
 Otherwise start over:
 
 1. Save the backups as above. Also read every staged write you cannot produce again, with
@@ -135,7 +141,7 @@ Otherwise start over:
 2. Call `storage.transaction_discard()`.
 3. Clear the directory.
 4. Put back first, on their own, `d` if it was a file before, and at its new path each object you
-   moved out of a removed directory.
+   moved or copied out of a removed directory.
 5. Redo the other writes, moves, and deletes in a new transaction, using only one of `d` and
    `d/child`.
 

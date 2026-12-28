@@ -52,14 +52,15 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | `put` then `delete` of the same path | No object after commit. |
 | `delete` then `put` | A new object after commit. |
 | Metadata change | The original is backed up first, so revert restores it. |
-| On the filesystem, `put` to `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
+| On the filesystem, `put` to a new `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory; if `d` already was a file, the second call raises instead. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
 | Two transactions on one instance | Refused: one active transaction per instance. |
 | Backend fails during commit | Atomicity is best-effort; some objects may already be applied. |
 
 ## A directory left by a refused commit
 
-After a refused `maybe_transaction` block, the directory `d` and the block's footmarks stay. A block
-that writes only below `d` needs no cleanup. One that writes the file `d` fails with
+After a refused `maybe_transaction` block, the directory `d` and the block's footmarks stay; after a
+block whose body raised, only the directory does → [STORAGE.md](../../STORAGE.md#failure-semantics).
+A later block that writes only below `d` needs no cleanup. One that writes the file `d` fails with
 `Failed to create backup` until the directory is gone: remove it with `storage.rmdir("d")` before
 anything else writes there. `rmdir` acts at once, deletes everything in `d`, and cannot be reverted.
 The other footmarks are harmless; an orphan sweep reclaims them →
@@ -73,6 +74,7 @@ With raw calls the transaction is still active, so you can drop the staged write
 | Error | When |
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
+| `StorageException` (path is a directory) | On the filesystem, committing a write to `d` when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it; the root `""`, or on the filesystem a directory, as a `move` source raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |

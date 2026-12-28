@@ -690,6 +690,65 @@ def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: Storag
     assert history.load() == []
 
 
+@pytest.mark.parametrize("delete_first", [False, True], ids=["staged", "deleted-first"])
+def test_rmdir_over_a_staged_footmark_refuses_the_commit(
+    storage: StorageFS, delete_first: bool
+) -> None:
+    """`rmdir` acts at once and takes the footmarks in the directory along."""
+    storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/new", b"x")
+    if delete_first:
+        storage.delete("pool/new")
+    storage.rmdir("pool")
+
+    if delete_first:
+        storage.transaction_commit()
+        assert storage.list() == ["a.deb"]
+    else:
+        with pytest.raises(StorageException, match="staged footmark gone"):
+            storage.transaction_commit()
+        assert storage.in_transaction()
+        assert not Path(storage.base_dir, "a.deb").exists()
+
+
+def _raise_in_the_body(storage: StorageFS) -> None:
+    with maybe_transaction(storage):
+        storage.put("d/child", b"child")
+        raise RuntimeError("boom")
+
+
+def _refuse_the_commit(storage: StorageFS) -> None:
+    with maybe_transaction(storage):
+        storage.put("d", b"file")
+        storage.put("d/child", b"child")
+
+
+@pytest.mark.parametrize(
+    ("fail", "error"),
+    [
+        pytest.param(_raise_in_the_body, RuntimeError, id="body-raised"),
+        pytest.param(_refuse_the_commit, StorageException, id="commit-refused"),
+    ],
+)
+def test_the_directory_of_a_failed_block_stays_and_refuses_a_write_to_its_path(
+    storage: StorageFS, fail: Callable[[StorageFS], None], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        fail(storage)
+    assert Path(storage.base_dir, "d").is_dir()
+    assert storage.list() == []
+
+    with (
+        pytest.raises(StorageException, match="Failed to create backup"),
+        maybe_transaction(storage),
+    ):
+        storage.put("d", b"file")
+    with maybe_transaction(storage):
+        storage.put("d/other", b"other")
+    assert storage.list() == ["d/other"]
+
+
 def test_transaction_forget_orphans_reclaims_real_footmarks(storage: StorageFS) -> None:
     """The symlink refusal must not block an ordinary nested footmark."""
     token = _orphan_model().footmarks[ObjectOperation.PUT.value]

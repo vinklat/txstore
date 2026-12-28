@@ -15,6 +15,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | `fs` fsync | History writes and every copy, transaction backups, commits, and reverts included, are fsynced, so they take longer; a `put` outside a transaction is not → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` copy into an unreadable directory | A `copy` into a directory the txstore user can write but not read raises `StorageException`, since it cannot be fsynced; make the directory readable → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` directory over an original | A commit or revert whose original became a directory, as after a `put` to `d` and then `d/child` in one transaction, raises `StorageException` before any write instead of part-way. Write only one of the two; how to finish a refused commit or revert → [STORAGE.md](STORAGE.md#lifecycle). |
+| `fs` directory over a backed-up original | A commit that used to succeed is refused when a path it only backed up, such as one whose staged write was deleted again, has become a directory: its revert would have failed. Remove the directory and commit again → [STORAGE.md](STORAGE.md#lifecycle). |
 
 ## 0.1.7 - 2026-12-26
 

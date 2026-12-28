@@ -52,9 +52,21 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | `put` then `delete` of the same path | No object after commit. |
 | `delete` then `put` | A new object after commit. |
 | Metadata change | The original is backed up first, so revert restores it. |
-| On the filesystem, `put` to `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory → [STORAGE.md](../../STORAGE.md#lifecycle). |
+| On the filesystem, `put` to `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
 | Two transactions on one instance | Refused: one active transaction per instance. |
 | Backend fails during commit | Atomicity is best-effort; some objects may already be applied. |
+
+## A directory left by a refused commit
+
+After a refused `maybe_transaction` block, the directory `d` and the block's footmarks stay. A block
+that writes only below `d` needs no cleanup. One that writes the file `d` fails with
+`Failed to create backup` until the directory is gone: remove it with `storage.rmdir("d")` before
+anything else writes there. `rmdir` acts at once, deletes everything in `d`, and cannot be reverted.
+The other footmarks are harmless; an orphan sweep reclaims them →
+[history.md](history.md#retention).
+
+With raw calls the transaction is still active, so you can drop the staged write and commit again →
+[STORAGE.md](../../STORAGE.md#lifecycle).
 
 ## Errors you will see
 

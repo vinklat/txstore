@@ -162,13 +162,16 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Staged footmark under an alias | A footmark staged under one spelling and listed under another that the backend folds to it (a case or Unicode alias on `fs` → [Storage ABI](#storage-abi)) counts as present; dropping it under either spelling unstages both. |
 | Staged footmark gone at staging | A metadata change whose staged PUT is gone, or any staging call whose staged BACKUP is gone → `StorageException` before the original is copied, since that copy would replace the staged change. |
 | Refused original | Commit checks the original of every listed PUT, DELETE, and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing applied, since a retry alone meets the same refusal. |
-| Directory original in a transaction | On `fs`, `delete(path)` drops a staged write whose path became a directory, so the commit can be retried; removing the directory instead also removes the footmarks staged in it. |
+| Directory original without a BACKUP | On `fs`, while the transaction is active, `delete(path)` drops the staged write of a path that had no original at staging and became a directory, so the commit can be retried. |
+| Directory original with a BACKUP | On `fs`, `delete(path)` drops a staged write but leaves the BACKUP, or → `StorageNotFoundException` after a staged delete, so the commit stays refused. Remove the directory and retry the commit, which applies what is staged at `path`, or discard. |
+| Directory removed in a transaction | On `fs`, `rmdir` also removes the footmarks staged in the directory, so the commit is refused as for a staged footmark gone. First `delete` each new object staged in it; if it holds any other staged change, discard. |
 | Discard after a failed commit | Deletes the BACKUPs of originals the commit already overwrote, so those changes can no longer be reverted. |
 | `transaction_revert(transaction)` | Reverses a committed transaction: drops new objects, restores backups, removes its footmarks. Active transaction → `StorageException`. |
 | Revert cleanup order | Revert and `transaction_forget` remove BACKUP footmarks after every other footmark of their original, and keep one whose sibling resisted, so a revert retried after a crash never takes a restored original for a created one. |
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
 | Failed revert | A failing restore → `StorageException` with the footmarks kept, so the revert can be retried. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
+| Directory original on revert | On `fs`, a directory a later write created at the original stays, empty, once that write is reverted. `rmdir(path)`, then revert again. It removes recursively, so first check that neither `list()` nor `hidden_objects()` names anything under `path/`: it would be lost. |
 | Footmark gone on commit or revert | Commit's PUT footmark or revert's BACKUP footmark gone between the listing and its copy → `StorageException` with the transaction or its footmarks kept; on `fs` before the first write, elsewhere when copying it fails. |
 | BACKUP gone on commit | On `fs`, a BACKUP footmark gone after the listing → `StorageException` before the first write; elsewhere commit goes on → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | BACKUP removed outside txstore | Revert loses the original instead of restoring it → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -238,9 +241,9 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
+| `_obj_exists` callers | Footmark probes and the write backup, so a write onto a container fails the backup copy at staging, not at commit. |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
 | `_obj_is_container(full) -> bool` | `full` is a directory; `_checked_full` refuses such an original on commit and revert → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to `False`, which S3 keeps, sending no request; on FS any error but "not found" → `StorageException`. |
-| `_obj_exists` callers | Footmark probes and the write backup, so a write onto a container fails the backup copy at staging, not at commit. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
 | `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies); FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
@@ -286,6 +289,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Exception in the body | Staged footmarks are discarded and the exception propagates unchanged; a failing discard is logged and does not mask it, and the transaction is abandoned with its footmarks kept. |
 | Interrupted discard | An interrupt the discard raises, meaning anything `except Exception` misses, such as `KeyboardInterrupt` or `SystemExit`, abandons the transaction with its footmarks kept, then propagates in place of the body's exception. |
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
+| `fs` directory left by a failed block | A directory that `mkdir` or a staged write created stays after a discard or a failed commit; while it is there, a later write to its path → `StorageException`, and writes below it work. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | `fs` directory that cannot be listed, or holds an entry whose type cannot be read | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |

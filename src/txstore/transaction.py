@@ -998,8 +998,10 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # meets the same refusal, so a check inside the loops would leave a half-applied commit.
         puts = self._checked_footmarks(cat.put)
         deletes = [self._checked_full(original) for original in cat.delete.values()]
-        # Checked, never copied: if revert would refuse a BACKUP, commit would overwrite the
-        # only other copy of its original. Only the refusal matters; the mapping is unused.
+        # Checked, never copied: revert refuses as a whole over one BACKUP it cannot restore, so
+        # commit must refuse it first, while nothing is applied. That includes a BACKUP with no
+        # PUT or DELETE, as a failed staging call or a dropped write leaves: commit writes nothing
+        # for it, but revert would restore it. Only the refusal matters; the mapping is unused.
         self._checked_footmarks(cat.backup)
 
         for footmark_full, original_full in puts.items():
@@ -1049,7 +1051,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         on `fs` also refuses a path that resolves outside the root, so a planted footmark never
         makes commit or revert touch a reserved object, a nameless path, or anything outside the
         root → [VALIDATION.md](VALIDATION.md#filename-safety). A directory there, as when
-        `d/child` is staged after `d`, would fail the commit or revert part-way.
+        `d/child` is staged after `d`, is refused too: it would fail the commit or revert part-way.
 
         Raises:
             StorageException: If the original is reserved, names no object, is the root, lies
@@ -1058,7 +1060,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._obj_check_reserved(original)
         full = self._obj_full(original)
         if self._obj_is_container(full):
-            raise StorageException(f"Refusing original that is a directory: {original}")
+            raise StorageException(
+                f"Refusing to commit or revert a path that is a directory: {original}"
+            )
         return full
 
     def transaction_revert(self, transaction: TransactionModel) -> None:

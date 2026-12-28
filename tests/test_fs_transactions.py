@@ -602,7 +602,7 @@ def test_commit_refuses_a_staged_delete_whose_original_became_a_directory(
 def test_revert_refuses_an_original_that_became_a_directory(
     storage: StorageFS, existing: bool
 ) -> None:
-    """Both `a` objects precede `pool/d` in their loop: revert deletes, then restores."""
+    """Revert deletes, then restores; `pool/d` follows `a.new` if created, `a.deb` if modified."""
     storage.put("a.deb", b"orig")
     if existing:
         storage.put("pool/d", b"file")
@@ -620,6 +620,74 @@ def test_revert_refuses_an_original_that_became_a_directory(
     assert storage.get("a.deb") == b"new"
     assert storage.get("a.new") == b"created"
     assert storage.hidden_objects() == footmarks
+
+
+def test_commit_refuses_a_backup_whose_original_became_a_directory(storage: StorageFS) -> None:
+    """Deleting the staged write leaves its BACKUP, so only removing the directory helps."""
+    storage.put("a.deb", b"orig")
+    storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/d", b"file 2")
+    _replace_by_directory(storage, "pool/d")
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+
+    storage.delete("pool/d")
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+    assert storage.in_transaction()
+    assert Path(storage.base_dir, "a.deb").read_bytes() == b"orig"
+
+    storage.rmdir("pool/d")
+    storage.transaction_commit()
+    assert storage.list() == ["a.deb"]
+    assert storage.get("a.deb") == b"new"
+
+    storage.transaction_revert(model)
+    assert storage.get("a.deb") == b"orig"
+    assert storage.get("pool/d") == b"file"
+
+
+def test_revert_refuses_a_deleted_original_that_became_a_directory(storage: StorageFS) -> None:
+    """Only the BACKUP names `pool/d` here: revert reads no DELETE footmark."""
+    storage.put("a.deb", b"orig")
+    storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.delete("pool/d")
+    storage.transaction_commit()
+    storage.mkdir("pool/d")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_revert(model)
+
+    assert storage.get("a.deb") == b"new"
+    assert storage.hidden_objects() == footmarks
+
+
+def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: StorageFS) -> None:
+    """Revert removes files only, so the directory of a reverted `d/child` stays → ROADMAP.md."""
+    storage.put("d", b"file")
+    with maybe_transaction(storage):
+        storage.delete("d")
+    with maybe_transaction(storage):
+        storage.put("d/child", b"child")
+    history = TransactionHistory(storage)
+    history.revert_last()
+    records = history.load()
+
+    with pytest.raises(StorageException, match="that is a directory: d"):
+        history.revert_last()
+    assert len(records) == 1
+    assert history.load() == records
+
+    assert not [rel for rel in storage.list() + storage.hidden_objects() if rel.startswith("d/")]
+    storage.rmdir("d")
+    history.revert_last()
+    assert storage.get("d") == b"file"
+    assert history.load() == []
 
 
 def test_transaction_forget_orphans_reclaims_real_footmarks(storage: StorageFS) -> None:

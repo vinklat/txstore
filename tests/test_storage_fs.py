@@ -240,11 +240,11 @@ def test_storage_fs_unreadable_parent_is_a_backend_error_not_a_missing_object(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-@pytest.mark.parametrize("probe", ["_obj_exists", "_obj_is_object"])
+@pytest.mark.parametrize("probe", ["_obj_exists", "_obj_is_object", "_obj_is_container"])
 def test_storage_fs_existence_probes_raise_on_an_unreadable_parent(
     storage: StorageFS, probe: str
 ) -> None:
-    """Both probes read only "not found" as absence → STORAGE.md#backend-primitives."""
+    """Every probe reads only "not found" as absence → STORAGE.md#backend-primitives."""
     storage.put("locked/x", b"x")
     locked = Path(storage.base_dir, "locked")
     locked.chmod(0o000)

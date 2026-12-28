@@ -79,8 +79,8 @@ a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycl
   its backup, the hidden object `.a.<token>` for `a`.
 
 Stop every other writer first, and keep them stopped until you have finished. `save` copies
-footmarks to `kept/`, which must be empty before, with their metadata and file mode, which `get`
-would lose. It reads the operation from the last byte of the token →
+footmarks to `kept/`, with their metadata and file mode, which `get` would lose. If `kept/` is in
+use, change the name in the snippet. The operation is the last byte of the token →
 [STORAGE.md](../../STORAGE.md#footmarks):
 
 ```python
@@ -107,7 +107,8 @@ With raw calls, or for a refused revert, save what that one transaction left. `m
 save(other.find_transaction_footmarks([model]))
 ```
 
-A `maybe_transaction` block yields no model, so save every footmark of no recorded transaction:
+A `maybe_transaction` block yields no model, so save every footmark of no recorded transaction. Do
+this for a refused revert too, if a later block failed:
 
 ```python
 with history_lock(other):  # another writer's staged changes would look like leftovers
@@ -118,20 +119,17 @@ with history_lock(other):  # another writer's staged changes would look like lef
 `kept/BACKUP` then holds the originals, `kept/PUT` the staged writes, moved and copied objects
 included, and `kept/DELETE` an empty object for each staged delete.
 
-After a `maybe_transaction` block, `kept` can also hold what older failed blocks and raw
-transactions left, and such a copy can be older than the object there now. Choose by content,
-`get_metadata`, and file mode, and put back only what this incident lost: the original of a `d` that
-became a directory, an object moved or copied out of a removed directory, or an original that a
-commit which failed part-way overwrote or deleted.
+**`kept/` is your safety net for the rest of this page.** Before you overwrite or delete an object,
+compare it with the copies there, and copy it aside if it is in none of them. Keep `kept/` until you
+have checked the result. Older failed blocks and raw transactions can have left copies in it too, so
+choose by content, `get_metadata`, and file mode.
 
 ### Clear the directory
 
 If `d` is a symlink to a directory, remove only the link, outside txstore, instead of these steps:
 they would move objects out of its target and leave the link in place.
 
-After a raw `transaction_commit` that was refused or failed part-way, these steps fail, since the
-transaction is still active: start at [Finish the work](#finish-the-work), which says when to take
-them.
+While a raw transaction is active, these steps fail: see [Try again](#try-again) first.
 
 1. Delete the footmarks the refused commit left in `d`. This dry run changes nothing and lists the
    footmarks of no recorded transaction:
@@ -143,9 +141,8 @@ them.
    print(history.prune(HistoryRetention(), orphans=True, dry_run=True).orphans)
    ```
 
-   Delete those under `d/` one by one, unless one is the only copy, with
-   `storage.delete("d/.child.<token>")`. The list also holds the footmarks of raw transactions and
-   of commits that failed part-way: keep these. If you cannot tell them apart, delete none.
+   Once they are saved, delete those under `d/` one by one, with
+   `storage.delete("d/.child.<token>")`. Keep those of a raw transaction you may still revert.
 
 2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
    first, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
@@ -157,51 +154,35 @@ them.
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-After a refused revert, call the revert again. If it succeeds and a failed block had left `d`, put
-back what that block lost, to a free path if its new path is below `d`. Only then delete the objects
-in `kept/`, if you saved any.
-
-If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
-needs `d` then stays refused as a whole. Undo that transaction by hand, in this order:
-
-1. Save its copies with `model` as above. Before you move any, delete what the transaction created:
-   each object in `kept/PUT` with none for the same path in `kept/BACKUP`, except `d`. Keep one you
-   still need: after a move or copy out of a directory since removed, it is the only copy.
-2. Move each original in `kept/BACKUP` back, `d` to another path.
-3. After a refused `revert_last`, check that `history.load()[-1]` is still `model`, then drop the
-   record with `history.pop_last()`. An older record that wrote, deleted, or changed the metadata of
-   `d` is refused in the same way. Raw calls leave no record: skip this step.
+If `d` is still there, something in it is in use: keep it, and write to another path.
 
 Do not use `storage.rmdir("d")` to clear the directory: it deletes everything in `d`, follows a
 symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
-### Finish the work
+### Try again
 
-After a raw `transaction_commit` that was refused or failed part-way, the transaction is still
-active. Retry the commit if one of these is enough:
+**A refused revert:** call it again once `d` is cleared. While `d` is there it stays refused as a
+whole, and you can only copy what you need out of `kept/`.
 
-- `d` is new, written with `put`, and now a directory, not a symlink, and you want what you staged
-  below it: drop the write of `d` with `storage.delete("d")`.
-- You staged nothing below `d`: remove the symlink itself, or the directory if it is empty, outside
+**A raw `transaction_commit`:** the transaction is still active. Call `transaction_commit()` again
+if one of these is enough:
+
+- The commit failed part-way, and the cause is gone.
+- You staged nothing below `d`, and removed the symlink itself, or the empty directory, outside
   txstore.
+- `d` is new, written with `put`, and now a directory, not a symlink, and you want what you staged
+  below it: drop the write of `d` with `storage.delete("d")` first.
 
-Otherwise [save the copies](#save-what-exists-only-once) first, since a discard deletes the
-footmarks they come from, and call `storage.transaction_discard()`. The rest is the same as after a
-`maybe_transaction` block:
+Otherwise save the footmarks, call `storage.transaction_discard()`, which deletes them, and go on as
+after a block.
 
-1. Clear the directory, if you need the path `d`.
-2. If a commit failed part-way, delete each new object it created: one your work wrote that is in
-   `kept/PUT` with none for the same path in `kept/BACKUP`. A rerun would take it for an original,
-   and a revert would then keep it.
-3. Only then put back what this incident lost. An object moved or copied out of a removed directory
-   goes to its new path. No later revert undoes this step, so first copy what is at a path if you
-   may want it back.
-4. Run the work again in a new transaction, with only one of `d` and `d/child`, and without the
-   `rmdir` and the steps on objects it removed. Unchanged, it can fail again, or commit without
-   those objects.
+**A `maybe_transaction` block:** clear `d` if you need that path, and run the block again with only
+one of `d` and `d/child`, and without an `rmdir` or the steps on objects it removed. If the commit
+failed part-way, an `rmdir` ran, or another program replaced `d`, first compare the storage with
+`kept/`: some writes may be applied, and some objects gone. A revert of the new run restores what
+that run found.
 
-When the result is right, delete the objects in `kept/`, which `list()` shows. The hidden footmarks
-of a failed block or of a dropped record stay until an orphan sweep, which covers the whole root →
+The hidden footmarks of a failed block stay until an orphan sweep, which covers the whole root →
 [history.md](history.md#retention).
 
 ## Errors you will see

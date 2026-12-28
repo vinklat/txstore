@@ -25,8 +25,10 @@ with maybe_transaction(storage, HistoryRetention.from_env()):
 - On an exception in the block's body the staged writes are discarded and the exception propagates
   unchanged, unless the discard itself is interrupted (Ctrl-C), which then propagates instead →
   [STORAGE.md](../../STORAGE.md#failure-semantics).
-- If the history write after the commit raises, the writes stay applied and may be recorded; check
-  the history and the objects before running the block again → [history.md](history.md#the-log).
+- If the commit raises, some writes may already be applied, with nothing recorded or discarded; if
+  the history write after it raises, all of them stay applied and may be recorded. Either way, check
+  the history and the objects before running the block again → [history.md](history.md#the-log),
+  [STORAGE.md](../../STORAGE.md#failure-semantics).
 - On a backend without transactions (HTTP, null) the body simply runs.
 - Writers on the same storage root are serialized by a lock for the whole block →
   [history.md](history.md#the-writer-lock).

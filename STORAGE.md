@@ -293,7 +293,9 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` power loss, not fsynced | Can be lost: a `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
 | `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
 | `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
-| `fs` directory fsync failure | → `StorageException` with the write in place, a history write included → [ROADMAP.md](ROADMAP.md#known-deviations), except a new staging copy, which is removed → [Lifecycle](#lifecycle). Ignored where the filesystem cannot fsync a directory. |
+| `fs` directory fsync failure | → `StorageException` with the write in place, a history write included → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| `fs` directory fsync failure on a new staging copy | → `StorageException` with the copy removed → [Lifecycle](#lifecycle). |
+| `fs` directory fsync unsupported by the filesystem | Ignored; the write succeeds. |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 

@@ -21,11 +21,14 @@ history.pop_last()  # drop the newest record without touching objects
 
 Revert is latest-only; walk back by calling it repeatedly.
 
-Note the last record in the history before `revert_last` or `pop_last`. If the call raises, load the
-history again and rerun only if that same record, `id` and `timestamp`, is still the last one. The
-history write may have landed although it raised, and a rerun would then drop one transaction more;
-the id alone is not enough, since the next writer reuses a dropped id →
-[ROADMAP.md](../../ROADMAP.md#known-deviations).
+With no other writer running, note the last record in the history before `revert_last` or
+`pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
+`timestamp`, is still the last one. The history write may have landed although it raised, and a
+rerun would then drop one transaction more; the id alone is not enough, since the next writer reuses
+a dropped id → [ROADMAP.md](../../ROADMAP.md#known-deviations).
+
+If another writer may have committed since the note, this check is not enough: the call may have
+dropped that writer's record, which leaves the noted one last again.
 
 If the commit or history write of a `maybe_transaction` block raises, some or all of its writes may
 already be applied, recorded or not. Check the history and the objects before a rerun: a `delete`

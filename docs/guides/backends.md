@@ -115,12 +115,13 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
   GiB or more carries the metadata it first read, so a `move` loses the change). The metadata or
   destination is unchanged, unless the copy landed but its answer was lost and the resent request
   failed: a `copy` or `move` destination then holds the source as first read, and an object given
-  new metadata holds that metadata; either way, retry the failed call, commit, or revert; inside
-  `maybe_transaction`, which discards or abandons the transaction on a failure, rerun the whole
-  block. A failed commit may already have applied other objects →
-  [STORAGE.md](../../STORAGE.md#lifecycle), [STORAGE.md](../../STORAGE.md#failure-semantics). An
-  endpoint that ignores the conditions above can miss such a change →
-  [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites), [STORAGE.md](../../STORAGE.md#s3-copies).
+  new metadata holds that metadata; either way, retry the failed call, commit, or revert. Inside
+  `maybe_transaction`, a failure in the block's body discards the transaction, so rerun the whole
+  block; a failed commit may already have applied other objects, so check before a rerun →
+  [history.md](history.md#the-log), [STORAGE.md](../../STORAGE.md#lifecycle),
+  [STORAGE.md](../../STORAGE.md#failure-semantics). An endpoint that ignores the conditions above
+  can miss such a change → [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites),
+  [STORAGE.md](../../STORAGE.md#s3-copies).
 
 ## Filesystem specifics
 

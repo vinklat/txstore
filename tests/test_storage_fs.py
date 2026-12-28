@@ -12,7 +12,7 @@ import fcntl
 import io
 import os
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -255,6 +255,107 @@ def test_storage_fs_existence_probes_raise_on_an_unreadable_parent(
         locked.chmod(0o755)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_storage_fs_list_raises_on_an_unreadable_directory(storage: StorageFS) -> None:
+    """A skipped directory would hide footmarks from revert → STORAGE.md#backend-primitives."""
+    storage.put("a/x", b"x")
+    locked = Path(storage.base_dir, "a")
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(StorageException, match="Cannot list .*/a") as info:
+            storage.list()
+    finally:
+        locked.chmod(0o755)
+    assert isinstance(info.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
+def test_storage_fs_list_ignores_a_directory_gone_during_the_walk(
+    storage: StorageFS, error: type[OSError]
+) -> None:
+    storage.put("a/x", b"x")
+    storage.put("b/y", b"y")
+    gone = os.path.join(storage.base_dir, "a")
+    real_scandir = os.scandir
+
+    def scandir(path: str) -> Iterator[os.DirEntry[str]]:
+        if path == gone:
+            raise error(path)
+        return real_scandir(path)
+
+    with patch("os.scandir", side_effect=scandir):
+        assert storage.list() == ["b/y"]
+
+
+def test_storage_fs_lists_paths_relative_to_the_filesystem_root() -> None:
+    walked = [("/", ["top"]), ("/etc", ["hosts"]), ("/etc/apt", ["s"])]
+    with patch.object(StorageFS, "_walk", return_value=walked):
+        assert list(StorageFS("/")._obj_iter_rel_all()) == ["top", "etc/hosts", "etc/apt/s"]
+
+
+def test_storage_fs_list_reads_symlinks_without_following_or_failing(storage: StorageFS) -> None:
+    """A link to a directory is skipped; any other, a broken or looping one too, is a file."""
+    storage.put("a/x", b"x")
+    root = Path(storage.base_dir)
+    for name, target in {"dir": "a", "file": "a/x", "gone": "missing", "loop": "loop"}.items():
+        (root / name).symlink_to(target)
+    assert sorted(storage._obj_iter_rel_all()) == ["a/x", "file", "gone", "loop"]
+
+
+def test_storage_fs_list_skips_a_directory_replaced_by_a_symlink(
+    storage: StorageFS, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret").write_bytes(b"")
+    storage.put("top", b"")
+    storage.mkdir("a")
+    directory = Path(storage.base_dir, "a")
+    paths = iter(storage._obj_iter_rel_all())
+    assert next(paths) == "top"
+    directory.rmdir()
+    directory.symlink_to(outside)
+    assert list(paths) == []
+
+
+def test_storage_fs_put_keeps_metadata_under_a_read_only_mode(storage: StorageFS) -> None:
+    """Setting a `user.` xattr needs owner-write, so the mode is applied after it."""
+    skip_without_user_xattrs(Path(storage.base_dir))
+    storage.put("k", b"data", metadata={"content-hash": "abc"}, acl="0444")
+    assert storage.get_metadata("k") == {"content-hash": "abc"}
+    assert Path(storage.base_dir, "k").stat().st_mode & 0o7777 == 0o444
+
+
+def test_storage_fs_put_with_a_mode_keeps_metadata_under_any_umask(storage: StorageFS) -> None:
+    """A umask that masks owner-write must not reach the temp file the xattrs are set on."""
+    skip_without_user_xattrs(Path(storage.base_dir))
+    previous = os.umask(0o277)
+    try:
+        storage.put("k", b"data", metadata={"content-hash": "abc"}, acl="0644")
+    finally:
+        os.umask(previous)
+    assert storage.get_metadata("k") == {"content-hash": "abc"}
+    assert Path(storage.base_dir, "k").stat().st_mode & 0o7777 == 0o644
+
+
+@pytest.mark.parametrize(
+    ("call", "synced"),
+    [
+        pytest.param(lambda s: s._obj_put_reserved("r", b"[]"), 2, id="history"),
+        pytest.param(lambda s: s.copy("a", "b"), 2, id="copy"),
+        pytest.param(lambda s: s.put("b", b"x"), 0, id="put"),
+        pytest.param(lambda s: s.move("a", "b"), 0, id="move"),
+    ],
+)
+def test_storage_fs_fsyncs_only_history_and_copies(
+    storage: StorageFS, call: Callable[[StorageFS], None], synced: int
+) -> None:
+    """The file and its directory, or nothing → STORAGE.md#failure-semantics."""
+    storage.put("a", b"x")
+    with patch("os.fsync") as fsync:
+        call(storage)
+    assert fsync.call_count == synced
+
+
 def test_storage_fs_put_metrics(storage: StorageFS) -> None:
     storage.put("a.txt", b"abc")
     assert storage.metrics.write_objects_total == 1
@@ -469,7 +570,7 @@ def test_storage_fs_put_maps_a_rename_failure_and_cleans_up(
     storage: StorageFS, error: OSError, message: str
 ) -> None:
     with (
-        patch("txstore.storage_fs.os.rename", side_effect=error),
+        patch("txstore._fs_paths.os.replace", side_effect=error),
         pytest.raises(StorageException, match=message) as exc_info,
     ):
         storage.put("f.txt", b"data")
@@ -625,7 +726,7 @@ def test_storage_fs_metadata_change_refuses_an_unencodable_key(
 def test_storage_fs_put_keeps_the_object_when_a_key_is_unencodable(
     storage: StorageFS, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The xattr failure comes after the rename: logged, and the write still counted."""
+    """The xattr failure is logged, and the write still lands and counts."""
     with caplog.at_level("WARNING"):
         storage.put("f.txt", b"data", metadata={"a\x00b": "v"})
     assert storage.get("f.txt") == b"data"
@@ -658,7 +759,7 @@ def test_storage_fs_add_metadata_skips_a_filesystem_without_xattrs(
 def test_storage_fs_put_keeps_the_object_when_an_xattr_fails(
     storage: StorageFS, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The bytes are already in place, so metadata on a write is best-effort."""
+    """Metadata on a write is best-effort → STORAGE.md#storage-abi."""
     with (
         patch("txstore.storage_fs.set_xattrs", side_effect=OSError(errno.EACCES, "denied")),
         caplog.at_level("WARNING"),

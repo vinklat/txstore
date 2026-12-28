@@ -617,7 +617,7 @@ def maybe_transaction(
     is abandoned with its footmarks kept, so the instance can begin again.
     A recorded commit is then pruned under the same lock when *retention* asks for it, reusing
     the commit's listing; a prune failure is logged and swallowed because the commit is
-    already durable → [STORAGE.md](STORAGE.md#failure-semantics).
+    already applied and recorded → [STORAGE.md](STORAGE.md#failure-semantics).
 
     Args:
         storage: Any storage backend.

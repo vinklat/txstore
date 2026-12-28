@@ -21,6 +21,20 @@ history.pop_last()  # drop the newest record without touching objects
 
 Revert is latest-only; walk back by calling it repeatedly.
 
+With no other writer running, note the last record in the history before `revert_last` or
+`pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
+`timestamp`, is still the last one. The history write may have landed although it raised, and a
+rerun would then drop one transaction more; the id alone is not enough, since the next writer reuses
+a dropped id → [ROADMAP.md](../../ROADMAP.md#known-deviations).
+
+If another writer may have committed since the note, this check is not enough: the call may have
+dropped that writer's record, which leaves the noted one last again.
+
+If the commit or history write of a `maybe_transaction` block raises, some or all of its writes may
+already be applied, recorded or not. Check the history and the objects before a rerun: a `delete`
+that already applied fails, and reverting the rerun restores the objects as the failed run left them
+→ [STORAGE.md](../../STORAGE.md#failure-semantics).
+
 ## Retention
 
 Old records and their footmarks are pruned by age, with a floor of the `keep` highest transaction
@@ -64,7 +78,8 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Malformed history file or record, lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` | Malformed history file or record, a failed history write (which may still have landed → [The log](#the-log)), lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` (unlistable directory) | On the filesystem, a call that lists footmarks meets a directory it cannot list, such as a root-owned `lost+found`; no object changes, but `maybe_transaction` leaves its footmarks to an orphan sweep. Make it readable, or use a subdirectory as the root → [STORAGE.md](../../STORAGE.md#failure-semantics). |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageTooLargeException` | `load()` on a storage without transactions (HTTP) meets a history over the cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, a non-integer `TXSTORE_HISTORY_*` value, or a naive or non-`datetime` `now` passed to `prune` → [VALIDATION.md](../../VALIDATION.md#history-retention). |
@@ -87,4 +102,6 @@ that conditional overwrite.
 ## Further reading
 
 - [STORAGE.md](../../STORAGE.md#transaction-history) for records, retention, and locking.
+- [STORAGE.md](../../STORAGE.md#failure-semantics) for what a failed history write or listing leaves
+  behind.
 - [CONFIG.md](../../CONFIG.md#history-retention) for the retention settings.

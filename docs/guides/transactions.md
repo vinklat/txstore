@@ -78,7 +78,8 @@ a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycl
 - **A commit failed part-way, on any backend.** Each original it overwrote or deleted exists only in
   its backup, the hidden object `.a.<token>` for `a`.
 
-This copies every footmark of no recorded transaction, with its metadata and file mode, which `get`
+Stop every other writer first, and keep them stopped until you have finished. `save` copies
+footmarks to `kept/`, which must be empty before, with their metadata and file mode, which `get`
 would lose. It reads the operation from the last byte of the token →
 [STORAGE.md](../../STORAGE.md#footmarks):
 
@@ -97,25 +98,36 @@ def save(footmarks):  # `a/.d.<token>` becomes `kept/<operation>/a/_d.<token>`
         operation = ObjectOperation(b64decode(token.replace("@", "/"))[-1])
         copy = PurePosixPath("kept", operation.name, path.with_name(f"_{path.name[1:]}"))
         other.copy(str(path), str(copy))
+```
 
+With raw calls, or for a refused revert, save what that one transaction left. `model` is what
+`transaction_begin` returned, or `TransactionHistory(other).load()[-1]` for `revert_last`:
 
+```python
+save(other.find_transaction_footmarks([model]))
+```
+
+A `maybe_transaction` block yields no model, so save every footmark of no recorded transaction:
+
+```python
 with history_lock(other):  # another writer's staged changes would look like leftovers
     records = TransactionHistory(other).load()
     save(other.find_orphaned_footmarks([record.footmarks for record in records]))
 ```
 
 `kept/BACKUP` then holds the originals, `kept/PUT` the staged writes, moved and copied objects
-included, and `kept/DELETE` an empty object for each staged delete. If one of them holds a path
-under several tokens, several transactions left it: choose by content, `get_metadata`, and file
-mode. With raw calls, `save(other.find_transaction_footmarks([model]))` copies only what `model`
-from `transaction_begin` left.
+included, and `kept/DELETE` an empty object for each staged delete.
 
-`kept` can also hold what older failed blocks and raw transactions left, even under a single token,
-and such a backup can be older than the object there now. Put back only what this incident lost: the
-original of a `d` that became a directory, an object moved or copied out of a removed directory, or
-an original that a commit which failed part-way overwrote or deleted.
+After a `maybe_transaction` block, `kept` can also hold what older failed blocks and raw
+transactions left, and such a copy can be older than the object there now. Choose by content,
+`get_metadata`, and file mode, and put back only what this incident lost: the original of a `d` that
+became a directory, an object moved or copied out of a removed directory, or an original that a
+commit which failed part-way overwrote or deleted.
 
 ### Clear the directory
+
+If `d` is a symlink to a directory, remove only the link, outside txstore, instead of these steps:
+they would move objects out of its target and leave the link in place.
 
 With raw calls, these steps fail while the transaction is active: start at
 [Finish the work](#finish-the-work), which says when to take them.
@@ -135,8 +147,8 @@ With raw calls, these steps fail while the transaction is active: start at
    of commits that failed part-way: keep these. If you cannot tell them apart, delete none.
 
 2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
-   first, outside a transaction, to a free path, since `move` replaces what is there:
-   `storage.move("d/child", "kept/child")`.
+   first, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
+   there: `storage.move("d/child", "moved/child")`.
 
 3. Remove the directory outside txstore, only if it is empty:
 
@@ -144,55 +156,54 @@ With raw calls, these steps fail while the transaction is active: start at
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-If `d` is still there, something in it is in use: keep it, and write to another path. A revert then
-stays refused as a whole, so undo it by hand. Save the originals as with raw calls above, with
-`model = history.load()[-1]` for `revert_last`, and use only the copies whose token is in
-`model.footmarks`. Before you move any, note what the transaction created: each object in `kept/PUT`
-with none for the same path in `kept/BACKUP`. Then move each original back, `d` to another path, and
-delete what you noted. After that, `history.pop_last()` drops the record, so `revert_last` can go on
-with older ones. It refuses each older one that also wrote or deleted `d`: undo that one by hand
-too, taking the path you moved `d` to as `d`.
+If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
+needs `d` then stays refused as a whole. Undo that transaction by hand:
+
+1. Save its copies with `model` as above, and move each original in `kept/BACKUP` back, `d` to
+   another path.
+2. An object in `kept/PUT` with no backup is one the transaction created. Delete it at its own path
+   only if you no longer need it: after a move or copy out of a directory since removed, it is the
+   only copy.
+3. After a refused `revert_last`, check that `history.load()[-1]` is still `model`, then drop the
+   record with `history.pop_last()`. An older record that wrote, deleted, or changed the metadata of
+   `d` is refused in the same way. Raw calls leave no record: skip this step.
 
 Do not use `storage.rmdir("d")` to clear the directory: it deletes everything in `d`, follows a
 symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Finish the work
 
-After a `maybe_transaction` block, put back what this incident lost; an object moved or copied out
-of a removed directory goes to its new path. Then change the block before you run it again: drop the
-`move` or `copy` of each such object, since its source is gone, write only one of `d` and `d/child`,
-and do not call `rmdir` on a directory in which the block changed something. Unchanged, it fails
-again, or commits without the objects that `rmdir` removed.
+With raw calls the transaction is still active. Retry the commit if one of these is enough:
 
-With raw calls the transaction is still active. Do not discard it yet: that drops every staged
-write, and the originals that an earlier commit attempt overwrote or deleted before it failed
-part-way.
+- `d` is new, written with `put`, and now a directory, not a symlink, and you want what you staged
+  below it: drop the write of `d` with `storage.delete("d")`.
+- You staged nothing below `d`: remove the symlink itself, or the directory if it is empty, outside
+  txstore.
 
-To keep `d/child` when `d` is new and written with `put`, drop it with `storage.delete("d")` and
-retry the commit; if `d` is now a symlink, remove the link first, or the `delete` does not find it.
-Otherwise move what you staged below `d` to a free path, for example
-`storage.move("d/child", "kept/child")`, clear the directory from a second storage instance on the
-same root, and retry the commit. Keep the active transaction's own footmarks in `d`: without them
-every retry fails. If they stop `d` from being empty, start over.
+Otherwise [save the copies](#save-what-exists-only-once) first, since a discard deletes the
+footmarks they come from, and call `storage.transaction_discard()`. The rest is the same as after a
+`maybe_transaction` block:
 
-Start over only if the directory cannot be cleared, or `rmdir` removed what you staged in it:
+1. Clear the directory, if you need the path `d`.
+2. Put back what this incident lost. An object moved or copied out of a removed directory goes to
+   its new path. No later revert undoes this step, so first copy what is at a path if you may want
+   it back.
+3. If a commit failed part-way, delete each new object it created, unless no other copy is left. A
+   rerun would take it for an original, and a revert would then keep it.
+4. Run the work again in a new transaction, with only one of `d` and `d/child`, and without the
+   `rmdir` and the steps on objects it removed. Unchanged, it can fail again, or commit without
+   those objects.
 
-1. Save the originals and the staged writes as above: the discard drops them all, not only `d` and
-   `d/child`.
-2. Call `storage.transaction_discard()`.
-3. Clear the directory.
-4. Put back first, on their own, `d` if it was a file before, every original that an earlier commit
-   attempt already changed, and at its new path each object you moved or copied out of a removed
-   directory.
-5. Redo the other writes, moves, and deletes in a new transaction, using only one of `d` and
-   `d/child`.
+When the result is right, delete the objects in `kept/`, which `list()` shows. The hidden footmarks
+of a failed block or of a dropped record stay until an orphan sweep, which covers the whole root →
+[history.md](history.md#retention).
 
 ## Errors you will see
 
 | Error | When |
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
-| `StorageException` (path is a directory) | On the filesystem, committing a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
+| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it; the root `""`, or on the filesystem a directory, as a `move` source raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |

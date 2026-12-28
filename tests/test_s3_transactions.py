@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
 
 import pytest
+from botocore.client import BaseClient
 from botocore.exceptions import ClientError, EndpointConnectionError
 from helpers.s3 import (
     LONG_TAGS,
@@ -56,6 +57,20 @@ if TYPE_CHECKING:
 def storage(moto_server: str) -> Iterator[StorageS3]:
     with s3_bucket(moto_server, name="test-txn") as s:
         yield s
+
+
+def test_a_key_under_another_key_commits_without_a_directory_check(storage: StorageS3) -> None:
+    """S3 has no directories, so `d` and `d/child` are two objects → STORAGE.md."""
+    storage.transaction_begin()
+    storage.put("d", b"file")
+    storage.put("d/child", b"child")
+    with patch.object(BaseClient, "_make_api_call") as request:
+        assert not storage._obj_is_container(storage._obj_full("d"))
+    request.assert_not_called()
+
+    storage.transaction_commit()
+
+    assert sorted(storage.list()) == ["d", "d/child"]
 
 
 def _raw_keys(s: StorageS3) -> set[str]:

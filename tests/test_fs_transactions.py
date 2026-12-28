@@ -773,6 +773,95 @@ def test_a_write_onto_a_link_to_a_directory_is_refused_at_staging(
     assert storage.hidden_objects() == footmarks
 
 
+_NOT_FOUND_THROUGH_A_LINK: dict[str, Callable[[StorageFS], object]] = {
+    "get": lambda s: s.get("pool/d"),
+    "get_stream": lambda s: s.get_stream("pool/d"),
+    "get_metadata": lambda s: s.get_metadata("pool/d"),
+    "delete": lambda s: s.delete("pool/d"),
+    "copy": lambda s: s.copy("pool/d", "e"),
+}
+_REFUSED_THROUGH_A_LINK: dict[str, Callable[[StorageFS], object]] = {
+    "move": lambda s: s.move("pool/d", "e"),
+    "add_metadata": lambda s: s.add_metadata("pool/d", {"k": "v"}),
+}
+
+
+@pytest.fixture
+def staged_at_a_link(storage: StorageFS) -> StorageFS:
+    """An active transaction whose write is staged at `pool/d`, since then a link to `pool/real`."""
+    storage.put("pool/d", b"file")
+    storage.transaction_begin()
+    storage.put("pool/d", b"file 2")
+    _replace_by_directory_link(storage, "pool/d")
+    return storage
+
+
+@pytest.mark.parametrize(
+    ("call", "error"),
+    [
+        *((call, StorageNotFoundException) for call in _NOT_FOUND_THROUGH_A_LINK.values()),
+        *((call, StorageException) for call in _REFUSED_THROUGH_A_LINK.values()),
+    ],
+    ids=[*_NOT_FOUND_THROUGH_A_LINK, *_REFUSED_THROUGH_A_LINK],
+)
+def test_a_call_on_a_link_to_a_directory_does_not_find_the_staged_write(
+    staged_at_a_link: StorageFS,
+    call: Callable[[StorageFS], object],
+    error: type[StorageException],
+) -> None:
+    storage = staged_at_a_link
+    footmarks = storage.hidden_objects()
+    assert not storage.exists("pool/d")
+
+    with pytest.raises(StorageException) as excinfo:
+        call(storage)
+
+    assert excinfo.type is error
+    assert storage.hidden_objects() == footmarks
+    assert Path(storage.base_dir, "pool/d").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda s: s.exists("pool/d"),
+        *_NOT_FOUND_THROUGH_A_LINK.values(),
+        *_REFUSED_THROUGH_A_LINK.values(),
+    ],
+    ids=["exists", *_NOT_FOUND_THROUGH_A_LINK, *_REFUSED_THROUGH_A_LINK],
+)
+def test_a_call_on_a_link_out_of_the_root_is_refused(
+    staged_at_a_link: StorageFS, tmp_path: Path, call: Callable[[StorageFS], object]
+) -> None:
+    storage = staged_at_a_link
+    (tmp_path / "outside").mkdir()
+    link = Path(storage.base_dir, "pool/d")
+    link.unlink()
+    link.symlink_to(tmp_path / "outside")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException) as excinfo:
+        call(storage)
+
+    assert excinfo.type is StorageException
+    assert storage.hidden_objects() == footmarks
+    assert link.is_symlink()
+
+
+def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:
+    storage.put("a.deb", b"orig")
+    storage.transaction_begin()
+    storage.move("a.deb", "pool/d")
+    storage.mkdir("pool/d")
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+
+    storage.delete("pool/d")
+    storage.transaction_commit()
+
+    assert storage.list() == []
+
+
 def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: StorageFS) -> None:
     """Revert removes files only, so the directory of a reverted `d/child` stays → ROADMAP.md."""
     storage.put("d", b"file")
@@ -816,6 +905,126 @@ def test_rmdir_over_a_staged_footmark_refuses_the_commit(
             storage.transaction_commit()
         assert storage.in_transaction()
         assert not Path(storage.base_dir, "a.deb").exists()
+
+
+def test_a_new_object_written_again_after_rmdir_commits(storage: StorageFS) -> None:
+    storage.transaction_begin()
+    storage.put("pool/new", b"x")
+    storage.rmdir("pool")
+    storage.put("pool/new", b"y")
+
+    storage.transaction_commit()
+
+    assert storage.get("pool/new") == b"y"
+
+
+def test_an_object_with_an_original_written_again_after_rmdir_is_refused(
+    storage: StorageFS,
+) -> None:
+    """Its BACKUP is gone, so a commit would leave a revert nothing to restore."""
+    storage.put("pool/x", b"orig")
+    storage.transaction_begin()
+    storage.put("pool/x", b"new")
+    storage.rmdir("pool")
+    storage.put("pool/x", b"newer")
+
+    with pytest.raises(StorageException, match="staged footmark gone"):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+    assert not Path(storage.base_dir, "pool/x").exists()
+
+
+def test_a_discard_keeps_what_mkdir_and_rmdir_did(storage: StorageFS) -> None:
+    storage.put("old/x", b"x")
+    storage.transaction_begin()
+    storage.mkdir("made")
+    storage.rmdir("old")
+
+    storage.transaction_discard()
+
+    assert Path(storage.base_dir, "made").is_dir()
+    assert not Path(storage.base_dir, "old").exists()
+
+
+@pytest.mark.parametrize(
+    ("original", "in_transaction", "left"),
+    [
+        pytest.param(True, True, {ObjectOperation.BACKUP, ObjectOperation.DELETE}, id="original"),
+        pytest.param(False, True, set(), id="only-staged"),
+        pytest.param(True, False, set(), id="no-transaction"),
+    ],
+)
+def test_a_move_out_of_a_directory_leaves_the_footmarks_of_an_original(
+    storage: StorageFS, original: bool, in_transaction: bool, left: set[ObjectOperation]
+) -> None:
+    if original:
+        storage.put("d/x", b"x")
+    model = storage.transaction_begin() if in_transaction else None
+    if not original:
+        storage.put("d/x", b"x")
+
+    storage.move("d/x", "x")
+    if model:
+        storage.transaction_commit()
+
+    tokens = [model.footmarks[operation.value] for operation in left] if model else []
+    assert sorted(os.listdir(Path(storage.base_dir, "d"))) == sorted(f".x.{t}" for t in tokens)
+    assert storage.get("x") == b"x"
+
+
+def test_a_rerun_after_rmdir_goes_on_without_what_it_removed(storage: StorageFS) -> None:
+    def block(*, move: bool) -> None:
+        with maybe_transaction(storage):
+            storage.put("k", b"k")
+            if move:
+                storage.move("old/app", "new/app")
+                storage.rmdir("old")
+
+    storage.put("old/app", b"app")
+    with pytest.raises(StorageException, match="staged footmark gone"):
+        block(move=True)
+    left = [rel for rel in storage.hidden_objects() if rel.startswith("new/.app.")]
+
+    with pytest.raises(StorageNotFoundException):
+        block(move=True)
+    block(move=False)
+
+    assert storage.list() == ["k"]
+    assert [Path(storage.base_dir, rel).read_bytes() for rel in left] == [b"app"]
+
+
+def test_a_rerun_that_runs_rmdir_over_its_footmarks_is_refused_again(storage: StorageFS) -> None:
+    def block() -> None:
+        with maybe_transaction(storage):
+            storage.put("pool/new", b"x")
+            storage.rmdir("pool")
+
+    for _ in range(2):
+        with pytest.raises(StorageException, match="staged footmark gone"):
+            block()
+    assert storage.list() == []
+
+
+@pytest.mark.parametrize("other", [True, False], ids=["some-left", "none-left"])
+def test_a_revert_after_rmdir_restores_only_what_kept_its_footmarks(
+    storage: StorageFS, caplog: pytest.LogCaptureFixture, other: bool
+) -> None:
+    storage.put("a.deb", b"orig")
+    storage.put("pool/x", b"orig")
+    model = storage.transaction_begin()
+    storage.put("pool/x", b"new")
+    if other:
+        storage.put("a.deb", b"new")
+    storage.transaction_commit()
+    storage.rmdir("pool")
+
+    with caplog.at_level(logging.WARNING):
+        storage.transaction_revert(model)
+
+    assert storage.list() == ["a.deb"]
+    assert storage.get("a.deb") == b"orig"
+    assert ("has no footmarks left" in caplog.text) is not other
 
 
 def _raise_in_the_body(storage: StorageFS) -> None:

@@ -15,8 +15,8 @@ release steps → [SETUP.md](SETUP.md#release).
 | `fs` fsync | History writes and every copy, transaction backups, commits, and reverts included, are fsynced, so they take longer; a `put` outside a transaction is not → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` copy into an unreadable directory | A `copy` into a directory the txstore user can write but not read raises `StorageException`, since it cannot be fsynced; make the directory readable → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` directory over an original | A commit or revert whose original became a directory, as after a `put` to `d` and then `d/child` in one transaction, raises `StorageException` before any write instead of part-way. Write only one of the two; how to finish a refused commit or revert → [STORAGE.md](STORAGE.md#lifecycle). |
-| `fs` directory over a backed-up original | A commit that used to succeed is refused when a path it only backed up is a directory, as when the original became one and its staged write was then deleted: its revert would have failed. With raw calls, remove the directory and commit again → [STORAGE.md](STORAGE.md#lifecycle). |
-| `fs` directory over a backed-up original in `maybe_transaction` | The refused block is abandoned and cannot be committed again. Before an orphan sweep, copy the original out of its BACKUP footmark; then remove the directory and rerun the block → [STORAGE.md](STORAGE.md#failure-semantics). |
+| `fs` directory over a backed-up original | A commit that used to succeed is refused when a path it only backed up is a directory, as when the original became one and its staged write was then deleted: its revert would have failed. How to recover with raw calls → [STORAGE.md](STORAGE.md#lifecycle). |
+| `fs` directory over a backed-up original in `maybe_transaction` | The refused block is abandoned and cannot be committed again. Its BACKUP footmark is the only copy of the original, so save it before an orphan sweep → [STORAGE.md](STORAGE.md#failure-semantics). |
 
 ## 0.1.7 - 2026-12-26
 

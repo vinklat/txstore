@@ -58,23 +58,41 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 
 ## A directory left by a refused commit
 
-After a refused `maybe_transaction` block, the directory `d` and the block's footmarks stay; after a
-block whose body raised, only the directory does → [STORAGE.md](../../STORAGE.md#failure-semantics).
-A later block that writes only below `d` needs no cleanup. One that writes the file `d` raises
-`StorageException` until the directory is gone. If `list()` names nothing under `d/` and no
-committed transaction you may still revert touched it, remove it with `storage.rmdir("d")`;
-otherwise write to another path. `rmdir` acts at once, deletes everything in `d`, footmarks
-included, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi). The other footmarks
-are harmless; an orphan sweep reclaims them → [history.md](history.md#retention).
+After a refused `maybe_transaction` block, the directory `d` and the block's hidden footmarks stay;
+after a block whose body raised, only the directory does →
+[STORAGE.md](../../STORAGE.md#failure-semantics). A later block that writes only below `d` needs no
+cleanup. One that writes the file `d` raises `StorageException` until the directory is cleared.
 
-With raw calls the transaction is still active. If `d` was new, choose what to keep, then commit
-again:
+If the block replaced a file `d` that has since become a directory, or called `rmdir`, a footmark
+may be the only copy of an object. Save it before you delete any footmark or sweep orphans →
+[STORAGE.md](../../STORAGE.md#failure-semantics).
 
-- To keep `d/child`, call `storage.delete("d")`. If a `move` staged `d`, do not: the commit would
-  still delete the move's source.
-- To keep the file `d`, call `storage.delete("d/child")`, then `storage.rmdir("d")`.
+To clear the directory:
 
-Other cases → [STORAGE.md](../../STORAGE.md#lifecycle).
+1. Delete the refused block's own footmarks in it, by the paths `storage.hidden_objects()` returns:
+   `storage.delete("d/.child.<token>")`. The block applied nothing, so they undo nothing. Keep the
+   footmarks of any other transaction.
+
+2. Remove it outside txstore, only if it is empty:
+
+   ```sh
+   find /srv/data/d -depth -type d -empty -delete
+   ```
+
+If `d` is still there, something in it is in use: keep it, and write to another path. Do not use
+`storage.rmdir("d")` for this: it deletes everything in `d`, follows a symlink, and cannot be
+reverted → [STORAGE.md](../../STORAGE.md#lifecycle).
+
+With raw calls the transaction is still active. Unless an earlier commit attempt failed part-way →
+[STORAGE.md](../../STORAGE.md#lifecycle), start over:
+
+1. Read what you still need with `storage.get` and `storage.get_metadata`: the discard drops every
+   staged write, not only `d` and `d/child`. If `d` was a file before, include its backup footmark.
+   Note file modes too, which `get_metadata` does not return.
+2. Call `storage.transaction_discard()`.
+3. Clear the directory as above.
+4. If `d` was a file before, put it back first, on its own.
+5. Redo the writes, moves, and deletes in a new transaction, using only one of `d` and `d/child`.
 
 ## Errors you will see
 

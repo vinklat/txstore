@@ -1059,7 +1059,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         self._obj_check_reserved(original)
         full = self._obj_full(original)
-        if self._obj_is_container(full):
+        if self._wrap(f"Failed to check {original}", self._obj_is_container, full):
             raise StorageException(
                 f"Refusing to commit or revert a path that is a directory: {original}"
             )

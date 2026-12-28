@@ -848,6 +848,27 @@ def test_a_call_on_a_link_out_of_the_root_is_refused(
     assert link.is_symlink()
 
 
+@pytest.mark.parametrize("step", ["commit", "revert"])
+def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, step: str) -> None:
+    storage.put("a.deb", b"orig")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    finish: Callable[[], object] = storage.transaction_commit
+    if step == "revert":
+        storage.transaction_commit()
+        finish = partial(storage.transaction_revert, model)
+    before = storage.get("a.deb")
+
+    with (
+        patch.object(storage, "_obj_is_container", side_effect=OSError("lib")),
+        pytest.raises(StorageException, match="Failed to check a.deb: lib") as excinfo,
+    ):
+        finish()
+
+    assert isinstance(excinfo.value.__cause__, OSError)
+    assert storage.get("a.deb") == before
+
+
 def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:
     storage.put("a.deb", b"orig")
     storage.transaction_begin()

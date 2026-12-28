@@ -52,7 +52,7 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | `put` then `delete` of the same path | No object after commit. |
 | `delete` then `put` | A new object after commit. |
 | Metadata change | The original is backed up first, so revert restores it. |
-| On the filesystem, `put` to a new `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory; if `d` already was a file, the second call raises instead. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
+| On the filesystem, `put` to a new `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory; if `d` already was a file, the second call raises instead. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `rmdir("d")` on the filesystem | Acts at once, even in a transaction, and is never undone. After a move or copy out of `d`, a body that raises or a later revert deletes the only copy left; after a move or change in `d` in the same block, the commit is refused. Call it on its own, once you no longer need to revert → [STORAGE.md](../../STORAGE.md#storage-abi), [Lifecycle](../../STORAGE.md#lifecycle). |
 | Two transactions on one instance | Refused: one active transaction per instance. |
 | Backend fails during commit | Atomicity is best-effort; some objects may already be applied. |
@@ -156,14 +156,15 @@ With raw calls, these steps fail while the transaction is active: start at
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
-needs `d` then stays refused as a whole. Undo that transaction by hand:
+After a refused revert, call the revert again; if it succeeds, you are done.
 
-1. Save its copies with `model` as above, and move each original in `kept/BACKUP` back, `d` to
-   another path.
-2. An object in `kept/PUT` with no backup is one the transaction created. Delete it at its own path
-   only if you no longer need it: after a move or copy out of a directory since removed, it is the
-   only copy.
+If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
+needs `d` then stays refused as a whole. Undo that transaction by hand, in this order:
+
+1. Save its copies with `model` as above. Before you move any, delete what the transaction created:
+   each object in `kept/PUT` with none for the same path in `kept/BACKUP`, except `d`. Keep one you
+   still need: after a move or copy out of a directory since removed, it is the only copy.
+2. Move each original in `kept/BACKUP` back, `d` to another path.
 3. After a refused `revert_last`, check that `history.load()[-1]` is still `model`, then drop the
    record with `history.pop_last()`. An older record that wrote, deleted, or changed the metadata of
    `d` is refused in the same way. Raw calls leave no record: skip this step.
@@ -185,11 +186,12 @@ footmarks they come from, and call `storage.transaction_discard()`. The rest is 
 `maybe_transaction` block:
 
 1. Clear the directory, if you need the path `d`.
-2. Put back what this incident lost. An object moved or copied out of a removed directory goes to
-   its new path. No later revert undoes this step, so first copy what is at a path if you may want
-   it back.
-3. If a commit failed part-way, delete each new object it created, unless no other copy is left. A
-   rerun would take it for an original, and a revert would then keep it.
+2. If a commit failed part-way, delete each new object it created, unless no other copy is left: one
+   your work wrote, in `kept/PUT` with none for the same path in `kept/BACKUP`. A rerun would take
+   it for an original, and a revert would then keep it.
+3. Only then put back what this incident lost. An object moved or copied out of a removed directory
+   goes to its new path. No later revert undoes this step, so first copy what is at a path if you
+   may want it back.
 4. Run the work again in a new transaction, with only one of `d` and `d/child`, and without the
    `rmdir` and the steps on objects it removed. Unchanged, it can fail again, or commit without
    those objects.
@@ -203,7 +205,7 @@ of a failed block or of a dropped record stay until an orphan sweep, which cover
 | Error | When |
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
-| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
+| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it; the root `""`, or on the filesystem a directory, as a `move` source raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |

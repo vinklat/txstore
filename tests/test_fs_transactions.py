@@ -6,6 +6,7 @@ The lifecycle every backend shares lives in `test_transactions.py`.
 from __future__ import annotations
 
 import errno
+import io
 import logging
 import os
 import stat
@@ -728,6 +729,48 @@ def test_revert_refuses_an_original_that_became_a_link_to_a_directory(storage: S
     assert storage.get("a.deb") == b"orig"
     assert storage.get("pool/d") == b"file"
     assert storage.get("pool/real/x") == b"x"
+
+
+_WRITES: dict[str, Callable[[StorageFS, str], object]] = {
+    "put": lambda s, name: s.put(name, b"file 3"),
+    "put_stream": lambda s, name: s.put_stream(name, io.BytesIO(b"file 3")),
+}
+
+
+@pytest.mark.parametrize("write", _WRITES.values(), ids=_WRITES)
+def test_a_write_onto_a_directory_with_its_backup_staged_is_refused_by_the_commit(
+    storage: StorageFS, write: Callable[[StorageFS, str], object]
+) -> None:
+    """Its BACKUP is not copied again, so nothing at staging reads the directory."""
+    storage.put("pool/d", b"file")
+    storage.transaction_begin()
+    storage.put("pool/d", b"file 2")
+    _replace_by_directory(storage, "pool/d")
+
+    write(storage, "pool/d")
+
+    assert storage.get("pool/d") == b"file 3"
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+    assert Path(storage.base_dir, "pool/d").is_dir()
+
+
+@pytest.mark.parametrize("write", _WRITES.values(), ids=_WRITES)
+def test_a_write_onto_a_link_to_a_directory_is_refused_at_staging(
+    storage: StorageFS, write: Callable[[StorageFS, str], object]
+) -> None:
+    """The call resolves the link, so it finds no BACKUP and fails to copy the directory."""
+    storage.put("pool/d", b"file")
+    storage.transaction_begin()
+    storage.put("pool/d", b"file 2")
+    link = _replace_by_directory_link(storage, "pool/d")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match="Failed to create backup"):
+        write(storage, "pool/d")
+
+    assert link.is_symlink()
+    assert storage.hidden_objects() == footmarks
 
 
 def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: StorageFS) -> None:

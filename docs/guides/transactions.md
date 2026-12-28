@@ -108,6 +108,11 @@ under several tokens, several transactions left it: choose by content, `get_meta
 mode. With raw calls, `save(other.find_transaction_footmarks([model]))` copies only what `model`
 from `transaction_begin` left.
 
+`kept` can also hold what older failed blocks and raw transactions left, even under a single token,
+and such a backup can be older than the object there now. Put back only what this incident lost: the
+original of a `d` that became a directory, an object moved or copied out of a removed directory, or
+an original that a commit which failed part-way overwrote or deleted.
+
 ### Clear the directory
 
 With raw calls, these steps fail while the transaction is active: start at
@@ -141,17 +146,18 @@ If `d` is still there, something in it is in use: keep it, and write to another 
 stays refused as a whole, so undo it by hand: save the originals as with raw calls above, with
 `model = history.load()[-1]` for `revert_last`, move each back, `d` to another path, and delete what
 the transaction created. After that, `history.pop_last()` drops the record, so `revert_last` can go
-on with older ones.
+on with older ones. It refuses each older one that also wrote or deleted `d`: undo that one by hand
+too, taking the path you moved `d` to as `d`.
 
 Do not use `storage.rmdir("d")` to clear the directory: it deletes everything in `d`, follows a
 symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Finish the work
 
-After a `maybe_transaction` block, put back what you saved, then change the block before you run it
-again: write only one of `d` and `d/child`, and do not call `rmdir` on a directory in which the
-block changed something. Unchanged, it is refused again, or commits without the objects that `rmdir`
-removed.
+After a `maybe_transaction` block, put back what this incident lost, then change the block before
+you run it again: write only one of `d` and `d/child`, and do not call `rmdir` on a directory in
+which the block changed something. Unchanged, it is refused again, or commits without the objects
+that `rmdir` removed.
 
 With raw calls the transaction is still active. Do not discard it yet: that drops every staged
 write, and the originals that an earlier commit attempt overwrote or deleted before it failed
@@ -160,7 +166,8 @@ part-way.
 To keep `d/child` when `d` is new and written with `put`, drop it with `storage.delete("d")` and
 retry the commit. Otherwise move what you staged below `d` to a free path, for example
 `storage.move("d/child", "kept/child")`, clear the directory from a second storage instance on the
-same root, and retry the commit.
+same root, and retry the commit. Keep the active transaction's own footmarks in `d`: without them
+every retry fails. If they stop `d` from being empty, start over.
 
 Start over only if the directory cannot be cleared, or `rmdir` removed what you staged in it:
 

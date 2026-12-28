@@ -60,14 +60,21 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 
 After a refused `maybe_transaction` block, the directory `d` and the block's footmarks stay; after a
 block whose body raised, only the directory does → [STORAGE.md](../../STORAGE.md#failure-semantics).
-A later block that writes only below `d` needs no cleanup. One that writes the file `d` fails with
-`Failed to create backup` until the directory is gone: remove it with `storage.rmdir("d")` before
-anything else writes there. `rmdir` acts at once, deletes everything in `d`, and cannot be reverted.
-The other footmarks are harmless; an orphan sweep reclaims them →
-[history.md](history.md#retention).
+A later block that writes only below `d` needs no cleanup. One that writes the file `d` raises
+`StorageException` until the directory is gone. If `list()` names nothing under `d/` and no
+committed transaction you may still revert touched it, remove it with `storage.rmdir("d")`;
+otherwise write to another path. `rmdir` acts at once, deletes everything in `d`, footmarks
+included, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi). The other footmarks
+are harmless; an orphan sweep reclaims them → [history.md](history.md#retention).
 
-With raw calls the transaction is still active, so you can drop the staged write and commit again →
-[STORAGE.md](../../STORAGE.md#lifecycle).
+With raw calls the transaction is still active. If `d` was new, choose what to keep, then commit
+again:
+
+- To keep `d/child`, call `storage.delete("d")`. If a `move` staged `d`, do not: the commit would
+  still delete the move's source.
+- To keep the file `d`, call `storage.delete("d/child")`, then `storage.rmdir("d")`.
+
+Other cases → [STORAGE.md](../../STORAGE.md#lifecycle).
 
 ## Errors you will see
 

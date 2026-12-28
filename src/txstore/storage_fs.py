@@ -212,6 +212,14 @@ class StorageFS(FootmarkMixin, Storage):
         mode = self._stat_mode(full)
         return mode is not None and stat.S_ISREG(mode)
 
+    def _obj_is_container(self, full: str) -> bool:
+        """Return True iff `full` is a directory; a FIFO or device can be replaced, so it is none.
+
+        Any error but "not found" → `StorageException`, as in `_obj_exists`.
+        """
+        mode = self._stat_mode(full)
+        return mode is not None and stat.S_ISDIR(mode)
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff both paths name one file: a case or Unicode alias, or a hard link."""
         try:

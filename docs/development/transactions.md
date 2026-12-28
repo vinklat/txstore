@@ -36,8 +36,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - Commit leaves the footmarks in place: they are what revert uses to restore originals. Retention
   reclaims them later.
 - Commit and revert map each listed footmark to its original by the listed name, never the resolved
-  path, and check every original through `_checked_full` (`_obj_check_reserved`) before the first
-  write, so a planted footmark naming a reserved object, the root, or a path outside it raises
+  path, and check every original through `_checked_full` (`_obj_check_reserved`, then
+  `_obj_is_container`) before the first write, so a planted footmark naming a reserved object, the
+  root, or a path outside it, or an original that became a directory on FS, raises
   `StorageException` with nothing applied → [STORAGE.md](../../STORAGE.md#lifecycle),
   [VALIDATION.md](../../VALIDATION.md#filename-safety).
 - Commit also passes each listed PUT and BACKUP footmark through `_obj_checked_footmark` before the

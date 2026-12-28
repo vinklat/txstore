@@ -208,6 +208,23 @@ def test_storage_fs_a_staged_write_onto_a_directory_is_refused(
     assert os.listdir(storage.base_dir) == ["d"], "refused at staging: no footmark left"
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda s: s.put("d", b"x"), id="put"),
+        pytest.param(lambda s: s.put_stream("d", io.BytesIO(b"x")), id="put_stream"),
+    ],
+)
+def test_storage_fs_a_plain_write_onto_a_directory_is_refused(
+    storage: StorageFS, write: Callable[[StorageFS], object]
+) -> None:
+    storage.put("d/x", b"x")
+    with pytest.raises(StorageException):
+        write(storage)
+    assert os.listdir(storage.base_dir) == ["d"]
+    assert os.listdir(Path(storage.base_dir, "d")) == ["x"]
+
+
 def test_storage_fs_exists_checks_a_staged_write_not_the_directory_it_shadows(
     storage: StorageFS,
 ) -> None:
@@ -240,11 +257,11 @@ def test_storage_fs_unreadable_parent_is_a_backend_error_not_a_missing_object(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-@pytest.mark.parametrize("probe", ["_obj_exists", "_obj_is_object"])
+@pytest.mark.parametrize("probe", ["_obj_exists", "_obj_is_object", "_obj_is_container"])
 def test_storage_fs_existence_probes_raise_on_an_unreadable_parent(
     storage: StorageFS, probe: str
 ) -> None:
-    """Both probes read only "not found" as absence → STORAGE.md#backend-primitives."""
+    """Every probe reads only "not found" as absence → STORAGE.md#backend-primitives."""
     storage.put("locked/x", b"x")
     locked = Path(storage.base_dir, "locked")
     locked.chmod(0o000)
@@ -964,6 +981,20 @@ def test_storage_fs_rmdir_removes_recursively(storage: StorageFS) -> None:
     storage.put("d/f.txt", b"x")
     storage.rmdir("d")
     assert not (Path(storage.base_dir) / "d").exists()
+
+
+def test_storage_fs_rmdir_of_a_link_removes_the_directory_it_resolves_to(
+    storage: StorageFS,
+) -> None:
+    storage.put("real/x", b"x")
+    storage.put("keep", b"k")
+    Path(storage.base_dir, "real/.dot").write_bytes(b"dot")
+    Path(storage.base_dir, "link").symlink_to("real")
+
+    storage.rmdir("link")
+
+    assert not Path(storage.base_dir, "real").exists()
+    assert storage.get("keep") == b"k"
 
 
 def test_storage_fs_rmdir_missing_raises(storage: StorageFS) -> None:

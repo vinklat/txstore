@@ -19,7 +19,9 @@ history.revert_last()  # undo the newest transaction, drop its record, and retur
 history.pop_last()  # drop the newest record without touching objects
 ```
 
-Revert is latest-only; walk back by calling it repeatedly.
+Revert is latest-only; walk back by calling it repeatedly. On the filesystem, do not revert past an
+`rmdir` of a directory that a transaction moved or copied objects out of: they are lost →
+[STORAGE.md](../../STORAGE.md#lifecycle), [Transactions](transactions.md#rules-worth-knowing).
 
 With no other writer running, note the last record in the history before `revert_last` or
 `pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
@@ -57,7 +59,8 @@ reverted any more.
 The orphan sweep (`orphans=True`) removes footmarks that belong to no record: leftovers of a crashed
 writer, a failed or interrupted discard, a failed commit, a raw `transaction_begin` /
 `transaction_commit` (which records nothing, so its model stops being revertable), or a history file
-you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it.
+you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it. After a
+failed commit, first [save what exists only once](transactions.md#save-what-exists-only-once).
 
 ## The writer lock
 
@@ -80,6 +83,7 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 | -- | -- |
 | `StorageException` | Malformed history file or record, a failed history write (which may still have landed → [The log](#the-log)), lock failure, a nested lock on the same root, revert on a non-transactional backend. |
 | `StorageException` (unlistable directory) | On the filesystem, a call that lists footmarks meets a directory it cannot list, such as a root-owned `lost+found`; no object changes, but `maybe_transaction` leaves its footmarks to an orphan sweep. Make it readable, or use a subdirectory as the root → [STORAGE.md](../../STORAGE.md#failure-semantics). |
+| `StorageException` (path is a directory) | On the filesystem, reverting a transaction that wrote, moved, or deleted `d`, or changed its metadata, while a directory `d` is there, left by `mkdir("d")`, by a write to `d/child` outside a transaction, by a later one that was reverted or whose block failed, or by another program, which can also leave a symlink to a directory. If a block failed, first [save what exists only once](transactions.md#save-what-exists-only-once). Then [clear the directory](transactions.md#clear-the-directory) and revert again. Do not sweep orphans: that also deletes backups you may need → [STORAGE.md](../../STORAGE.md#lifecycle). |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageTooLargeException` | `load()` on a storage without transactions (HTTP) meets a history over the cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |
 | `ValueError` | `keep` or `max_age_days` out of range, a non-integer `TXSTORE_HISTORY_*` value, or a naive or non-`datetime` `now` passed to `prune` → [VALIDATION.md](../../VALIDATION.md#history-retention). |

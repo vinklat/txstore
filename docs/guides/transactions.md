@@ -78,36 +78,35 @@ a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycl
 - **A commit failed part-way, on any backend.** Each original it overwrote or deleted exists only in
   its backup, the hidden object `.a.<token>` for `a`.
 
-Copy the hidden objects instead of reading them with `get`, so that metadata and file modes survive.
-`copy` and `move` replace whatever is at the destination, so for each incident use a new, empty
-folder in place of `kept`, here and below. With raw calls, `model` from `transaction_begin` finds
-the hidden objects:
+This copies every footmark of no recorded transaction, with its metadata and file mode, which `get`
+would lose:
 
 ```python
+from base64 import b64decode
 from pathlib import PurePosixPath
 
-from txstore import ObjectOperation, make_storage
+from txstore import ObjectOperation, TransactionHistory, make_storage
 
 other = make_storage("fs:///srv/data")  # a second instance, so the copies are not staged
 
 
-def save(operation, folder):  # `d` becomes `<folder>/d.saved`
-    suffix = f".{model.footmarks[operation.value]}"
-    for path in map(PurePosixPath, other.hidden_objects()):
-        if path.name.endswith(suffix):
-            name = path.name[1:].removesuffix(suffix)
-            other.copy(str(path), str(folder / path.with_name(f"{name}.saved")))
+def save(footmarks):  # `a/.d.<token>` becomes `kept/<operation>/a/_d.<token>`
+    for path in map(PurePosixPath, footmarks):
+        token = path.name.rpartition(".")[2]
+        operation = ObjectOperation(b64decode(token.replace("@", "/"))[-1])
+        copy = PurePosixPath("kept", operation.name, path.with_name(f"_{path.name[1:]}"))
+        other.copy(str(path), str(copy))
 
 
-save(ObjectOperation.BACKUP, "kept/originals")
-save(ObjectOperation.PUT, "kept/staged")  # staged writes, moved and copied objects included
+records = TransactionHistory(other).load()
+save(other.find_orphaned_footmarks([record.footmarks for record in records]))
 ```
 
-A `maybe_transaction` block gives you no model. The dry run in
-[Clear the directory](#clear-the-directory) lists what it left, such as `.d.<token>` for `d`. Of two
-names that differ in one character, the first is the backup and the second the staged write or
-delete, even if both have the same content. If several blocks left such names, choose between them
-by content and `get_metadata`. Save the one you need with `storage.copy(path, "kept/d.saved")`.
+`kept/BACKUP` then holds the originals, `kept/PUT` the staged writes, moved and copied objects
+included, and `kept/DELETE` an empty object for each staged delete. If one of them holds a path
+under several tokens, several transactions left it: choose by content, `get_metadata`, and file
+mode. With raw calls, `save(other.find_transaction_footmarks([model]))` copies only what `model`
+from `transaction_begin` left.
 
 ### Clear the directory
 
@@ -129,7 +128,8 @@ With raw calls, these steps fail while the transaction is active: start at
    of commits that failed part-way: keep these. If you cannot tell them apart, delete none.
 
 2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
-   first, outside a transaction: `storage.move("d/child", "kept/child")`.
+   first, outside a transaction, to a free path, since `move` replaces what is there:
+   `storage.move("d/child", "kept/child")`.
 
 3. Remove the directory outside txstore, only if it is empty:
 
@@ -138,7 +138,7 @@ With raw calls, these steps fail while the transaction is active: start at
    ```
 
 If `d` is still there, something in it is in use: keep it, and write to another path. A revert then
-stays refused as a whole, so undo it by hand: save the originals as above, with
+stays refused as a whole, so undo it by hand: save the originals as with raw calls above, with
 `model = history.load()[-1]` for `revert_last`, move each back, `d` to another path, and delete what
 the transaction created. After that, `history.pop_last()` drops the record, so `revert_last` can go
 on with older ones.
@@ -158,7 +158,7 @@ write, and the originals that an earlier commit attempt overwrote or deleted bef
 part-way.
 
 To keep `d/child` when `d` is new and written with `put`, drop it with `storage.delete("d")` and
-retry the commit. Otherwise move what you staged below `d` elsewhere, for example
+retry the commit. Otherwise move what you staged below `d` to a free path, for example
 `storage.move("d/child", "kept/child")`, clear the directory from a second storage instance on the
 same root, and retry the commit.
 

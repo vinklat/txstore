@@ -88,7 +88,7 @@ not copied here.
 | History reclaim | Expired footmarks reclaimed from the commit's own listing with the removed paths reported; dry run reports the same paths; a footmark matched only on its exact `.<token>` tail. |
 | History orphans and forget | Orphans swept only when asked; a symlinked footmark refused on reclaim as on discard; a forget handed found paths lists nothing and deletes only its own footmarks. |
 | Footmark wire | Golden vectors captured from a protobuf runtime for encode and decode, including negative and boundary values; proto3 decoding of absent, repeated, unknown, and wrong-wire-type fields; every rejection rule → [STORAGE.md](STORAGE.md#footmarks). |
-| Footmark token order | The tokens of one transaction sorting BACKUP, PUT, DELETE and differing in one character, for every base64 padding → [STORAGE.md](STORAGE.md#footmarks). |
+| Footmark operation byte | The last decoded byte of a BACKUP, PUT, and DELETE token giving its operation, for every base64 padding → [STORAGE.md](STORAGE.md#footmarks). |
 | Timestamps | Golden text forms for every fraction width and range edge; accepted and rejected parse inputs; range refusal; datetime round trip → [STORAGE.md](STORAGE.md#timestamps). |
 | S3 client | Bucket and object operations against moto; replace-only metadata rewrite, lowercase keys on read → [STORAGE.md](STORAGE.md#s3-metadata-rewrites). |
 | S3 copy attributes | On the single and the multipart copy: user metadata, content and storage headers, and tags kept → [STORAGE.md](STORAGE.md#s3-copies); the canned ACL kept → [STORAGE.md](STORAGE.md#s3-acl-rules). |

@@ -186,12 +186,10 @@ def test_split_footmark_path_rejects_other_names(path: str) -> None:
 
 
 @pytest.mark.parametrize("transaction_id", [2**7, 1, 2**14], ids=["pad-0", "pad-1", "pad-2"])
-def test_the_tokens_of_one_transaction_sort_by_operation(transaction_id: int) -> None:
-    """A user with no model tells the BACKUP from the staged write by this order."""
-    timestamp = Timestamp(seconds=1_700_000_000, nanos=0)
+def test_the_last_byte_of_a_token_is_its_operation(transaction_id: int) -> None:
+    """A user with no model tells the BACKUP from the staged write by this byte."""
+    _, *tokens = build_footmarks(transaction_id, Timestamp(seconds=1_700_000_000, nanos=0))
 
-    _, backup, put, delete = build_footmarks(transaction_id, timestamp)
+    decoded = [base64.b64decode(token.replace("@", "/"))[-1] for token in tokens]
 
-    assert backup < put < delete
-    for other in (put, delete):
-        assert sum(a != b for a, b in zip(backup, other, strict=True)) == 1
+    assert decoded == [ObjectOperation.BACKUP, ObjectOperation.PUT, ObjectOperation.DELETE]

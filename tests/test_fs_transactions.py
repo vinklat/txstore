@@ -726,6 +726,67 @@ def test_orphan_sweep_with_an_unlistable_directory_deletes_nothing(storage: Stor
     assert storage.find_orphaned_footmarks([]) == orphans
 
 
+class _UntypedEntry:
+    """A directory entry whose type needs a stat, as on some NFS and FUSE mounts, that fails."""
+
+    def __init__(self, entry: os.DirEntry[str]) -> None:
+        self.path = entry.path
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        raise OSError(errno.EIO, "stat", self.path)
+
+
+@contextmanager
+def _untyped(directory: Path) -> Iterator[None]:
+    """Fail reading the entry type of `directory` in its parent's listing."""
+    real_scandir = os.scandir
+
+    @contextmanager
+    def scandir(path: str) -> Iterator[Iterator[os.DirEntry[str] | _UntypedEntry]]:
+        with real_scandir(path) as entries:
+            yield (_UntypedEntry(e) if e.path == str(directory) else e for e in entries)
+
+    with patch("txstore.storage_fs.os.scandir", side_effect=scandir):
+        yield
+
+
+def test_revert_with_an_entry_of_unknown_type_changes_nothing_and_keeps_the_record(
+    storage: StorageFS,
+) -> None:
+    """Taking the directory for a file would hide its footmarks → STORAGE.md."""
+    with maybe_transaction(storage):
+        storage.put("a/x", b"new")
+        storage.put("b/y", b"new")
+    history = TransactionHistory(storage)
+
+    with (
+        _untyped(Path(storage.base_dir, "a")),
+        pytest.raises(StorageException, match="Cannot list .*/a"),
+    ):
+        history.revert_last()
+
+    assert sorted(storage.list()) == ["a/x", "b/y"]
+    assert len(history.load()) == 1
+
+
+@pytest.mark.parametrize("finish", ["transaction_commit", "transaction_discard"])
+def test_commit_and_discard_with_an_entry_of_unknown_type_change_nothing(
+    storage: StorageFS, finish: str
+) -> None:
+    storage.put("a/x", b"old")
+    storage.transaction_begin()
+    storage.put("a/x", b"new")
+    storage.put("b/y", b"new")
+    root = Path(storage.base_dir)
+
+    with _untyped(root / "a"), pytest.raises(StorageException, match="Cannot list .*/a"):
+        getattr(storage, finish)()
+
+    assert storage.in_transaction()
+    assert (root / "a/x").read_bytes() == b"old"
+    assert not (root / "b/y").exists()
+
+
 @contextmanager
 def _failing_directory_fsync(directory: Path) -> Iterator[None]:
     """Fail the fsync of `directory` itself, after the rename into it landed."""

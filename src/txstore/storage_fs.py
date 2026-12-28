@@ -141,7 +141,7 @@ class StorageFS(FootmarkMixin, Storage):
         """
         base = self.base_dir
         base_prefix_len = len(os.path.join(base, ""))  # "/" already ends with the separator.
-        for dirpath, _dirnames, filenames in os.walk(base, onerror=self._raise_unlistable):
+        for dirpath, filenames in self._walk(base):
             if dirpath == base:
                 rel_dir = ""
             else:
@@ -149,9 +149,39 @@ class StorageFS(FootmarkMixin, Storage):
             for filename in filenames:
                 yield rel_dir + filename
 
+    def _walk(self, top: str) -> Iterator[tuple[str, builtins.list[str]]]:
+        """Yield `(directory, file names)` top-down, never descending into a symlink.
+
+        `os.walk` takes an entry whose type it cannot read for a file without calling `onerror`,
+        which would hide everything below a directory.
+
+        Raises:
+            StorageException: If a directory cannot be listed or an entry's type cannot be read.
+        """
+        pending = [top]
+        while pending:
+            path = pending.pop()
+            if path != top and os.path.islink(path):  # Replaced since its parent was listed.
+                continue
+            dirs: builtins.list[str] = []
+            files: builtins.list[str] = []
+            try:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        # Not following: one unreachable symlink must not fail every listing.
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs.append(entry.path)
+                        elif not (entry.is_symlink() and os.path.isdir(entry.path)):
+                            files.append(entry.name)
+            except OSError as exc:
+                self._raise_unlistable(exc)
+                continue
+            yield path, files
+            pending.extend(reversed(dirs))
+
     @staticmethod
     def _raise_unlistable(exc: OSError) -> None:
-        """Raise an `os.walk` failure, except for a directory that is missing or gone meanwhile."""
+        """Raise a listing failure, except for a directory that is missing or gone meanwhile."""
         if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
             raise StorageException(f"Cannot list {exc.filename}: {exc}") from exc
 

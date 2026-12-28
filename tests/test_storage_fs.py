@@ -288,9 +288,33 @@ def test_storage_fs_list_ignores_a_directory_gone_during_the_walk(
 
 
 def test_storage_fs_lists_paths_relative_to_the_filesystem_root() -> None:
-    walked = [("/", ["etc"], ["top"]), ("/etc", ["apt"], ["hosts"]), ("/etc/apt", [], ["s"])]
-    with patch("txstore.storage_fs.os.walk", return_value=walked):
+    walked = [("/", ["top"]), ("/etc", ["hosts"]), ("/etc/apt", ["s"])]
+    with patch.object(StorageFS, "_walk", return_value=walked):
         assert list(StorageFS("/")._obj_iter_rel_all()) == ["top", "etc/hosts", "etc/apt/s"]
+
+
+def test_storage_fs_list_reads_symlinks_without_following_or_failing(storage: StorageFS) -> None:
+    """A link to a directory is skipped; any other, a broken or looping one too, is a file."""
+    storage.put("a/x", b"x")
+    root = Path(storage.base_dir)
+    for name, target in {"dir": "a", "file": "a/x", "gone": "missing", "loop": "loop"}.items():
+        (root / name).symlink_to(target)
+    assert sorted(storage._obj_iter_rel_all()) == ["a/x", "file", "gone", "loop"]
+
+
+def test_storage_fs_list_skips_a_directory_replaced_by_a_symlink(
+    storage: StorageFS, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret").write_bytes(b"")
+    storage.put("top", b"")
+    storage.mkdir("a")
+    directory = Path(storage.base_dir, "a")
+    paths = iter(storage._obj_iter_rel_all())
+    assert next(paths) == "top"
+    directory.rmdir()
+    directory.symlink_to(outside)
+    assert list(paths) == []
 
 
 def test_storage_fs_put_keeps_metadata_under_a_read_only_mode(storage: StorageFS) -> None:

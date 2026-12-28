@@ -286,7 +286,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| `fs` directory that cannot be listed | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |
+| `fs` directory that cannot be listed, or holds an entry whose type cannot be read | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |
 | `fs` directory gone since the walk began | Skipped; the listing continues. |
 | `fs` root missing or not a directory | Lists as empty, without an exception. |
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |

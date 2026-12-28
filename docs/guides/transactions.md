@@ -63,36 +63,81 @@ after a block whose body raised, only the directory does →
 [STORAGE.md](../../STORAGE.md#failure-semantics). A later block that writes only below `d` needs no
 cleanup. One that writes the file `d` raises `StorageException` until the directory is cleared.
 
-If the block replaced a file `d` that has since become a directory, or called `rmdir`, a footmark
-may be the only copy of an object. Save it before you delete any footmark or sweep orphans →
-[STORAGE.md](../../STORAGE.md#failure-semantics).
+### Save what exists only once
 
-To clear the directory:
+Usually nothing is at risk: a refused commit applied nothing. In these cases, act before you delete
+a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycle):
 
-1. Delete the refused block's own footmarks in it, by the paths `storage.hidden_objects()` returns:
-   `storage.delete("d/.child.<token>")`. The block applied nothing, so they undo nothing. Keep the
-   footmarks of any other transaction.
+- **Another program replaced the file `d` with a directory.** The original exists only in its
+  backup, the hidden object `.d.<token>`. The staged write has nearly the same name, and `get("d")`
+  returns that one, not the original.
+- **Another program replaced `d` with a symlink to a directory.** Remove the link itself; until
+  then, `get("d")` does not find the staged write.
+- **You moved an object out of a directory and then called `rmdir` on it.** The copy staged at the
+  new path is the only one left, and the move cannot be repeated.
 
-2. Remove it outside txstore, only if it is empty:
+With raw calls, `model` from `transaction_begin` finds every backup, and `get` reads a moved object
+at its new path:
+
+```python
+from txstore import ObjectOperation
+
+token = model.footmarks[ObjectOperation.BACKUP.value]
+backups = {p: storage.get(p) for p in storage.hidden_objects() if p.endswith(f".{token}")}
+```
+
+A `maybe_transaction` block gives you no model. Read the hidden objects named after the path,
+`.d.<token>` for `d`, and pick the one with the content you expect.
+
+### Clear the directory
+
+1. Delete the footmarks the refused commit left in `d`. This dry run changes nothing and lists the
+   footmarks of no recorded transaction:
+
+   ```python
+   from txstore import HistoryRetention, TransactionHistory
+
+   history = TransactionHistory(storage)
+   print(history.prune(HistoryRetention(), orphans=True, dry_run=True).orphans)
+   ```
+
+   Delete those under `d/` one by one, with `storage.delete("d/.child.<token>")`. The list also
+   holds the footmarks of raw transactions and of commits that failed part-way: keep these. If you
+   cannot tell them apart, delete none.
+
+2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
+   first, outside a transaction: `storage.move("d/child", "kept/child")`.
+
+3. Remove the directory outside txstore, only if it is empty:
 
    ```sh
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-If `d` is still there, something in it is in use: keep it, and write to another path. Do not use
-`storage.rmdir("d")` for this: it deletes everything in `d`, follows a symlink, and cannot be
-reverted → [STORAGE.md](../../STORAGE.md#lifecycle).
+If `d` is still there, something in it is in use: keep it, and write to another path. For a revert,
+read the original from its backup as above, with `model = history.load()[-1]` for `revert_last`, and
+write it to another path. Do not use `storage.rmdir("d")` to clear the directory: it deletes
+everything in `d`, follows a symlink, and cannot be reverted.
 
-With raw calls the transaction is still active. Unless an earlier commit attempt failed part-way →
-[STORAGE.md](../../STORAGE.md#lifecycle), start over:
+### Finish the work
 
-1. Read what you still need with `storage.get` and `storage.get_metadata`: the discard drops every
-   staged write, not only `d` and `d/child`. If `d` was a file before, include its backup footmark.
+After a `maybe_transaction` block, put back what you saved, then change the block before you run it
+again, or it is refused again: write only one of `d` and `d/child`, and do not call `rmdir` on a
+directory in which the block changed something.
+
+With raw calls the transaction is still active. If an earlier commit attempt failed part-way, clear
+the directory and retry the commit; a discard would lose the originals it already overwrote.
+Otherwise start over:
+
+1. Save the backups as above. Also read every staged write you cannot produce again, with
+   `storage.get` and `storage.get_metadata`: the discard drops them all, not only `d` and `d/child`.
    Note file modes too, which `get_metadata` does not return.
 2. Call `storage.transaction_discard()`.
-3. Clear the directory as above.
-4. If `d` was a file before, put it back first, on its own.
-5. Redo the writes, moves, and deletes in a new transaction, using only one of `d` and `d/child`.
+3. Clear the directory.
+4. Put back first, on their own, `d` if it was a file before, and at its new path each object you
+   moved out of a removed directory.
+5. Redo the other writes, moves, and deletes in a new transaction, using only one of `d` and
+   `d/child`.
 
 ## Errors you will see
 

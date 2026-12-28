@@ -5,6 +5,12 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.8 - 2026-12-28
+
+Filesystem commits and reverts refuse a directory over an original before any write, copies and
+history writes are fsynced, unlistable directories raise, and HTTP requests send `+` as `%2B`.
+Release → [v0.1.8](https://github.com/vinklat/txstore/releases/tag/v0.1.8).
+
 | Change | Migration |
 | -- | -- |
 | HTTP `+` sent as `%2B` | `StorageHTTP` sends each `+` in the base path and key as `%2B`, so an S3-hosted repository serves such an object instead of answering 404; keys are unchanged. A test mock or proxy rule that matches the raw `+` URL needs `%2B` too → [STORAGE.md](STORAGE.md#backend-specifics). |

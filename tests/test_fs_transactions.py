@@ -532,6 +532,96 @@ def test_revert_refuses_a_put_footmark_whose_original_leaves_the_root(
     assert victim.read_bytes() == b"keep me"
 
 
+def _replace_by_directory(storage: StorageFS, rel: str) -> None:
+    """Put a directory where the object `rel` is, as a writer outside the transaction can."""
+    path = Path(storage.base_dir, rel)
+    path.unlink()
+    path.mkdir()
+
+
+# `a.deb` sits at the root and the conflict under `pool/`, so `a.deb` lists first: a check that ran
+# only when its own object is written would come after `a.deb` was already changed.
+@pytest.mark.parametrize(
+    "occupy",
+    [
+        pytest.param(lambda s: s.put("pool/d/child", b"child"), id="put-child"),
+        pytest.param(lambda s: s.mkdir("pool/d"), id="mkdir"),
+    ],
+)
+def test_commit_refuses_a_staged_write_whose_path_became_a_directory(
+    storage: StorageFS, occupy: Callable[[StorageFS], None]
+) -> None:
+    storage.put("a.deb", b"orig")
+    storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/d", b"file")
+    occupy(storage)
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+    assert Path(storage.base_dir, "a.deb").read_bytes() == b"orig"
+
+
+def test_commit_succeeds_once_the_write_onto_a_directory_is_dropped(storage: StorageFS) -> None:
+    storage.put("a.deb", b"orig")
+    storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/d", b"file")
+    storage.put("pool/d/child", b"child")
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+
+    storage.delete("pool/d")
+    storage.transaction_commit()
+
+    assert sorted(storage.list()) == ["a.deb", "pool/d/child"]
+    assert storage.get("a.deb") == b"new"
+    assert storage.get("pool/d/child") == b"child"
+
+
+def test_commit_refuses_a_staged_delete_whose_original_became_a_directory(
+    storage: StorageFS,
+) -> None:
+    storage.put("a.deb", b"orig")
+    storage.put("pool/d", b"file")
+    storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.delete("pool/d")
+    _replace_by_directory(storage, "pool/d")
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+    assert Path(storage.base_dir, "a.deb").read_bytes() == b"orig"
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["created", "modified"])
+def test_revert_refuses_an_original_that_became_a_directory(
+    storage: StorageFS, existing: bool
+) -> None:
+    """Both `a` objects precede `pool/d` in their loop: revert deletes, then restores."""
+    storage.put("a.deb", b"orig")
+    if existing:
+        storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("a.new", b"created")
+    storage.put("pool/d", b"file 2")
+    storage.transaction_commit()
+    _replace_by_directory(storage, "pool/d")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_revert(model)
+
+    assert storage.get("a.deb") == b"new"
+    assert storage.get("a.new") == b"created"
+    assert storage.hidden_objects() == footmarks
+
+
 def test_transaction_forget_orphans_reclaims_real_footmarks(storage: StorageFS) -> None:
     """The symlink refusal must not block an ordinary nested footmark."""
     token = _orphan_model().footmarks[ObjectOperation.PUT.value]

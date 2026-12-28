@@ -14,6 +14,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | `fs` `delete_metadata` on read-only modes | In a transaction, `delete_metadata` on an object without owner-write raises `StorageException`, as outside one; it only seemed to work because the staged copy had lost the metadata. `put` the object with its `acl` and no `metadata` instead → [STORAGE.md](STORAGE.md#storage-abi). |
 | `fs` fsync | History writes and every copy, transaction backups, commits, and reverts included, are fsynced, so they take longer; a `put` outside a transaction is not → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` copy into an unreadable directory | A `copy` into a directory the txstore user can write but not read raises `StorageException`, since it cannot be fsynced; make the directory readable → [STORAGE.md](STORAGE.md#failure-semantics). |
+| `fs` directory over an original | A commit or revert whose original became a directory, as after a `put` to `d` and then `d/child` in one transaction, raises `StorageException` before any write instead of part-way; `delete` the staged `d` to commit the rest → [STORAGE.md](STORAGE.md#lifecycle). |
 
 ## 0.1.7 - 2026-12-26
 

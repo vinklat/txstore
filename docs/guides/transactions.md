@@ -52,6 +52,7 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | `put` then `delete` of the same path | No object after commit. |
 | `delete` then `put` | A new object after commit. |
 | Metadata change | The original is backed up first, so revert restores it. |
+| On the filesystem, `put` to `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory → [STORAGE.md](../../STORAGE.md#lifecycle). |
 | Two transactions on one instance | Refused: one active transaction per instance. |
 | Backend fails during commit | Atomicity is best-effort; some objects may already be applied. |
 

@@ -307,6 +307,15 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         return self._obj_exists(full)
 
+    def _obj_is_container(self, full: str) -> bool:
+        """Return True iff `full` is a directory, which no commit or revert can write or delete.
+
+        Defaults to False without a request, since S3 keys have no containers
+        → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
+        del full
+        return False
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
 
@@ -985,9 +994,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         if gone:
             raise StorageException(f"Cannot commit: staged footmark gone: {min(gone)}")
         has_changes = bool(cat.put or cat.delete or cat.backup)
-        # Every original and copied footmark is checked before the first write: a refusal is
-        # permanent, so a check inside the loops would leave a half-applied commit no retry could
-        # finish.
+        # Every original and copied footmark is checked before the first write: a retry alone
+        # meets the same refusal, so a check inside the loops would leave a half-applied commit.
         puts = self._checked_footmarks(cat.put)
         deletes = [self._checked_full(original) for original in cat.delete.values()]
         # Checked, never copied: if revert would refuse a BACKUP, commit would overwrite the
@@ -1040,14 +1048,18 @@ class FootmarkMixin(ReclaimMixin, ABC):
         symlink would otherwise map to its target. The original passes the reserved check, which
         on `fs` also refuses a path that resolves outside the root, so a planted footmark never
         makes commit or revert touch a reserved object, a nameless path, or anything outside the
-        root → [VALIDATION.md](VALIDATION.md#filename-safety).
+        root → [VALIDATION.md](VALIDATION.md#filename-safety). A directory there, as when
+        `d/child` is staged after `d`, would fail the commit or revert part-way.
 
         Raises:
-            StorageException: If the original is reserved, names no object, is the root, or
-                lies outside it.
+            StorageException: If the original is reserved, names no object, is the root, lies
+                outside it, or is a directory.
         """
         self._obj_check_reserved(original)
-        return self._obj_full(original)
+        full = self._obj_full(original)
+        if self._obj_is_container(full):
+            raise StorageException(f"Refusing original that is a directory: {original}")
+        return full
 
     def transaction_revert(self, transaction: TransactionModel) -> None:
         """Roll back a previously committed transaction.

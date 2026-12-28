@@ -302,7 +302,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Return True iff `full` holds an object, not a container; defaults to `_obj_exists`.
 
         Probes an original read, deleted, or metadata-changed as an object; footmark probes and
-        the write backup keep `_obj_exists`, so a write onto a container is refused at staging
+        the write backup keep `_obj_exists`, so the first backup of a container fails at staging
         → [STORAGE.md](STORAGE.md#backend-primitives).
         """
         return self._obj_exists(full)
@@ -807,7 +807,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _backup(self, rel: str) -> None:
         """Snapshot the original of `rel` for transaction rollback, when it exists.
 
-        Probes with `_obj_exists`, not `_obj_is_object`, so a write onto a container is refused
+        Probes with `_obj_exists`, not `_obj_is_object`, so the first backup of a container fails
         at staging → [STORAGE.md](STORAGE.md#backend-primitives).
         """
         if self._obj_exists(self._obj_full(rel)):

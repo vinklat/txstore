@@ -19,7 +19,9 @@ history.revert_last()  # undo the newest transaction, drop its record, and retur
 history.pop_last()  # drop the newest record without touching objects
 ```
 
-Revert is latest-only; walk back by calling it repeatedly.
+Revert is latest-only; walk back by calling it repeatedly. On the filesystem, do not revert past an
+`rmdir` of a directory that a transaction moved or copied objects out of: they are lost →
+[Transactions](transactions.md#rules-worth-knowing).
 
 With no other writer running, note the last record in the history before `revert_last` or
 `pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
@@ -57,7 +59,8 @@ reverted any more.
 The orphan sweep (`orphans=True`) removes footmarks that belong to no record: leftovers of a crashed
 writer, a failed or interrupted discard, a failed commit, a raw `transaction_begin` /
 `transaction_commit` (which records nothing, so its model stops being revertable), or a history file
-you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it.
+you moved away → [STORAGE.md](../../STORAGE.md#retention). It only runs when you ask for it. After a
+failed commit, first [save what exists only once](transactions.md#save-what-exists-only-once).
 
 ## The writer lock
 

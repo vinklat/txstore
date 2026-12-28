@@ -53,6 +53,7 @@ Raw calls leave no history record, so `TransactionHistory.revert_last` cannot se
 | `delete` then `put` | A new object after commit. |
 | Metadata change | The original is backed up first, so revert restores it. |
 | On the filesystem, `put` to a new `d`, then to `d/child` or `mkdir("d")` | The commit is refused with nothing applied, since `d` cannot be a file and a directory; if `d` already was a file, the second call raises instead. Write only one of the two → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit). |
+| `rmdir("d")` on the filesystem | Acts at once, even in a transaction, and is never undone. After a move or copy out of `d`, a body that raises or a later revert deletes the only copy left; after a move or change in `d` in the same block, the commit is refused. Call it on its own, once you no longer need to revert → [STORAGE.md](../../STORAGE.md#storage-abi), [Lifecycle](../../STORAGE.md#lifecycle). |
 | Two transactions on one instance | Refused: one active transaction per instance. |
 | Backend fails during commit | Atomicity is best-effort; some objects may already be applied. |
 
@@ -70,23 +71,39 @@ a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycl
 
 - **Another program replaced the file `d` with a directory, or with a symlink to one.** The original
   exists only in its backup, the hidden object `.d.<token>`. The staged write has nearly the same
-  name, and `get("d")` never returns the original. Remove a symlink itself, not its target; with raw
-  calls, do that before you read the staged write.
+  name, and `get("d")` never returns the original. Remove a symlink itself, not its target.
 - **You moved or copied an object out of a directory and then called `rmdir` on it.** The copy
-  staged at the new path is the only one left, and the call cannot be repeated.
+  staged at the new path, the hidden object `.e.<token>` for `e`, is the only one left, and the call
+  cannot be repeated.
+- **A commit failed part-way, on any backend.** Each original it overwrote or deleted exists only in
+  its backup, the hidden object `.a.<token>` for `a`.
 
-With raw calls, `model` from `transaction_begin` finds every backup, and `get` reads a moved or
-copied object at its new path:
+Copy the hidden objects instead of reading them with `get`, so that metadata and file modes survive.
+With raw calls, `model` from `transaction_begin` finds them:
 
 ```python
-from txstore import ObjectOperation
+from pathlib import PurePosixPath
 
-token = model.footmarks[ObjectOperation.BACKUP.value]
-backups = {p: storage.get(p) for p in storage.hidden_objects() if p.endswith(f".{token}")}
+from txstore import ObjectOperation, make_storage
+
+other = make_storage("fs:///srv/data")  # a second instance, so the copies are not staged
+
+
+def save(operation, folder):  # `d` becomes `<folder>/d.saved`
+    suffix = f".{model.footmarks[operation.value]}"
+    for path in map(PurePosixPath, other.hidden_objects()):
+        if path.name.endswith(suffix):
+            name = path.name[1:].removesuffix(suffix)
+            other.copy(str(path), str(folder / path.with_name(f"{name}.saved")))
+
+
+save(ObjectOperation.BACKUP, "kept/originals")
+save(ObjectOperation.PUT, "kept/staged")  # staged writes, moved and copied objects included
 ```
 
-A `maybe_transaction` block gives you no model. Read the hidden objects named after the path,
-`.d.<token>` for `d`, and pick the one with the content you expect.
+A `maybe_transaction` block gives you no model. Look at the hidden objects named after the path,
+`.d.<token>` for `d`, find the right one by its content and `get_metadata`, and save it with
+`storage.copy(path, "kept/d")`.
 
 ### Clear the directory
 
@@ -116,32 +133,40 @@ With raw calls, these steps fail while the transaction is active: start at
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-If `d` is still there, something in it is in use: keep it, and write to another path. For a revert,
-read the original from its backup as above, with `model = history.load()[-1]` for `revert_last`, and
-write it to another path. Do not use `storage.rmdir("d")` to clear the directory: it deletes
-everything in `d`, follows a symlink, and cannot be reverted.
+If `d` is still there, something in it is in use: keep it, and write to another path. A revert then
+stays refused as a whole, so undo it by hand: save the originals as above, with
+`model = history.load()[-1]` for `revert_last`, move each back, `d` to another path, and delete what
+the transaction created. After that, `history.pop_last()` drops the record, so `revert_last` can go
+on with older ones.
+
+Do not use `storage.rmdir("d")` to clear the directory: it deletes everything in `d`, follows a
+symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Finish the work
 
 After a `maybe_transaction` block, put back what you saved, then change the block before you run it
-again, or it is refused again: write only one of `d` and `d/child`, and do not call `rmdir` on a
-directory in which the block changed something.
+again: write only one of `d` and `d/child`, and do not call `rmdir` on a directory in which the
+block changed something. Unchanged, it is refused again, or commits without the objects that `rmdir`
+removed.
 
-With raw calls the transaction is still active. If an earlier commit attempt failed part-way, do not
-discard: that would lose the originals it already overwrote. Move what you staged below `d`
-elsewhere, for example `storage.move("d/child", "kept/child")`, clear the directory from a second
-storage instance on the same root, and retry the commit. If the directory cannot be cleared, save
-every backup before you discard.
+With raw calls the transaction is still active. Do not discard it yet: that drops every staged
+write, and the originals that an earlier commit attempt overwrote or deleted before it failed
+part-way.
 
-Otherwise start over:
+To keep `d/child` when `d` is new and written with `put`, drop it with `storage.delete("d")` and
+retry the commit. Otherwise move what you staged below `d` elsewhere, for example
+`storage.move("d/child", "kept/child")`, clear the directory from a second storage instance on the
+same root, and retry the commit.
 
-1. Save the backups as above. Also read every staged write you cannot produce again, with
-   `storage.get` and `storage.get_metadata`: the discard drops them all, not only `d` and `d/child`.
-   Note file modes too, which `get_metadata` does not return.
+Start over only if the directory cannot be cleared, or `rmdir` removed what you staged in it:
+
+1. Save the originals and the staged writes as above: the discard drops them all, not only `d` and
+   `d/child`.
 2. Call `storage.transaction_discard()`.
 3. Clear the directory.
-4. Put back first, on their own, `d` if it was a file before, and at its new path each object you
-   moved or copied out of a removed directory.
+4. Put back first, on their own, `d` if it was a file before, every original that an earlier commit
+   attempt already changed, and at its new path each object you moved or copied out of a removed
+   directory.
 5. Redo the other writes, moves, and deletes in a new transaction, using only one of `d` and
    `d/child`.
 

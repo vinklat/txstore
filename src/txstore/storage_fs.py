@@ -209,7 +209,7 @@ class StorageFS(FootmarkMixin, Storage):
         A commit overwrites the only other copy of what its BACKUP holds, so staging copies are
         fsynced as commit and revert are → [STORAGE.md](STORAGE.md#failure-semantics).
         """
-        copy_with_xattrs(src_full, dst_full, durable=True)
+        copy_with_xattrs(src_full, dst_full)
 
     def _obj_delete(self, full: str) -> None:
         """Hard-delete the file at `full`; an absent file is no error, as on S3.
@@ -398,7 +398,12 @@ class StorageFS(FootmarkMixin, Storage):
     # =========================================================================
 
     def list(self) -> builtins.list[str]:
-        """List all files in the storage, accounting for uncommitted changes."""
+        """List all files in the storage, accounting for uncommitted changes.
+
+        Raises:
+            StorageException: If a directory cannot be listed
+                → [STORAGE.md](STORAGE.md#failure-semantics).
+        """
         logger.debug("Listing files in %s", self.base_dir)
         return self._overlay_list()
 

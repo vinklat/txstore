@@ -1353,7 +1353,7 @@ def test_maybe_transaction_never_sweeps_orphans(storage: StorageFS) -> None:
 def test_maybe_transaction_survives_a_failing_prune(
     storage: StorageFS, caplog: pytest.LogCaptureFixture, failure: Exception
 ) -> None:
-    """The commit is already durable, so no failed reclaim, of any type, fails the write."""
+    """The commit is already applied and recorded: no failed reclaim, of any type, fails it."""
     history = TransactionHistory(storage)
     _seed_aged(storage, {1: 400.0})
 

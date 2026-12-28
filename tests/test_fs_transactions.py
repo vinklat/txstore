@@ -5,8 +5,10 @@ The lifecycle every backend shares lives in `test_transactions.py`.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import stat
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -19,6 +21,7 @@ from helpers.backends import make_setgid, skip_without_user_xattrs
 from helpers.storage import commit_transaction, deadline
 
 from txstore import (
+    HistoryRetention,
     ObjectOperation,
     StorageException,
     StorageFS,
@@ -667,3 +670,120 @@ def test_commit_and_revert_keep_the_metadata_of_a_read_only_object(storage: Stor
     storage.transaction_revert(model)
     assert (storage.get("k"), storage.get_metadata("k")) == (b"old", {"v": "old"})
     assert path.stat().st_mode & 0o7777 == 0o444
+
+
+@contextmanager
+def _unlistable(path: Path) -> Iterator[None]:
+    """Deny only listing: stats and writes still work, so just the walk can notice."""
+    path.chmod(0o300)
+    try:
+        yield
+    finally:
+        path.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("finish", ["transaction_commit", "transaction_discard"])
+def test_commit_and_discard_with_an_unlistable_directory_change_nothing(
+    storage: StorageFS, finish: str
+) -> None:
+    storage.put("a/x", b"old")
+    storage.transaction_begin()
+    storage.put("a/x", b"new")
+    storage.put("b/y", b"new")
+    root = Path(storage.base_dir)
+
+    with _unlistable(root / "a"), pytest.raises(StorageException, match="Cannot list"):
+        getattr(storage, finish)()
+
+    assert storage.in_transaction()
+    assert (root / "a/x").read_bytes() == b"old"
+    assert not (root / "b/y").exists()
+
+    getattr(storage, finish)()  # The kept transaction can be retried.
+
+    committed = finish == "transaction_commit"
+    assert storage.get("a/x") == (b"new" if committed else b"old")
+    assert storage.exists("b/y") is committed
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_orphan_sweep_with_an_unlistable_directory_deletes_nothing(storage: StorageFS) -> None:
+    storage.put("a/x", b"old")
+    storage.transaction_begin()
+    storage.put("a/x", b"new")
+    storage.put("b/y", b"new")
+    storage.transaction_commit()  # Unrecorded, so its footmarks are orphans.
+    orphans = storage.find_orphaned_footmarks([])
+    assert orphans
+
+    with (
+        _unlistable(Path(storage.base_dir, "a")),
+        pytest.raises(StorageException, match="Cannot list"),
+    ):
+        TransactionHistory(storage).prune(HistoryRetention(keep=1, max_age_days=90), orphans=True)
+
+    assert storage.find_orphaned_footmarks([]) == orphans
+
+
+@contextmanager
+def _failing_directory_fsync(directory: Path) -> Iterator[None]:
+    """Fail the fsync of `directory` itself, after the rename into it landed."""
+    target = directory.stat()
+
+    def fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode) and os.path.samestat(st, target):
+            raise OSError(errno.EIO, "dir fsync")
+
+    with patch("txstore._fs_paths.os.fsync", side_effect=fsync):
+        yield
+
+
+def test_a_history_append_whose_directory_fsync_fails_raises_though_recorded(
+    storage: StorageFS,
+) -> None:
+    """Objects lie below the root, so only the history write fails → STORAGE.md."""
+    with (
+        _failing_directory_fsync(Path(storage.base_dir)),
+        pytest.raises(StorageException, match="dir fsync"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a/x", b"new")
+
+    assert storage.get("a/x") == b"new"
+    assert [model.id for model in TransactionHistory(storage).load()] == [1]
+
+
+def test_a_revert_whose_history_directory_fsync_fails_drops_only_its_own_record(
+    storage: StorageFS,
+) -> None:
+    for body in (b"v1", b"v2"):
+        with maybe_transaction(storage):
+            storage.put("a/x", body)
+    history = TransactionHistory(storage)
+
+    with (
+        _failing_directory_fsync(Path(storage.base_dir)),
+        pytest.raises(StorageException, match="dir fsync"),
+    ):
+        history.revert_last()
+
+    assert storage.get("a/x") == b"v1"
+    assert [model.id for model in history.load()] == [1]
+
+
+def test_a_backup_whose_directory_fsync_fails_is_removed(storage: StorageFS) -> None:
+    """A commit overwrites the original, so an unproven BACKUP must fail the staging."""
+    storage.put("a/x", b"old")
+    storage.transaction_begin()
+    directory = Path(storage.base_dir, "a")
+
+    with (
+        _failing_directory_fsync(directory),
+        pytest.raises(StorageException, match="Failed to create backup"),
+    ):
+        storage.put("a/x", b"new")
+
+    assert [path.name for path in directory.iterdir()] == ["x"]
+    assert (directory / "x").read_bytes() == b"old"

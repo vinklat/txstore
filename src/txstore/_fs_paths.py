@@ -20,7 +20,7 @@ import secrets
 import shutil
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import BinaryIO, Literal
 
 import xattr
@@ -145,18 +145,24 @@ def cleanup_tmp_file(tmp_path: str) -> None:
         logger.warning("Failed to cleanup temp file %s: %s", tmp_path, exc)
 
 
-def _fsync_dir(path: str) -> None:
-    """Flush the entries of directory `path`, where its filesystem supports that.
+@contextmanager
+def _synced_dir(path: str) -> Iterator[None]:
+    """Fsync the entries of directory `path` after the block, where its filesystem supports that.
+
+    The directory is opened before the block, so one that cannot be opened, for example without
+    read permission, fails before the block changes anything.
 
     Raises:
-        OSError: If the directory cannot be opened or the flush fails.
+        OSError: If the directory cannot be opened, or the flush fails after the block ran.
     """
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fsync(fd)
-    except OSError as exc:
-        if exc.errno not in _DIR_FSYNC_UNSUPPORTED_ERRNOS:
-            raise
+        yield
+        try:
+            os.fsync(fd)
+        except OSError as exc:
+            if exc.errno not in _DIR_FSYNC_UNSUPPORTED_ERRNOS:
+                raise
     finally:
         os.close(fd)
 
@@ -182,20 +188,22 @@ def atomic_replace(
 
     Raises:
         OSError: If a step fails. The temp file is removed, and `dst` is unchanged unless only
-            the directory fsync failed.
+            the directory fsync failed
+            → [STORAGE.md](STORAGE.md#failure-semantics).
     """
     tmp = temp_path(dst)
     try:
         with open_exclusive(tmp, 0o666 if mode is None else 0o600) as f:
+            if mode is not None:
+                os.fchmod(f.fileno(), 0o600)  # The umask may have masked owner-write.
             yield f
             if mode is not None:
                 os.fchmod(f.fileno(), mode)
             if durable:
                 f.flush()
                 os.fsync(f.fileno())
-        os.replace(tmp, dst)
-        if durable:
-            _fsync_dir(os.path.dirname(dst) or os.curdir)
+        with _synced_dir(os.path.dirname(dst) or os.curdir) if durable else nullcontext():
+            os.replace(tmp, dst)
     except BaseException:
         cleanup_tmp_file(tmp)
         raise
@@ -296,11 +304,11 @@ def xattr_errors(
         logger.warning("Failed to %s xattrs of %s: %s", action, abs_path, exc)
 
 
-def copy_with_xattrs(src: str, dst: str, *, durable: bool = False) -> None:
+def copy_with_xattrs(src: str, dst: str) -> None:
     """Copy `src` to `dst` (data, permission bits, and ``user.`` xattrs) as a true replace.
 
-    The copy goes through `atomic_replace`, which `durable` is passed to, so `dst`
-    ends with exactly `src`'s xattrs: a staged ``delete_metadata`` / ``delete_metadata_fields``
+    The copy goes through a durable `atomic_replace`, so it is fsynced and `dst` ends with
+    exactly `src`'s xattrs: a staged ``delete_metadata`` / ``delete_metadata_fields``
     propagates the removal on commit, and a ``transaction_revert`` cannot leave attrs added
     during the transaction on the original.
 
@@ -323,7 +331,7 @@ def copy_with_xattrs(src: str, dst: str, *, durable: bool = False) -> None:
     """
     with open(src, "rb", opener=regular_opener) as fsrc:
         mode = os.fstat(fsrc.fileno()).st_mode & FILE_MODE_MASK
-        with atomic_replace(dst, mode=mode, durable=durable) as fdst:
+        with atomic_replace(dst, mode=mode, durable=True) as fdst:
             shutil.copyfileobj(fsrc, fdst, CHUNK_SIZE)
             _copy_xattrs(fsrc.fileno(), fdst.fileno(), src, dst)
 

@@ -291,7 +291,7 @@ def test_xattr_errors_maps_a_missing_object_only_when_asked(
     assert type(info.value) is expected
 
 
-@pytest.mark.parametrize("err", [errno.ENOTSUP, errno.EOPNOTSUPP])
+@pytest.mark.parametrize("err", [errno.ENOTSUP, errno.EOPNOTSUPP], ids=["ENOTSUP", "EOPNOTSUPP"])
 def test_xattr_errors_warns_on_a_filesystem_without_xattrs(
     err: int, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -331,7 +331,7 @@ def test_set_xattrs_keeps_every_key_in_the_user_namespace(tmp_path: Path, key: s
 
 
 def test_set_xattrs_does_not_follow_a_symlink(tmp_path: Path) -> None:
-    """A link swapped in after the temp-file rename must not redirect the metadata write."""
+    """A link swapped in after path resolution must not redirect the metadata write."""
     skip_without_user_xattrs(tmp_path)
     victim = tmp_path / "victim.bin"
     victim.write_bytes(b"x")
@@ -511,7 +511,9 @@ def test_atomic_replace_removes_the_temp_file_when_the_fsync_fails(tmp_path: Pat
     assert dst.read_bytes() == b"old"
 
 
-@pytest.mark.parametrize("err", [errno.EINVAL, errno.ENOTSUP, errno.EIO])
+@pytest.mark.parametrize(
+    "err", [errno.EINVAL, errno.ENOTSUP, errno.EIO], ids=["EINVAL", "ENOTSUP", "EIO"]
+)
 def test_atomic_replace_ignores_only_an_unsupported_directory_fsync(
     tmp_path: Path, err: int
 ) -> None:
@@ -535,6 +537,54 @@ def test_atomic_replace_applies_the_mode_after_the_body(tmp_path: Path) -> None:
         assert os.fstat(f.fileno()).st_mode & 0o7777 == 0o600
 
     assert dst.stat().st_mode & 0o7777 == 0o444
+
+
+def test_atomic_replace_keeps_owner_write_in_the_body_under_any_umask(tmp_path: Path) -> None:
+    dst = tmp_path / "dst.bin"
+    previous = os.umask(0o277)
+    try:
+        with atomic_replace(str(dst), mode=0o644) as f:
+            assert os.fstat(f.fileno()).st_mode & 0o7777 == 0o600
+    finally:
+        os.umask(previous)
+
+    assert dst.stat().st_mode & 0o7777 == 0o644
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError, KeyboardInterrupt, SystemExit], ids=["error", "ctrl-c", "exit"]
+)
+def test_atomic_replace_removes_the_temp_file_when_the_body_fails(
+    tmp_path: Path, failure: type[BaseException]
+) -> None:
+    dst = tmp_path / "dst.bin"
+    dst.write_bytes(b"old")
+    with pytest.raises(failure), atomic_replace(str(dst)):
+        raise failure("body")
+
+    assert list(tmp_path.iterdir()) == [dst]
+    assert dst.read_bytes() == b"old"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_atomic_replace_opens_the_directory_before_it_replaces(tmp_path: Path) -> None:
+    """A directory that cannot be opened for its fsync fails with nothing changed."""
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    dst = drop / "dst.bin"
+    dst.write_bytes(b"old")
+    drop.chmod(0o300)
+    try:
+        with (
+            pytest.raises(PermissionError),
+            atomic_replace(str(dst), durable=True) as f,
+        ):
+            f.write(b"new")
+    finally:
+        drop.chmod(0o755)
+
+    assert list(drop.iterdir()) == [dst]
+    assert dst.read_bytes() == b"old"
 
 
 def test_set_xattrs_accepts_a_descriptor(tmp_path: Path) -> None:

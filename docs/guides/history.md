@@ -21,6 +21,11 @@ history.pop_last()  # drop the newest record without touching objects
 
 Revert is latest-only; walk back by calling it repeatedly.
 
+If `revert_last`, `pop_last`, or a `maybe_transaction` block raises, load the history and check its
+last id before running it again: the history write may have landed although it raised, and a second
+`revert_last` would then undo one transaction more →
+[ROADMAP.md](../../ROADMAP.md#known-deviations).
+
 ## Retention
 
 Old records and their footmarks are pruned by age, with a floor of the `keep` highest transaction

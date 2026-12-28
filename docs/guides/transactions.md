@@ -79,7 +79,9 @@ a footmark, discard, or sweep orphans → [STORAGE.md](../../STORAGE.md#lifecycl
   its backup, the hidden object `.a.<token>` for `a`.
 
 Copy the hidden objects instead of reading them with `get`, so that metadata and file modes survive.
-With raw calls, `model` from `transaction_begin` finds them:
+`copy` and `move` replace whatever is at the destination, so for each incident use a new, empty
+folder in place of `kept`, here and below. With raw calls, `model` from `transaction_begin` finds
+the hidden objects:
 
 ```python
 from pathlib import PurePosixPath
@@ -101,9 +103,11 @@ save(ObjectOperation.BACKUP, "kept/originals")
 save(ObjectOperation.PUT, "kept/staged")  # staged writes, moved and copied objects included
 ```
 
-A `maybe_transaction` block gives you no model. Look at the hidden objects named after the path,
-`.d.<token>` for `d`, find the right one by its content and `get_metadata`, and save it with
-`storage.copy(path, "kept/d")`.
+A `maybe_transaction` block gives you no model. The dry run in
+[Clear the directory](#clear-the-directory) lists what it left, such as `.d.<token>` for `d`. Of two
+names that differ in one character, the first is the backup and the second the staged write or
+delete, even if both have the same content. If several blocks left such names, choose between them
+by content and `get_metadata`. Save the one you need with `storage.copy(path, "kept/d.saved")`.
 
 ### Clear the directory
 

@@ -200,6 +200,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Rule | Behavior |
 | -- | -- |
 | Token | Base64 of the wire encoding below, with `/` replaced by `@` so the token is a valid path segment; it holds no `.`. |
+| Token order | The BACKUP, PUT, and DELETE tokens of one transaction differ in one character and sort by code point in that order, so `hidden_objects()` and an orphan listing give the BACKUP of an original first. |
 | Path | `<dir>/.<file>.<token>`, built by `footmark_path` and split by `split_footmark_path`, the one reading every classifier shares. A hidden name with an empty `<file>` (`.<token>`) or no trailing segment has no original and is not a footmark. |
 | Wire format | Protocol-buffers encoding of `Footmark` in [footmark.proto](docs/reference/footmark.proto): `header` (field 1, `int32`), `timestamp` (field 2, `{seconds int64, nanos int32}`), `transaction_id` (field 3, `int32`), `operation` (field 4, enum). Zero scalars are omitted; `timestamp` is always written. |
 | Wire compatibility | `txstore/_footmark_wire.py` encodes byte-identically to protobuf and decodes as proto3 does: last scalar wins, unknown fields and fields of an unexpected wire type are skipped; no protobuf runtime is needed. |

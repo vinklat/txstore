@@ -667,6 +667,69 @@ def test_revert_refuses_a_deleted_original_that_became_a_directory(storage: Stor
     assert storage.hidden_objects() == footmarks
 
 
+def _replace_by_directory_link(storage: StorageFS, rel: str) -> Path:
+    """Put a symlink where the object `rel` is, to a sibling directory that holds an object."""
+    storage.put("pool/real/x", b"x")
+    link = Path(storage.base_dir, rel)
+    link.unlink()
+    link.symlink_to("real")
+    return link
+
+
+def test_commit_refuses_an_original_that_became_a_link_to_a_directory(storage: StorageFS) -> None:
+    """Every call resolves the link, so none finds the write staged at `pool/d` until it is gone."""
+    storage.put("a.deb", b"orig")
+    storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/d", b"file 2")
+    link = _replace_by_directory_link(storage, "pool/d")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_commit()
+    with pytest.raises(StorageNotFoundException):
+        storage.delete("pool/d")
+
+    assert storage.in_transaction()
+    assert link.is_symlink()
+    assert Path(storage.base_dir, "a.deb").read_bytes() == b"orig"
+    assert storage.hidden_objects() == footmarks
+
+    link.unlink()
+    storage.transaction_commit()
+    assert storage.get("a.deb") == b"new"
+    assert storage.get("pool/d") == b"file 2"
+    assert storage.get("pool/real/x") == b"x"
+
+    storage.transaction_revert(model)
+    assert storage.get("pool/d") == b"file"
+
+
+def test_revert_refuses_an_original_that_became_a_link_to_a_directory(storage: StorageFS) -> None:
+    storage.put("a.deb", b"orig")
+    storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.put("pool/d", b"file 2")
+    storage.transaction_commit()
+    link = _replace_by_directory_link(storage, "pool/d")
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_revert(model)
+
+    assert link.is_symlink()
+    assert storage.get("a.deb") == b"new"
+    assert storage.hidden_objects() == footmarks
+
+    link.unlink()
+    storage.transaction_revert(model)
+    assert storage.get("a.deb") == b"orig"
+    assert storage.get("pool/d") == b"file"
+    assert storage.get("pool/real/x") == b"x"
+
+
 def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: StorageFS) -> None:
     """Revert removes files only, so the directory of a reverted `d/child` stays → ROADMAP.md."""
     storage.put("d", b"file")

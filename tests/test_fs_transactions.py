@@ -857,7 +857,8 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
     if step == "revert":
         storage.transaction_commit()
         finish = partial(storage.transaction_revert, model)
-    before = storage.get("a.deb")
+    original = Path(storage.base_dir, "a.deb")
+    before = original.read_bytes()
 
     with (
         patch.object(storage, "_obj_is_container", side_effect=OSError("lib")),
@@ -866,7 +867,7 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
         finish()
 
     assert isinstance(excinfo.value.__cause__, OSError)
-    assert storage.get("a.deb") == before
+    assert original.read_bytes() == before
 
 
 def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:

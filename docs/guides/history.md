@@ -21,7 +21,7 @@ history.pop_last()  # drop the newest record without touching objects
 
 Revert is latest-only; walk back by calling it repeatedly. On the filesystem, do not revert past an
 `rmdir` of a directory that a transaction moved or copied objects out of: they are lost →
-[Transactions](transactions.md#rules-worth-knowing).
+[STORAGE.md](../../STORAGE.md#lifecycle), [Transactions](transactions.md#rules-worth-knowing).
 
 With no other writer running, note the last record in the history before `revert_last` or
 `pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and

@@ -129,8 +129,8 @@ commit which failed part-way overwrote or deleted.
 If `d` is a symlink to a directory, remove only the link, outside txstore, instead of these steps:
 they would move objects out of its target and leave the link in place.
 
-With raw calls, these steps fail while the transaction is active: start at
-[Finish the work](#finish-the-work), which says when to take them.
+After a refused raw `transaction_commit`, these steps fail, since the transaction is still active:
+start at [Finish the work](#finish-the-work), which says when to take them.
 
 1. Delete the footmarks the refused commit left in `d`. This dry run changes nothing and lists the
    footmarks of no recorded transaction:
@@ -156,7 +156,8 @@ With raw calls, these steps fail while the transaction is active: start at
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-After a refused revert, call the revert again; if it succeeds, you are done.
+After a refused revert, call the revert again; if it succeeds, delete the objects in `kept/`, if you
+saved any, and you are done.
 
 If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
 needs `d` then stays refused as a whole. Undo that transaction by hand, in this order:
@@ -174,7 +175,8 @@ symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Finish the work
 
-With raw calls the transaction is still active. Retry the commit if one of these is enough:
+After a refused raw `transaction_commit` the transaction is still active. Retry the commit if one of
+these is enough:
 
 - `d` is new, written with `put`, and now a directory, not a symlink, and you want what you staged
   below it: drop the write of `d` with `storage.delete("d")`.
@@ -186,9 +188,9 @@ footmarks they come from, and call `storage.transaction_discard()`. The rest is 
 `maybe_transaction` block:
 
 1. Clear the directory, if you need the path `d`.
-2. If a commit failed part-way, delete each new object it created, unless no other copy is left: one
-   your work wrote, in `kept/PUT` with none for the same path in `kept/BACKUP`. A rerun would take
-   it for an original, and a revert would then keep it.
+2. If a commit failed part-way, delete each new object it created: one your work wrote that is in
+   `kept/PUT` with none for the same path in `kept/BACKUP`. A rerun would take it for an original,
+   and a revert would then keep it.
 3. Only then put back what this incident lost. An object moved or copied out of a removed directory
    goes to its new path. No later revert undoes this step, so first copy what is at a path if you
    may want it back.

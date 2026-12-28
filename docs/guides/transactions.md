@@ -129,8 +129,9 @@ commit which failed part-way overwrote or deleted.
 If `d` is a symlink to a directory, remove only the link, outside txstore, instead of these steps:
 they would move objects out of its target and leave the link in place.
 
-After a refused raw `transaction_commit`, these steps fail, since the transaction is still active:
-start at [Finish the work](#finish-the-work), which says when to take them.
+After a raw `transaction_commit` that was refused or failed part-way, these steps fail, since the
+transaction is still active: start at [Finish the work](#finish-the-work), which says when to take
+them.
 
 1. Delete the footmarks the refused commit left in `d`. This dry run changes nothing and lists the
    footmarks of no recorded transaction:
@@ -156,8 +157,9 @@ start at [Finish the work](#finish-the-work), which says when to take them.
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-After a refused revert, call the revert again; if it succeeds, delete the objects in `kept/`, if you
-saved any, and you are done.
+After a refused revert, call the revert again. If it succeeds and a failed block had left `d`, put
+back what that block lost, to a free path if its new path is below `d`. Only then delete the objects
+in `kept/`, if you saved any.
 
 If `d` is still there, something in it is in use: keep it, and write to another path. A revert that
 needs `d` then stays refused as a whole. Undo that transaction by hand, in this order:
@@ -175,8 +177,8 @@ symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Finish the work
 
-After a refused raw `transaction_commit` the transaction is still active. Retry the commit if one of
-these is enough:
+After a raw `transaction_commit` that was refused or failed part-way, the transaction is still
+active. Retry the commit if one of these is enough:
 
 - `d` is new, written with `put`, and now a directory, not a symlink, and you want what you staged
   below it: drop the write of `d` with `storage.delete("d")`.

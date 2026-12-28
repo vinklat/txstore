@@ -58,7 +58,7 @@ not copied here.
 | `fs` listing | An unreadable directory failing `list`, a commit, discard, revert, and orphan sweep, with nothing changed and the record kept; one gone during the walk skipped; paths under root `/` → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` read-only mode | Metadata and mode kept by a put, commit, and revert of an object without owner-write, and by a write with an octal `acl` under a umask that masks owner-write → [STORAGE.md](STORAGE.md#storage-abi). |
 | `fs` fsync | File, rename, directory in that order for a history write and a copy, none for a `put` or a native `move`; a failed file fsync or directory open keeping the destination → [STORAGE.md](STORAGE.md#failure-semantics). |
-| `fs` directory fsync failure | Raised with the write in place for a history append, recorded, and a `revert_last`, dropping only its own record; a new BACKUP removed with the original intact → [STORAGE.md](STORAGE.md#failure-semantics). |
+| `fs` directory fsync failure | A history append raising with its transaction recorded; a `revert_last` raising with only its own record dropped; a new BACKUP removed with the original intact → [STORAGE.md](STORAGE.md#failure-semantics). |
 | Stream reads | A failure while a `get_stream` body is read, and seeking where the backend seeks → [STORAGE.md](STORAGE.md#storage-abi). |
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |

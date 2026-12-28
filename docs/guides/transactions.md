@@ -26,7 +26,7 @@ with maybe_transaction(storage, HistoryRetention.from_env()):
   unchanged, unless the discard itself is interrupted (Ctrl-C), which then propagates instead →
   [STORAGE.md](../../STORAGE.md#failure-semantics).
 - If the history write after the commit raises, the writes stay applied and may be recorded; check
-  the history before running the block again → [history.md](history.md#the-log).
+  the history and the objects before running the block again → [history.md](history.md#the-log).
 - On a backend without transactions (HTTP, null) the body simply runs.
 - Writers on the same storage root are serialized by a lock for the whole block →
   [history.md](history.md#the-writer-lock).

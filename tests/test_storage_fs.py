@@ -301,6 +301,18 @@ def test_storage_fs_put_keeps_metadata_under_a_read_only_mode(storage: StorageFS
     assert Path(storage.base_dir, "k").stat().st_mode & 0o7777 == 0o444
 
 
+def test_storage_fs_put_with_a_mode_keeps_metadata_under_any_umask(storage: StorageFS) -> None:
+    """A umask that masks owner-write must not reach the temp file the xattrs are set on."""
+    skip_without_user_xattrs(Path(storage.base_dir))
+    previous = os.umask(0o277)
+    try:
+        storage.put("k", b"data", metadata={"content-hash": "abc"}, acl="0644")
+    finally:
+        os.umask(previous)
+    assert storage.get_metadata("k") == {"content-hash": "abc"}
+    assert Path(storage.base_dir, "k").stat().st_mode & 0o7777 == 0o644
+
+
 @pytest.mark.parametrize(
     ("call", "synced"),
     [

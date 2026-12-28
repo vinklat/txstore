@@ -31,7 +31,8 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS, with its case kept; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
 | `put(path, data, metadata=None, acl=None)` / `put_stream(...)` | Write bytes / stream with optional metadata and a backend ACL (`fs` octal mode → [VALIDATION.md](VALIDATION.md#filename-safety), `s3` canned ACL → [S3 ACL rules](#s3-acl-rules)). |
 | `put` metadata on `fs` | Best-effort: an xattr failure is logged, not raised, and the object is still written. |
-| `put` metadata order on `fs` | Set before an octal `acl` mode is applied, so such a mode without owner-write keeps it; without one, a umask that masks owner-write loses it. |
+| `put` metadata with an octal `acl` on `fs` | Set before the mode is applied, so the metadata is kept even when the mode or the umask lacks owner-write. |
+| `put` metadata without an octal `acl` on `fs` | Lost, as an xattr failure, when the umask masks owner-write. |
 | `put_stream` from a failing stream | → `StorageException` chained from the stream's error. |
 | `put_stream` from a stream raising `StorageException` | The exception propagates unchanged; a `transfer` source's failed read or size-cap refusal arrives this way. |
 | `put_stream` cleanup after a stream failure | One write error is counted and no object or temp file is left, whatever the stream raised. |
@@ -289,11 +290,10 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` directory gone since the walk began | Skipped; the listing continues. |
 | `fs` root missing or not a directory | Lists as empty, without an exception. |
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |
-| `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
-| `fs` directory fsync failure | → `StorageException` with the write in place, except a new staging copy, which is removed → [Lifecycle](#lifecycle). Ignored where the filesystem cannot fsync a directory. |
-| `fs` directory fsync failure on a history write | The history may already be changed although the write raised → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| `fs` power loss, not fsynced | A `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
+| `fs` power loss, not fsynced | Can be lost: a `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
 | `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
+| `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
+| `fs` directory fsync failure | → `StorageException` with the write in place, a history write included → [ROADMAP.md](ROADMAP.md#known-deviations), except a new staging copy, which is removed → [Lifecycle](#lifecycle). Ignored where the filesystem cannot fsync a directory. |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 

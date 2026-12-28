@@ -30,7 +30,8 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
 | Metadata keys on `fs` | Key `k` is the xattr `user.k`, on every OS, with its case kept; `get_metadata` returns only `user.` xattrs with the prefix dropped, and `delete_metadata` removes only those, so a key never reaches `security.`, `trusted.`, or `system.`. |
 | `put(path, data, metadata=None, acl=None)` / `put_stream(...)` | Write bytes / stream with optional metadata and a backend ACL (`fs` octal mode → [VALIDATION.md](VALIDATION.md#filename-safety), `s3` canned ACL → [S3 ACL rules](#s3-acl-rules)). |
-| `put` metadata on `fs` | Best-effort: an xattr failure is logged, not raised, and the object is still written. Set before the file mode, so a mode without owner-write keeps the metadata. |
+| `put` metadata on `fs` | Best-effort: an xattr failure is logged, not raised, and the object is still written. |
+| `put` metadata order on `fs` | Set before an octal `acl` mode is applied, so such a mode without owner-write keeps it; without one, a umask that masks owner-write loses it. |
 | `put_stream` from a failing stream | → `StorageException` chained from the stream's error. |
 | `put_stream` from a stream raising `StorageException` | The exception propagates unchanged; a `transfer` source's failed read or size-cap refusal arrives this way. |
 | `put_stream` cleanup after a stream failure | One write error is counted and no object or temp file is left, whatever the stream raised. |
@@ -254,7 +255,7 @@ without a default are abstract, so a backend missing one cannot be constructed:
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
 | `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). FS fsync → [Failure semantics](#failure-semantics). |
-| `_obj_put_reserved` access | The backend picks it: the reserved ACL on S3 → [S3 ACL rules](#s3-acl-rules), the umask on FS. |
+| `_obj_put_reserved` access | The backend picks it: S3 → [S3 ACL rules](#s3-acl-rules), FS → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
@@ -284,11 +285,15 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Failed commit | → `StorageException` with nothing recorded; the transaction is abandoned, not discarded, so the instance can begin again and the BACKUPs of originals already overwritten survive for an orphan sweep. |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| `fs` directory that cannot be listed | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record; a directory gone since the walk began is skipped. |
+| `fs` directory that cannot be listed | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |
+| `fs` directory gone since the walk began | Skipped; the listing continues. |
+| `fs` root missing or not a directory | Lists as empty, without an exception. |
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |
-| `fs` directory that cannot be opened for its fsync | A history write or copy into it, such as one without read permission → `StorageException` before the rename, with the destination unchanged. |
-| `fs` directory fsync failure | → `StorageException` though the write is in place, except where the filesystem cannot fsync a directory, which is ignored. A failed history write may so be recorded → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| `fs` power loss, not fsynced | A `put`, a `move` by rename, a created directory, one created for a write included, and a delete, the deletes of a commit or revert included. A `put` in a transaction reaches the original through the commit's fsynced copy. |
+| `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
+| `fs` directory fsync failure | → `StorageException` with the write in place, except a new staging copy, which is removed → [Lifecycle](#lifecycle). Ignored where the filesystem cannot fsync a directory. |
+| `fs` directory fsync failure on a history write | The history may already be changed although the write raised → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| `fs` power loss, not fsynced | A `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
+| `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 

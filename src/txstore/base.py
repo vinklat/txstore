@@ -73,7 +73,7 @@ class StorageLockTimeoutException(StorageException):
 
 
 class StorageHTTPStatusException(StorageException):
-    """Raised when an HTTP server answers an error status other than 404.
+    """Raised when `StorageHTTP` gets an error status other than 404.
 
     → [STORAGE.md](STORAGE.md#backend-specifics).
 

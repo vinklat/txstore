@@ -47,6 +47,7 @@ propagates.
 | -- | -- |
 | `StorageException` | A URL that parses but names no storage, or an AWS environment botocore rejects → [EXCEPTIONS.md](../../EXCEPTIONS.md#rules), or a backend operation, transaction, history, or lock step failed. |
 | `StorageNotFoundException` | A missing object → [STORAGE.md](../../STORAGE.md#storage-abi); a `StorageException`. In a transaction → [STORAGE.md](../../STORAGE.md#footmarks). |
+| `StorageHTTPStatusException` | `StorageHTTP` gets an error status other than 404; `status` holds the code → [STORAGE.md](../../STORAGE.md#backend-specifics); a `StorageException`. |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `ValueError` | A bad URL scheme, a malformed `s3://` path (missing bucket, empty prefix segment), an `http(s)` base path keys cannot be joined onto safely (`;params`, a dot or empty segment, a stray `%` → [Backends](backends.md#errors-you-will-see)), an ACL name, environment value, retention value, a naive `prune(now=...)`, or `max_size` → [EXCEPTIONS.md](../../EXCEPTIONS.md#other-errors). |
 | `StorageTooLargeException` | An object read with `max_size`, or an HTTP history `load()`, is larger than the cap → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#read-size-cap); a `StorageException`. |

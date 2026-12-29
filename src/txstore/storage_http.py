@@ -378,8 +378,8 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
         Raises:
             StorageNotFoundException: If the object is missing (HTTP 404).
-            StorageHTTPStatusException: If it answers another error status, so a 403, 405, or
-                429 never reads as absent → [STORAGE.md](STORAGE.md#backend-specifics).
+            StorageHTTPStatusException: If the server answers another error status, so a 403, 405,
+                or 429 never reads as absent → [STORAGE.md](STORAGE.md#backend-specifics).
             StorageException: If the request fails or a redirect is refused.
         """
         # Streamed like every hop, so it holds its connection until it is closed.
@@ -411,7 +411,7 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
         Raises:
             StorageNotFoundException: If the object is missing (HTTP 404).
-            StorageHTTPStatusException: If it answers any other error status.
+            StorageHTTPStatusException: If the server answers any other error status.
             StorageException: If the request fails or a redirect is refused.
 
         Returns:

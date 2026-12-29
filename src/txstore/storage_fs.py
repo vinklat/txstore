@@ -449,22 +449,37 @@ class StorageFS(FootmarkMixin, Storage):
         """Return the size of every file `list` names, accounting for uncommitted changes.
 
         Raises:
-            StorageException: If a directory cannot be listed
+            StorageException: If a directory cannot be listed or a file's size cannot be read
                 → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         logger.debug("Listing file sizes in %s", self.base_dir)
         return {rel: self._listed_size(listed) for rel, listed in self._overlay_view().items()}
 
     def _listed_size(self, rel: str) -> int:
-        """Return the size of the listed file `rel`, following a symlink; 0 when its `stat` fails.
+        """Return the size of the listed file `rel`; of a symlink, that of its target.
 
+        A file gone since the listing has size 0, and so has a symlink that is broken or resolves
+        outside the root, where a read is refused too, so no link fails the whole call
         → [STORAGE.md](STORAGE.md#storage-abi).
+
+        Raises:
+            StorageException: If the size cannot be read for any reason but "not found".
         """
+        # Not `_obj_full`: its realpath would cost an lstat per path component.
+        path = os.path.join(self.base_dir, rel)
         try:
-            # Not `_obj_full`: its realpath would cost an lstat per path component.
-            return os.stat(os.path.join(self.base_dir, rel)).st_size
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
         except OSError as exc:
-            logger.debug("No size for %s: %s", rel, exc)
+            raise StorageException(f"Error reading the size of {rel}: {exc}") from exc
+        if not stat.S_ISLNK(st.st_mode):
+            return st.st_size
+        try:
+            self._validate_path(rel)
+            return os.stat(path).st_size
+        except (OSError, StorageException) as exc:
+            logger.debug("No size for symlink %s: %s", rel, exc)
             return 0
 
     def get_metadata(self, path: str) -> dict[str, Any]:

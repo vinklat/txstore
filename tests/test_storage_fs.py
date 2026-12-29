@@ -322,10 +322,10 @@ def test_storage_fs_list_reads_symlinks_without_following_or_failing(storage: St
     assert sorted(storage._obj_iter_rel_all()) == ["a/x", "file", "gone", "loop"]
 
 
-def test_storage_fs_list_sizes_follows_symlinks_and_gives_an_unreadable_entry_size_0(
+def test_storage_fs_list_sizes_follows_only_symlinks_a_read_follows(
     storage: StorageFS, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """One bad entry fails neither the listing nor the match with `list`."""
+    """A bad link has size 0: it fails neither the listing nor the match with `list`."""
     outside = tmp_path_factory.mktemp("outside") / "big"
     outside.write_bytes(b"12345")
     storage.put("a/x", b"abc")
@@ -336,8 +336,40 @@ def test_storage_fs_list_sizes_follows_symlinks_and_gives_an_unreadable_entry_si
 
     sizes = storage.list_sizes()
 
-    assert sizes == {"a/x": 3, "file": 3, "gone": 0, "loop": 0, "out": 5}
+    assert sizes == {"a/x": 3, "file": 3, "gone": 0, "loop": 0, "out": 0}
     assert sizes.keys() == set(storage.list())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_storage_fs_list_sizes_raises_when_a_size_cannot_be_read(storage: StorageFS) -> None:
+    """A permission error must not pass for an empty file."""
+    storage.put("a/x", b"abc")
+    locked = Path(storage.base_dir, "a")
+    locked.chmod(0o444)  # Listable, but nothing in it can be stat'ed.
+    try:
+        assert storage.list() == ["a/x"]
+        with pytest.raises(StorageException, match="Error reading the size of a/x") as info:
+            storage.list_sizes()
+    finally:
+        locked.chmod(0o755)
+    assert isinstance(info.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
+def test_storage_fs_list_sizes_gives_a_file_gone_since_the_listing_size_0(
+    storage: StorageFS, error: type[OSError]
+) -> None:
+    storage.put("gone", b"abc")
+    storage.put("kept", b"ab")
+    real_lstat = os.lstat
+
+    def lstat(path: str) -> os.stat_result:
+        if path == os.path.join(storage.base_dir, "gone"):
+            raise error(path)
+        return real_lstat(path)
+
+    with patch("os.lstat", side_effect=lstat):
+        assert storage.list_sizes() == {"gone": 0, "kept": 2}
 
 
 def test_storage_fs_only_list_sizes_reads_sizes_and_only_of_listed_files(

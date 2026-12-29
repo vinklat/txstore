@@ -19,8 +19,9 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `list()` | Relative paths of regular objects; footmarks and hidden objects are excluded. |
 | `list_sizes()` | Dict of each path `list()` returns → its size in bytes, taken from one listing without a request per object. |
 | `list_sizes()` in a transaction | A staged write has its staged size; a staged delete is left out. |
-| `list_sizes()` on `fs` | One `stat` per returned path. It follows a symlink, also out of the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `list_sizes()` of an `fs` entry whose `stat` fails | Size 0, as for a dangling symlink, so the paths still match `list()` and one bad entry does not fail the call. |
+| `list_sizes()` on `fs` | One `lstat` per returned path; a symlink has the size of its target. |
+| `list_sizes()` size 0 on `fs` | Also a file gone since the listing, and a symlink that is broken or resolves outside the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety); the paths still match `list()`. |
+| `list_sizes()` failures on `fs` | A file whose size cannot be read for another reason → `StorageException`, so a permission or I/O error never passes for an empty file. |
 | `get(path, *, max_size=None)` / `get_stream(path)` | Object bytes / binary stream; missing object → `StorageNotFoundException`. |
 | `get_stream` body reads | A backend error raised while the body is read → `StorageException` chained from it. |
 | `get_stream` body encoding | On `http`, the body is decoded per its `Content-Encoding`. |

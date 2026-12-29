@@ -46,9 +46,9 @@ bytes. Use it to compare many objects with an index without opening them:
 stale = [path for path, size in fs.list_sizes().items() if size != expected.get(path, size)]
 ```
 
-On S3 it costs the same requests as `list()`; on the filesystem it adds one `stat` per path. A
-filesystem entry whose size cannot be read, such as a dangling symlink, has size 0 →
-[STORAGE.md](../../STORAGE.md#storage-abi).
+On S3 it costs the same requests as `list()`; on the filesystem it adds one `lstat` per path. There
+a symlink that is broken or leads out of the root has size 0, and a file whose size cannot be read,
+as for lack of permission, raises `StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ## S3 specifics
 

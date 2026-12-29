@@ -355,6 +355,22 @@ def test_storage_fs_list_sizes_raises_when_a_size_cannot_be_read(storage: Storag
     assert isinstance(info.value.__cause__, PermissionError)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_storage_fs_list_sizes_gives_a_link_to_an_unreadable_target_size_0(
+    storage: StorageFS,
+) -> None:
+    """No link fails the call; the target is hidden, so its own size is not read."""
+    storage.put("a/.hidden", b"abc")
+    root = Path(storage.base_dir)
+    (root / "link").symlink_to("a/.hidden")
+    assert storage.list_sizes() == {"link": 3}
+    (root / "a").chmod(0o444)
+    try:
+        assert storage.list_sizes() == {"link": 0}
+    finally:
+        (root / "a").chmod(0o755)
+
+
 @pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
 def test_storage_fs_list_sizes_gives_a_file_gone_since_the_listing_size_0(
     storage: StorageFS, error: type[OSError]
@@ -375,7 +391,7 @@ def test_storage_fs_list_sizes_gives_a_file_gone_since_the_listing_size_0(
 def test_storage_fs_only_list_sizes_reads_sizes_and_only_of_listed_files(
     storage: StorageFS,
 ) -> None:
-    """`list`, a commit, and a revert read no size, and `list_sizes` none of a footmark."""
+    """`list`, a commit, and a revert read no size, and `list_sizes` none of a leftover footmark."""
     storage.put("a", b"old")
     with patch.object(storage, "_listed_size", wraps=storage._listed_size) as size:
         assert storage.list() == ["a"]

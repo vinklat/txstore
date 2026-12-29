@@ -1,7 +1,7 @@
 # Backends
 
-The four storage backends, how a URL picks one, and how to configure them with arguments or
-`TXSTORE_*` environment variables.
+The four storage backends, how a URL picks one, how to configure them with arguments or `TXSTORE_*`
+environment variables, and how to list objects with their sizes.
 
 ## What each backend does
 
@@ -43,12 +43,16 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 bytes. Use it to compare many objects with an index without opening them:
 
 ```python
-stale = [path for path, size in fs.list_sizes().items() if size != expected.get(path, size)]
+expected = {"v1.2/app.tar.gz": 1048576}  # your index: path and size in bytes
+sizes = fs.list_sizes()
+# wrong size, not in the index, or missing from the storage
+differs = [p for p in sizes.keys() | expected.keys() if sizes.get(p) != expected.get(p)]
 ```
 
-On S3 it costs the same requests as `list()`; on the filesystem it adds one `lstat` per path. There
-a symlink that is broken or leads out of the root has size 0, and a file whose size cannot be read,
-as for lack of permission, raises `StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi).
+On S3 it costs the same requests as `list()`; on the filesystem it reads each file's size, not its
+content. There a file deleted during the call has size 0, and so has a symlink that is broken,
+unreadable, or leads out of the root. Any other file whose size cannot be read, as for lack of
+permission, raises `StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ## S3 specifics
 

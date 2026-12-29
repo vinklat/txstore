@@ -459,12 +459,13 @@ class StorageFS(FootmarkMixin, Storage):
     def _listed_size(self, rel: str) -> int:
         """Return the size of the listed file `rel`; of a symlink, that of its target.
 
-        A file gone since the listing has size 0, and so has a symlink that is broken or resolves
-        outside the root, where a read is refused too, so no link fails the whole call
-        → [STORAGE.md](STORAGE.md#storage-abi).
+        A file gone since the listing has size 0. So has a symlink that resolves outside the root,
+        where a read is refused too, or whose target's size cannot be read, so no link fails the
+        whole call → [STORAGE.md](STORAGE.md#storage-abi).
 
         Raises:
-            StorageException: If the size cannot be read for any reason but "not found".
+            StorageException: If the size of a file that is no symlink cannot be read for any
+                reason but "not found".
         """
         # Not `_obj_full`: its realpath would cost an lstat per path component.
         path = os.path.join(self.base_dir, rel)

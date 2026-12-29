@@ -510,6 +510,7 @@ def test_storage_s3_prefix_sees_no_sibling_prefix_keys(storage: StorageS3) -> No
         pkg2.put("b.deb", b"c")
 
     assert pkg.list() == ["a.deb"]
+    assert pkg.list_sizes() == {"a.deb": 1}
     assert pkg.hidden_objects() == []
     assert pkg.find_orphaned_footmarks([]) == []
 

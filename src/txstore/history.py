@@ -308,7 +308,9 @@ def _history_landed(storage: FootmarkMixin, payload: bytes) -> bool:
         return storage._obj_get_reserved(HISTORY_FILENAME) == payload
     except StorageException as exc:
         logger.warning(
-            "Failed to read back %s; its failed write may have landed: %s", HISTORY_FILENAME, exc
+            "Cannot tell whether the failed write of %s landed; reading it back failed: %s",
+            HISTORY_FILENAME,
+            exc,
         )
         return False
 
@@ -404,6 +406,10 @@ class TransactionHistory:
             model: The TransactionModel returned by transaction_begin.
             records: Pre-loaded history to extend; not modified. When ``None``, loads from
                 storage first. Under ``history_lock`` the begin-time list is safe to reuse.
+
+        Raises:
+            StorageException: If the backend is not transactional, the history cannot be loaded,
+                or the history write fails and is not found in place.
         """
         if records is None:
             records = self.load()
@@ -442,7 +448,10 @@ class TransactionHistory:
             The reverted transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert, or the history is malformed.
+            StorageException: If the backend cannot revert, the history lock cannot be taken, the
+                history cannot be loaded, the revert fails, or the history write fails and is not
+                found in place; the objects are already reverted in that last case
+                → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         return self._drop_last(revert=True)
 
@@ -457,7 +466,9 @@ class TransactionHistory:
             The removed transaction, or None if history is empty.
 
         Raises:
-            StorageException: If the backend records no history, or the history is malformed.
+            StorageException: If the backend records no history, the history lock cannot be taken,
+                the history cannot be loaded, or the history write fails and is not found in place
+                → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         return self._drop_last(revert=False)
 
@@ -468,8 +479,8 @@ class TransactionHistory:
             The dropped transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert or records no history, or the history
-                is malformed.
+            StorageException: If the backend cannot revert or records no history, or the lock,
+                load, revert, or history write fails → `revert_last`, `pop_last`.
         """
         storage = self._storage
         if not is_transactional(storage):

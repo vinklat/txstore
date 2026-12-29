@@ -426,12 +426,24 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
     @abstractmethod
     def _obj_put_reserved(self, rel: str, data: bytes) -> None:
-        """Write a reserved root object (the history) directly, outside any overlay."""
+        """Write a reserved root object (the history) directly, outside any overlay.
+
+        Raises:
+            StorageException: If the write fails; it may still have landed
+                → [STORAGE.md](STORAGE.md#failure-semantics).
+        """
         raise NotImplementedError
 
     @abstractmethod
     def _obj_get_reserved(self, rel: str) -> bytes | None:
-        """Read a reserved root object (the history) directly; ``None`` when it is missing."""
+        """Read the exact bytes of a reserved root object (the history) directly.
+
+        Returns:
+            The stored bytes, or ``None`` when the object is missing.
+
+        Raises:
+            StorageException: If the read fails for any reason but a missing object.
+        """
         raise NotImplementedError
 
     def _obj_check_reserved(self, rel: str) -> None:

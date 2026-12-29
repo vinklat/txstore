@@ -162,7 +162,8 @@ def _synced_dir(path: str) -> Iterator[None]:
             os.fsync(fd)
         except OSError as exc:
             if exc.errno not in _DIR_FSYNC_UNSUPPORTED_ERRNOS:
-                raise
+                message = f"Directory fsync failed after the rename: {exc.strerror}"
+                raise OSError(exc.errno, message, path) from exc
     finally:
         os.close(fd)
 

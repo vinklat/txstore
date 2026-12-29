@@ -279,15 +279,17 @@ cannot be constructed:
 | `_obj_check_transfer(verb, src_rel, dst_rel) -> None` | Refuses a `copy` / `move` pair the backend cannot carry; `_copy_object` and `_move_object` call it after their reserved checks and before the source check. Defaults to a no-op; FS refuses directories → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
-| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory` is its only caller (`load`, and `save` after a failed write). FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). FS fsync → [Failure semantics](#failure-semantics). |
+| `_obj_get_reserved(rel) -> bytes \| None` | Read the exact bytes of a reserved root object outside the overlay, `None` when it is missing; any other backend error → `StorageException`. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_get_reserved` callers | `TransactionHistory` alone: `load`, and `save` after a failed write → [Failure semantics](#failure-semantics). |
+| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay → [Files](#files). Any backend error → `StorageException`, even when the write may have landed; read back and FS fsync → [Failure semantics](#failure-semantics). |
+| `_obj_put_reserved` caller | `TransactionHistory.save` alone, which every append, revert, pop, and prune rewrite goes through. |
 | `_obj_put_reserved` access | The backend picks it: S3 → [S3 ACL rules](#s3-acl-rules), FS → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
 
-A failing primitive other than `_obj_exists` may raise its library's error; the overlay helpers
-raise it → `StorageException`, chained and naming the operation →
+A failing primitive may raise its library's error, unless its row says → `StorageException`; the
+overlay helpers raise it → `StorageException`, chained and naming the operation →
 [EXCEPTIONS.md](EXCEPTIONS.md#rules).
 
 `transaction_commit()` delegates to `_commit_listed()`, which also returns the hidden objects the
@@ -325,9 +327,9 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
 | `fs` directory fsync failure on a copy | → `StorageException` with the copy in place. |
 | `fs` directory fsync failure on a new staging copy | → `StorageException` with the copy removed → [Lifecycle](#lifecycle). |
-| `fs` directory fsync failure on a history write | The write is in place, so it succeeds as below; a power loss can still restore the old history. |
+| `fs` directory fsync failure on a history write | The write is in place and handled as a failed history write, below; even after a success, a power loss can restore the old history. |
 | `fs` directory fsync unsupported by the filesystem | Ignored; the write succeeds. |
-| Failed history write | `save` reads the file back once. It holds exactly what was written, as after a lost S3 response → success, logged as a warning. It does not → `StorageException` with the write's failure. |
+| Failed history write | `save` reads the file back once, after the `fs` failures above too. It holds exactly what was written, as after a lost S3 response or when the records did not change → success, logged as a warning. It does not → `StorageException` with the write's failure. |
 | Failed read back of a history write | Logged as a warning; → `StorageException` with the write's failure, though the write may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |

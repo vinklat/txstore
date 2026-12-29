@@ -1045,10 +1045,12 @@ def test_save_raises_when_the_history_was_not_replaced(
     with (
         caplog.at_level(logging.WARNING, logger="txstore.history"),
         patch.object(storage, "_obj_put_reserved", side_effect=StorageException("refused")),
+        patch.object(storage, "_obj_get_reserved", wraps=storage._obj_get_reserved) as read,
         pytest.raises(StorageException, match="refused"),
     ):
         history.save(before[:-1])
 
+    read.assert_called_once_with(HISTORY_FILENAME)
     assert history.load() == before
     assert caplog.text == ""
 
@@ -1059,12 +1061,15 @@ def test_save_raises_the_write_error_when_the_read_back_fails(
     with (
         caplog.at_level(logging.WARNING, logger="txstore.history"),
         patch.object(storage, "_obj_put_reserved", side_effect=StorageException("write lost")),
-        patch.object(storage, "_obj_get_reserved", side_effect=StorageException("read lost")),
+        patch.object(
+            storage, "_obj_get_reserved", side_effect=StorageException("read lost")
+        ) as read,
         pytest.raises(StorageException, match="write lost"),
     ):
         history.save([])
 
-    assert "may have landed" in caplog.text
+    read.assert_called_once_with(HISTORY_FILENAME)
+    assert "Cannot tell whether the failed write" in caplog.text
     assert "read lost" in caplog.text
 
 
@@ -1078,6 +1083,48 @@ def test_save_does_not_swallow_an_interrupt(
     ):
         history.save([])
     read.assert_not_called()
+
+
+def _put_third_version(storage: StorageFS) -> None:
+    with maybe_transaction(storage):
+        storage.put("a/x", b"v3")
+
+
+@pytest.mark.parametrize(
+    ("operation", "body"),
+    [
+        pytest.param(_put_third_version, b"v3", id="append"),
+        pytest.param(lambda s: TransactionHistory(s).revert_last(), b"v1", id="revert"),
+        pytest.param(lambda s: TransactionHistory(s).pop_last(), b"v2", id="pop"),
+        pytest.param(
+            lambda s: TransactionHistory(s).prune(
+                HistoryRetention(keep=1, max_age_days=90), now=_later(400)
+            ),
+            b"v2",
+            id="prune",
+        ),
+    ],
+)
+def test_a_history_write_that_did_not_land_fails_its_caller(
+    storage: StorageFS,
+    history: TransactionHistory,
+    operation: Callable[[StorageFS], object],
+    body: bytes,
+) -> None:
+    """The records stay as they were; a commit or revert has already changed the object."""
+    for version in (b"v1", b"v2"):
+        with maybe_transaction(storage):
+            storage.put("a/x", version)
+    before = history.load()
+
+    with (
+        patch.object(storage, "_obj_put_reserved", side_effect=StorageException("refused")),
+        pytest.raises(StorageException, match="refused"),
+    ):
+        operation(storage)
+
+    assert history.load() == before
+    assert storage.get("a/x") == body
 
 
 def test_prune_whose_rewrite_landed_reports_what_it_removed(storage: StorageFS) -> None:

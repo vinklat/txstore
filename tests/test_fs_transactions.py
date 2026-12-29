@@ -1349,7 +1349,7 @@ def _failing_directory_fsync(directory: Path) -> Iterator[None]:
     def fsync(fd: int) -> None:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode) and os.path.samestat(st, target):
-            raise OSError(errno.EIO, "dir fsync")
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
 
     with patch("txstore._fs_paths.os.fsync", side_effect=fsync):
         yield
@@ -1359,6 +1359,9 @@ def test_a_history_append_whose_directory_fsync_fails_is_recorded_with_a_warning
     storage: StorageFS, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Objects lie below the root, so only the history write fails → STORAGE.md."""
+    with maybe_transaction(storage):
+        storage.put("a/x", b"old")
+
     with (
         caplog.at_level(logging.WARNING, logger="txstore.history"),
         _failing_directory_fsync(Path(storage.base_dir)),
@@ -1367,9 +1370,9 @@ def test_a_history_append_whose_directory_fsync_fails_is_recorded_with_a_warning
         storage.put("a/x", b"new")
 
     assert storage.get("a/x") == b"new"
-    assert [model.id for model in TransactionHistory(storage).load()] == [1]
+    assert [model.id for model in TransactionHistory(storage).load()] == [1, 2]
     assert "failed but is in place" in caplog.text
-    assert "dir fsync" in caplog.text
+    assert "Directory fsync failed" in caplog.text
 
 
 @pytest.mark.parametrize(

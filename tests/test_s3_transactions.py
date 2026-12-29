@@ -929,6 +929,9 @@ _LOST_RESPONSES = [
 def test_a_history_append_whose_response_is_lost_is_recorded_with_a_warning(
     storage: StorageS3, caplog: pytest.LogCaptureFixture, error: Exception
 ) -> None:
+    with maybe_transaction(storage):
+        storage.put("a.deb", b"old")
+
     with (
         caplog.at_level(logging.WARNING, logger="txstore.history"),
         _history_write_response_lost(storage, error),
@@ -937,7 +940,7 @@ def test_a_history_append_whose_response_is_lost_is_recorded_with_a_warning(
         storage.put("a.deb", b"new")
 
     assert storage.get("a.deb") == b"new"
-    assert [m.id for m in TransactionHistory(storage).load()] == [1]
+    assert [m.id for m in TransactionHistory(storage).load()] == [1, 2]
     assert "failed but is in place" in caplog.text
 
 

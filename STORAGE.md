@@ -279,7 +279,7 @@ cannot be constructed:
 | `_obj_check_transfer(verb, src_rel, dst_rel) -> None` | Refuses a `copy` / `move` pair the backend cannot carry; `_copy_object` and `_move_object` call it after their reserved checks and before the source check. Defaults to a no-op; FS refuses directories → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
-| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory.load` is its only caller. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_get_reserved(rel) -> bytes \| None` | Read a reserved root object outside the overlay, `None` when it is missing; `TransactionHistory` is its only caller (`load`, and `save` after a failed write). FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay; `TransactionHistory` is its only caller (`save`, `revert_last`, the prune rewrite) → [Files](#files). FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_put_reserved` access | The backend picks it: S3 → [S3 ACL rules](#s3-acl-rules), FS → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |
@@ -323,9 +323,12 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
 | `fs` file fsync failure | A history write or copy → `StorageException` before the rename, with the destination unchanged and no temp file left. |
 | `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
-| `fs` directory fsync failure | → `StorageException` with the write in place, a history write included → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| `fs` directory fsync failure on a copy | → `StorageException` with the copy in place. |
 | `fs` directory fsync failure on a new staging copy | → `StorageException` with the copy removed → [Lifecycle](#lifecycle). |
+| `fs` directory fsync failure on a history write | The write is in place, so it succeeds as below; a power loss can still restore the old history. |
 | `fs` directory fsync unsupported by the filesystem | Ignored; the write succeeds. |
+| Failed history write | `save` reads the file back once. It holds exactly what was written, as after a lost S3 response → success, logged as a warning. It does not → `StorageException` with the write's failure. |
+| Failed read back of a history write | Logged as a warning; → `StorageException` with the write's failure, though the write may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 
@@ -374,7 +377,7 @@ Records are `TransactionModel`s; a list passed in is never modified.
 | `pop_last() -> TransactionModel \| None` | Under the lock: drop the last record only, no storage revert. Non-transactional backend → `StorageException`. |
 | `prune(retention, *, now=None, orphans=False, dry_run=False)` | Takes the lock, loads, drops expired records and their footmarks → [Retention](#retention); returns `PruneResult(records, footmark_paths, orphans)`. Lists hidden objects once for every step. Non-transactional backend → `StorageException`. |
 | Auto-prune | `maybe_transaction` runs the same reclaim and rewrite → [Retention](#retention). |
-| `save(records)` | Writes the full array of `{id, timestamp}` through `_obj_put_reserved`; a `TransactionModel` with an id `load` would reject cannot be built → `ValueError`. Non-transactional backend → `StorageException`. |
+| `save(records)` | Writes the full array of `{id, timestamp}` through `_obj_put_reserved`; a `TransactionModel` with an id `load` would reject cannot be built → `ValueError`. Non-transactional backend → `StorageException`. Failed write → [Failure semantics](#failure-semantics). |
 
 ### Retention
 

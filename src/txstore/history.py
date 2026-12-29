@@ -297,6 +297,22 @@ def history_lock(storage: Storage) -> Iterator[None]:
         yield
 
 
+def _history_landed(storage: FootmarkMixin, payload: bytes) -> bool:
+    """Return True iff the history holds *payload*, read back once after a failed write.
+
+    The payload is the whole file, so equal bytes mean the requested history is stored. A failed
+    read is logged and counts as not landed, so the caller raises the write's own error
+    → [STORAGE.md](STORAGE.md#failure-semantics).
+    """
+    try:
+        return storage._obj_get_reserved(HISTORY_FILENAME) == payload
+    except StorageException as exc:
+        logger.warning(
+            "Failed to read back %s; its failed write may have landed: %s", HISTORY_FILENAME, exc
+        )
+        return False
+
+
 class TransactionHistory:
     """Read/write the transaction history array through a Storage instance.
 
@@ -584,13 +600,16 @@ class TransactionHistory:
         Uses compact JSON (no pretty-print) to keep the rewrite payload small; every write
         replaces the full file. A `TransactionModel` holds only an id ``load()`` accepts, so a
         write never leaves a history it rejects. The file is a reserved object written through
-        `_obj_put_reserved` → [STORAGE.md](STORAGE.md#files).
+        `_obj_put_reserved` → [STORAGE.md](STORAGE.md#files). A failed write found in place, such
+        as one whose response was lost, is logged and succeeds: raising would invite a rerun that
+        drops or records one transaction more → [STORAGE.md](STORAGE.md#failure-semantics).
 
         Args:
             records: The full history to persist.
 
         Raises:
-            StorageException: If the backend is not transactional or the write fails.
+            StorageException: If the backend is not transactional, or the write fails and is not
+                found in place.
         """
         storage = self._storage
         if not is_transactional(storage):
@@ -599,7 +618,12 @@ class TransactionHistory:
             [{"id": m.id, "timestamp": m.timestamp.to_json()} for m in records],
             separators=(",", ":"),
         ).encode("utf-8")
-        storage._obj_put_reserved(HISTORY_FILENAME, payload)
+        try:
+            storage._obj_put_reserved(HISTORY_FILENAME, payload)
+        except StorageException as exc:
+            if not _history_landed(storage, payload):
+                raise
+            logger.warning("Write of %s failed but is in place: %s", HISTORY_FILENAME, exc)
 
 
 @contextmanager

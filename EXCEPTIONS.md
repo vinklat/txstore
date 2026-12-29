@@ -21,6 +21,7 @@ Owns: exception classes, the conditions that raise them, and raising and chainin
   [STORAGE.md](STORAGE.md#construction); a malformed `s3://` path stays `ValueError` →
   [Other errors](#other-errors).
 - Unsupported backend operations → [Storage exceptions](#storage-exceptions).
+- An attribute an exception adds, such as `status` or `key`, survives `copy` and `pickle`.
 - Messages state the condition and the object; secrets never appear →
   [CONFIG.md](CONFIG.md#secrets).
 

@@ -10,7 +10,7 @@ release steps → [SETUP.md](SETUP.md#release).
 | `Storage.list_sizes()` | New: the size in bytes of every object `list()` names, without a request per object → [STORAGE.md](STORAGE.md#storage-abi). |
 | New abstract method | A `Storage` subclass outside txstore cannot be constructed until it defines `list_sizes`; subclasses of the shipped backends inherit it → [STORAGE.md](STORAGE.md#storage-abi). |
 | `StorageHTTPStatusException` | New: `StorageHTTP` raises it for an error status other than 404, with the code in `status` → [STORAGE.md](STORAGE.md#backend-specifics). It is a `StorageException` with the same message, so only code that compares the exact class needs a change. |
-| HTTP 1xx and 600+ answers | `StorageHTTP` raises `StorageHTTPStatusException`, and every read but `exists` and `get_metadata` counts a read error; it took them for success, so `exists` answered `True` and `transfer` stored an empty object or the error body → [STORAGE.md](STORAGE.md#backend-specifics). |
+| HTTP 1xx and 600+ answers | `StorageHTTP` raises `StorageHTTPStatusException` → [STORAGE.md](STORAGE.md#backend-specifics), and every read but `exists` and `get_metadata` counts a read error → [STORAGE.md](STORAGE.md#storage-abi); it took them for success, so `exists` answered `True` and `transfer` stored an empty object or the error body. |
 
 ## 0.1.8 - 2026-12-28
 

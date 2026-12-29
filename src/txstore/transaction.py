@@ -152,9 +152,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
     Subclasses provide the backend primitives (`_obj_*`)
     → [STORAGE.md](STORAGE.md#backend-primitives) and route their public read, write, delete,
     and metadata methods through the overlay helpers (`_read_target`, `_source_target`,
-    `_overlay_exists`, `_overlay_list`, `_overlay_sizes`, `_stage_write`, `_stage_delete`,
-    `_metadata_target`, `_copy_object`, `_move_object`), so the path overlay is defined once;
-    `StorageS3` keeps a per-transaction ACL overlay beside it
+    `_overlay_exists`, `_overlay_list`, `_overlay_view`, `_overlay_sizes`, `_stage_write`,
+    `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`), so the path overlay is
+    defined once; `StorageS3` keeps a per-transaction ACL overlay beside it
     → [STORAGE.md](STORAGE.md#s3-acl-rules). The
     reserved-path guard is the `_obj_check_reserved` primitive; its callers
     → [STORAGE.md](STORAGE.md#backend-primitives). Footmark classification and reclamation are
@@ -292,15 +292,6 @@ class FootmarkMixin(ReclaimMixin, ABC):
     @abstractmethod
     def _obj_iter_rel_all(self) -> Iterable[str]:
         """Yield every relative path/key (regular and hidden)."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def _obj_iter_sizes(self) -> Iterable[tuple[str, int]]:
-        """Yield every path `_obj_iter_rel_all` does, with its size in bytes.
-
-        Apart from it, so `list`, commit, and revert never pay for sizes a backend has to fetch
-        → [STORAGE.md](STORAGE.md#backend-primitives).
-        """
         raise NotImplementedError
 
     @abstractmethod
@@ -580,9 +571,12 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """Relative paths of regular objects, as the active transaction sees them."""
         return list(self._overlay_view())
 
-    def _overlay_sizes(self) -> dict[str, int]:
-        """Size of every object `_overlay_list` names, from one listing."""
-        sizes = dict(self._obj_iter_sizes())
+    def _overlay_sizes(self, sizes: Mapping[str, int]) -> dict[str, int]:
+        """Size of every object `_overlay_list` names, from a listing that carries sizes.
+
+        Args:
+            sizes: Every relative path, regular and hidden alike, with its size in bytes.
+        """
         return {rel: sizes[listed] for rel, listed in self._overlay_view(sizes).items()}
 
     def _overlay_view(self, listing: Iterable[str] | None = None) -> dict[str, str]:

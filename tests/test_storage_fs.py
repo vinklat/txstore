@@ -340,15 +340,20 @@ def test_storage_fs_list_sizes_follows_symlinks_and_gives_an_unreadable_entry_si
     assert sizes.keys() == set(storage.list())
 
 
-def test_storage_fs_only_list_sizes_reads_sizes(storage: StorageFS) -> None:
-    """`list`, a commit, and a revert do not pay for a `stat` per file."""
+def test_storage_fs_only_list_sizes_reads_sizes_and_only_of_listed_files(
+    storage: StorageFS,
+) -> None:
+    """`list`, a commit, and a revert read no size, and `list_sizes` none of a footmark."""
     storage.put("a", b"old")
-    with patch.object(storage, "_obj_iter_sizes", side_effect=AssertionError("must not stat")):
+    with patch.object(storage, "_listed_size", wraps=storage._listed_size) as size:
         assert storage.list() == ["a"]
-        model = commit_transaction(storage, "a", b"new")
-        storage.transaction_revert(model)
-        with pytest.raises(AssertionError, match="must not stat"):
-            storage.list_sizes()
+        storage.transaction_revert(commit_transaction(storage, "a", b"new"))
+        commit_transaction(storage, "a", b"newer")
+        size.assert_not_called()
+
+        assert storage.hidden_objects()
+        assert storage.list_sizes() == {"a": 5}
+    size.assert_called_once_with("a")
 
 
 def test_storage_fs_list_skips_a_directory_replaced_by_a_symlink(

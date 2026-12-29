@@ -285,10 +285,10 @@ class StorageS3(FootmarkMixin, Storage):
         return self._apply_prefix(rel)
 
     def _obj_iter_rel_all(self) -> Iterable[str]:
-        """Return every key under the prefix as a relative key → `_obj_iter_sizes`."""
-        return [rel for rel, _ in self._obj_iter_sizes()]
+        """Return every key under the prefix as a relative key → `_listed_sizes`."""
+        return self._listed_sizes().keys()
 
-    def _obj_iter_sizes(self) -> Iterable[tuple[str, int]]:
+    def _listed_sizes(self) -> dict[str, int]:
         """Return every key under the prefix, prefix stripped, with its size, fully listed.
 
         Lists `<prefix>/`, not the bare prefix: S3 matches prefixes as plain strings, so a bare
@@ -296,7 +296,7 @@ class StorageS3(FootmarkMixin, Storage):
         """
         with s3_errors("Error listing S3 bucket"):
             listed = list(self._s3_client.bucket_list(self.bucket, prefix=self._apply_prefix("")))
-        return [(self._strip_prefix(key), size) for key, size in listed]
+        return {self._strip_prefix(key): size for key, size in listed}
 
     def _obj_exists(self, full: str) -> bool:
         """Return True iff `full` exists; any error but "not found" → `StorageException`."""
@@ -538,7 +538,7 @@ class StorageS3(FootmarkMixin, Storage):
     def list_sizes(self) -> dict[str, int]:
         """Return the size of every object `list` names, from the listing alone."""
         logger.debug("list S3 object sizes from bucket %s ...", self.bucket)
-        return self._overlay_sizes()
+        return self._overlay_sizes(self._listed_sizes())
 
     def get_metadata(self, path: str) -> dict[str, Any]:
         """Return the metadata of `path`."""

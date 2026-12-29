@@ -19,7 +19,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `list()` | Relative paths of regular objects; footmarks and hidden objects are excluded. |
 | `list_sizes()` | Dict of each path `list()` returns → its size in bytes, taken from one listing without a request per object. |
 | `list_sizes()` in a transaction | A staged write has its staged size; a staged delete is left out. |
-| `list_sizes()` on `fs` | One `stat` per file under the root, hidden files included. It follows a symlink, also out of the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `list_sizes()` on `fs` | One `stat` per returned path. It follows a symlink, also out of the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `list_sizes()` of an `fs` entry whose `stat` fails | Size 0, as for a dangling symlink, so the paths still match `list()` and one bad entry does not fail the call. |
 | `get(path, *, max_size=None)` / `get_stream(path)` | Object bytes / binary stream; missing object → `StorageNotFoundException`. |
 | `get_stream` body reads | A backend error raised while the body is read → `StorageException` chained from it. |
@@ -244,18 +244,17 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 
 `FootmarkMixin` owns the algorithm: the lifecycle, `_categorize`, `_backup`, and the overlay that a
 backend's public methods go through (`_read_target`, `_source_target`, `_overlay_exists`,
-`_overlay_list`, `_overlay_sizes`, `_stage_write`, `_stage_delete`, `_metadata_target`,
-`_copy_object`, `_move_object`), and `_reclaim_footmark(rel)`, the final per-footmark delete of
-reclamation and discard: `_obj_delete(_obj_checked_footmark(rel))`; one already gone →
-[Lifecycle](#lifecycle). A backend gains transactions by inheriting the mixin and implementing the
-primitives below; those without a default are abstract, so a backend missing one cannot be
-constructed:
+`_overlay_list`, `_overlay_view`, `_overlay_sizes`, `_stage_write`, `_stage_delete`,
+`_metadata_target`, `_copy_object`, `_move_object`), and `_reclaim_footmark(rel)`, the final
+per-footmark delete of reclamation and discard: `_obj_delete(_obj_checked_footmark(rel))`; one
+already gone → [Lifecycle](#lifecycle). A backend gains transactions by inheriting the mixin and
+implementing the primitives below; those without a default are abstract, so a backend missing one
+cannot be constructed:
 
 | Primitive | Purpose |
 | -- | -- |
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
-| `_obj_iter_sizes() -> Iterable[tuple[str, int]]` | The paths of `_obj_iter_rel_all`, each with its size in bytes; only `list_sizes` calls it, so `list`, commit, and revert send no `stat` per file on FS. S3 serves both from one listing. |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
 | `_obj_exists` callers | Footmark probes and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |

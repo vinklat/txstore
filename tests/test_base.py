@@ -6,7 +6,9 @@ Backend-specific behavior lives in `test_storage_<backend>.py`; this file covers
 
 from __future__ import annotations
 
+import copy
 import io
+import pickle
 from collections.abc import Callable, Sequence
 from typing import IO, Any, cast
 
@@ -17,6 +19,7 @@ from txstore import (
     REQUEST_TIMEOUT,
     Storage,
     StorageException,
+    StorageHTTPStatusException,
     StorageNotFoundException,
     StorageNull,
     StorageTooLargeException,
@@ -107,6 +110,19 @@ def test_streaming_constants_match_the_contract() -> None:
 
 
 # --- exception hierarchy ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))]
+)
+def test_http_status_exception_survives_copy_and_pickle(
+    clone: Callable[[StorageHTTPStatusException], StorageHTTPStatusException],
+) -> None:
+    """A process pool pickles a worker's exception; the status must survive the round trip."""
+    cloned = clone(StorageHTTPStatusException("HTTP GET u: status 403", status=403))
+    assert type(cloned) is StorageHTTPStatusException
+    assert cloned.args == ("HTTP GET u: status 403",)
+    assert cloned.status == 403
 
 
 def test_not_found_is_a_storage_exception() -> None:

@@ -103,6 +103,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` request path | Each `+` in the base path and key is sent as `%2B`, since Amazon S3 does not serve an object at a raw `+`; a `+` in a redirect target is not re-encoded → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `http` `exists` | Any 2xx answer to `HEAD` → `True`, so the base URL (`""`) or a directory index can answer `True`; HTTP has no directories. |
+| `http` error status | 404 → `StorageNotFoundException`, which `exists` answers as `False`. Any other 4xx or 5xx → `StorageHTTPStatusException` with the code in `status`, from every read and `exists`: a refusal such as 403 or 410 does not prove the object absent. |
 | `http` unsupported operations | `list`, `list_sizes`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
 | `http` `in_transaction()` | Returns `False`. |
 

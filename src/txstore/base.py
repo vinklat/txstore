@@ -72,6 +72,21 @@ class StorageLockTimeoutException(StorageException):
         self.key = key
 
 
+class StorageHTTPStatusException(StorageException):
+    """Raised when an HTTP server answers an error status other than 404.
+
+    → [STORAGE.md](STORAGE.md#backend-specifics).
+
+    Attributes:
+        status: HTTP status code of the answer, such as 403 or 503.
+    """
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        # Keyword with a default: pickle and copy rebuild an exception from its message alone.
+        super().__init__(message)
+        self.status = status
+
+
 class StorageNotSupportedException(StorageException, NotImplementedError):
     """Raised when a backend lacks the operation; also a `NotImplementedError`.
 

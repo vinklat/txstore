@@ -576,19 +576,21 @@ def test_storage_http_refuses_a_key_with_a_raw_query_before_any_request(
 
 
 @responses.activate
-def test_storage_http_get_connection_error_raises_storage_exception(
-    storage: StorageHTTP,
+@_READ_METHODS
+def test_storage_http_connection_error_raises_plain_storage_exception(
+    storage: StorageHTTP, method: str, verb: str
 ) -> None:
+    """A request with no answer says nothing about the object, so `exists` raises too."""
     responses.add(
-        responses.GET,
+        verb,
         "http://repo.example.com/down",
         body=requests.exceptions.ConnectionError("refused"),
     )
     with pytest.raises(StorageException, match="failed: ConnectionError") as excinfo:
-        storage.get("down")
+        getattr(storage, method)("down")
     assert type(excinfo.value) is StorageException
     assert isinstance(excinfo.value.__cause__, requests.ConnectionError)
-    assert storage.metrics.read_errors_total == 1
+    assert storage.metrics.read_errors_total == (1 if verb == responses.GET else 0)
 
 
 # --------------------------------------------------------------------------- #

@@ -42,6 +42,7 @@ _EXPECTED_ALL = sorted(
         "StorageException",
         "StorageFS",
         "StorageHTTP",
+        "StorageHTTPStatusException",
         "StorageLockTimeoutException",
         "StorageMetrics",
         "StorageNotFoundException",

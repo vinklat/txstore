@@ -30,6 +30,7 @@ from txstore.base import (
     REQUEST_TIMEOUT,
     Storage,
     StorageException,
+    StorageHTTPStatusException,
     StorageNotFoundException,
     StorageNotSupportedException,
     StorageType,
@@ -348,15 +349,18 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
         Raises:
             StorageNotFoundException: On HTTP 404.
-            StorageException: On any other error status.
+            StorageHTTPStatusException: On any other error status, which it carries.
         """
-        if response.ok:
+        # Not `response.ok`: it takes a 1xx or a 600 and above for success.
+        if 200 <= response.status_code < 300:
             return
         response.close()
         shown = shown_url(response.url)
         if response.status_code == 404:
             raise StorageNotFoundException(f"HTTP object not found: {shown}")
-        raise StorageException(f"HTTP {method} {shown}: status {response.status_code}")
+        raise StorageHTTPStatusException(
+            f"HTTP {method} {shown}: status {response.status_code}", status=response.status_code
+        )
 
     def list(self) -> list[str]:
         """List documents from HTTP server (not supported)."""
@@ -374,9 +378,9 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
         Raises:
             StorageNotFoundException: If the object is missing (HTTP 404).
-            StorageException: If the request fails, a redirect is refused, or it answers
-                another error status, so a 403, 405, or 429 never reads as
-                absent -> [STORAGE.md](STORAGE.md#storage-abi).
+            StorageHTTPStatusException: If the server answers another error status, so a 403, 405,
+                or 429 never reads as absent → [STORAGE.md](STORAGE.md#backend-specifics).
+            StorageException: If the request fails or a redirect is refused.
         """
         # Streamed like every hop, so it holds its connection until it is closed.
         with self._request("HEAD", path) as response:
@@ -407,8 +411,8 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
         Raises:
             StorageNotFoundException: If the object is missing (HTTP 404).
-            StorageException: If the request fails, a redirect is refused, or it answers
-                any other error status.
+            StorageHTTPStatusException: If the server answers any other error status.
+            StorageException: If the request fails or a redirect is refused.
 
         Returns:
             IO[bytes]: A readable stream of the content at *path*; it does not seek.

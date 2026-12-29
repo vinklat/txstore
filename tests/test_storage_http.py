@@ -26,6 +26,7 @@ from txstore import (
     RedirectPolicy,
     StorageException,
     StorageHTTP,
+    StorageHTTPStatusException,
     StorageNotFoundException,
     StorageNotSupportedException,
     StorageTooLargeException,
@@ -289,11 +290,37 @@ def test_storage_http_warns_on_url_credentials_over_plain_http(
 
 
 @responses.activate
-def test_storage_http_get_5xx_raises(storage: StorageHTTP) -> None:
-    responses.add(responses.GET, "http://repo.example.com/oops", status=503)
-    with pytest.raises(StorageException):
-        storage.get("oops")
-    assert storage.metrics.read_errors_total == 1
+@_READ_METHODS
+@pytest.mark.parametrize("status", [101, 403, 405, 410, 429, 503, 999])
+def test_storage_http_error_status_is_on_the_exception(
+    storage: StorageHTTP, method: str, verb: str, status: int
+) -> None:
+    """Only a 404 is "not found"; any other error status raises with its code, from `exists` too.
+
+    A request the server refuses says nothing about publication, and reading it
+    as absence drops an object the source may still serve.
+    """
+    responses.add(verb, "http://repo.example.com/denied", status=status)
+    with pytest.raises(StorageHTTPStatusException) as excinfo:
+        getattr(storage, method)("denied")
+    assert excinfo.value.status == status
+    assert str(excinfo.value) == f"HTTP {verb} http://repo.example.com/denied: status {status}"
+    assert isinstance(excinfo.value, StorageException)
+    assert not isinstance(excinfo.value, StorageNotFoundException)
+    assert storage.metrics.read_errors_total == (1 if verb == responses.GET else 0)
+
+
+@responses.activate
+@pytest.mark.parametrize("status", [101, 403, 410, 429, 503, 999])
+def test_storage_http_transfer_raises_the_error_status_and_writes_nothing(
+    storage: StorageHTTP, status: int, tmp_path: Path
+) -> None:
+    responses.add(responses.GET, "http://repo.example.com/denied", status=status)
+    destination = make_storage(f"fs://{tmp_path}")
+    with pytest.raises(StorageHTTPStatusException) as excinfo:
+        storage.transfer("denied", destination)
+    assert excinfo.value.status == status
+    assert destination.list() == []
 
 
 @responses.activate
@@ -308,25 +335,6 @@ def test_storage_http_get_stream_404_raises_not_found(storage: StorageHTTP) -> N
     responses.add(responses.GET, "http://repo.example.com/missing", status=404)
     with pytest.raises(StorageNotFoundException, match="not found"):
         storage.get_stream("missing")
-
-
-@responses.activate
-def test_storage_http_get_stream_403_raises_plain_storage_exception(storage: StorageHTTP) -> None:
-    """`get_stream` has no empty-stream sentinel, so every client error raises."""
-    responses.add(responses.GET, "http://repo.example.com/denied", status=403)
-    with pytest.raises(StorageException, match="status 403") as excinfo:
-        storage.get_stream("denied")
-    assert not isinstance(excinfo.value, StorageNotFoundException)
-    assert storage.metrics.read_errors_total == 1
-
-
-@responses.activate
-def test_storage_http_get_403_raises_plain_storage_exception(storage: StorageHTTP) -> None:
-    """A non-404 client error must stay a generic StorageException, not not-found."""
-    responses.add(responses.GET, "http://repo.example.com/denied", status=403)
-    with pytest.raises(StorageException) as excinfo:
-        storage.get("denied")
-    assert not isinstance(excinfo.value, StorageNotFoundException)
 
 
 @responses.activate
@@ -349,19 +357,6 @@ def test_storage_http_exists_false_on_404(storage: StorageHTTP) -> None:
 
 
 @responses.activate
-@pytest.mark.parametrize("status", [403, 405, 429, 503])
-def test_storage_http_exists_raises_on_a_non_404_error(storage: StorageHTTP, status: int) -> None:
-    """Only "not found" answers False; anything else is a backend error.
-
-    A HEAD the server refuses says nothing about publication, and reading it
-    as absence drops an object the source still serves over GET.
-    """
-    responses.add(responses.HEAD, "http://repo.example.com/denied", status=status)
-    with pytest.raises(StorageException):
-        storage.exists("denied")
-
-
-@responses.activate
 def test_storage_http_get_metadata_404_raises_not_found(storage: StorageHTTP) -> None:
     responses.add(responses.HEAD, "http://repo.example.com/missing", status=404)
     with pytest.raises(StorageNotFoundException, match="not found"):
@@ -372,13 +367,6 @@ def test_storage_http_get_metadata_404_raises_not_found(storage: StorageHTTP) ->
 def test_storage_http_exists_true_for_any_2xx(storage: StorageHTTP) -> None:
     responses.add(responses.HEAD, "http://repo.example.com/file", status=204)
     assert storage.exists("file") is True
-
-
-@responses.activate
-def test_storage_http_get_stream_5xx_raises(storage: StorageHTTP) -> None:
-    responses.add(responses.GET, "http://repo.example.com/oops", status=503)
-    with pytest.raises(StorageException, match="status 503"):
-        storage.get_stream("oops")
 
 
 @responses.activate
@@ -588,18 +576,21 @@ def test_storage_http_refuses_a_key_with_a_raw_query_before_any_request(
 
 
 @responses.activate
-def test_storage_http_get_connection_error_raises_storage_exception(
-    storage: StorageHTTP,
+@_READ_METHODS
+def test_storage_http_connection_error_raises_plain_storage_exception(
+    storage: StorageHTTP, method: str, verb: str
 ) -> None:
+    """A request with no answer says nothing about the object, so `exists` raises too."""
     responses.add(
-        responses.GET,
+        verb,
         "http://repo.example.com/down",
         body=requests.exceptions.ConnectionError("refused"),
     )
     with pytest.raises(StorageException, match="failed: ConnectionError") as excinfo:
-        storage.get("down")
+        getattr(storage, method)("down")
+    assert type(excinfo.value) is StorageException
     assert isinstance(excinfo.value.__cause__, requests.ConnectionError)
-    assert storage.metrics.read_errors_total == 1
+    assert storage.metrics.read_errors_total == (1 if verb == responses.GET else 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -621,8 +612,9 @@ def test_storage_http_redirect_raises_without_following(
     )
     target = responses.add(verb, "http://169.254.169.254/latest/meta-data/", body=b"secret")
     refused = f"redirect {status} to http://169.254.169.254/latest/meta-data/ refused: redirects"
-    with pytest.raises(StorageException, match=refused):
+    with pytest.raises(StorageException, match=refused) as excinfo:
         getattr(storage, method)("Release")
+    assert type(excinfo.value) is StorageException
     assert target.call_count == 0
 
 
@@ -634,8 +626,10 @@ def test_storage_http_3xx_without_location_raises(
 ) -> None:
     """Every 3xx is refused, not only what `requests` calls a redirect → VALIDATION.md."""
     responses.add(verb, "http://repo.example.com/Release", status=status)
-    with pytest.raises(StorageException, match=f"redirect {status} to <unresolved> refused"):
+    refused = f"redirect {status} to <unresolved> refused"
+    with pytest.raises(StorageException, match=refused) as excinfo:
         getattr(storage, method)("Release")
+    assert type(excinfo.value) is StorageException
 
 
 # --------------------------------------------------------------------------- #
@@ -1116,9 +1110,9 @@ def test_storage_http_sends_every_hop_with_the_timeout_and_verification() -> Non
 def test_storage_http_raises_a_server_error_after_a_redirect() -> None:
     _redirect(responses.GET, f"{_REPO}/f", "https://cdn.example/debian/f")
     responses.add(responses.GET, "https://cdn.example/debian/f", status=503)
-    with pytest.raises(StorageException, match="503") as excinfo:
+    with pytest.raises(StorageHTTPStatusException) as excinfo:
         StorageHTTP(_REPO, redirects=CDN_POLICY).get("f")
-    assert not isinstance(excinfo.value, StorageNotFoundException)
+    assert excinfo.value.status == 503
 
 
 @responses.activate

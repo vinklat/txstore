@@ -86,6 +86,8 @@ not copied here.
 | Construction TLS | TLS verification for S3 and HTTP, the TLS-off warning, each backend's CA lookup, and the per-construction S3 session → [CONFIG.md](CONFIG.md#tls-trust) and its shared data loader → [STYLE.md](STYLE.md#performance). |
 | Construction CA refusals | The empty CA bundle refusal and an unusable bundle path wrapped on each backend → [STORAGE.md](STORAGE.md#construction). |
 | HTTP backend | Without a redirect policy, redirects refused for every read method; header allowlist; credentials absent from `repr`, logs, and messages; a `+` sent as `%2B` by every read method → [STORAGE.md](STORAGE.md#backend-specifics). |
+| HTTP error statuses | The exception class and its `status` for refusals, server errors, and 1xx and 600+ answers from every read method and `transfer` → [STORAGE.md](STORAGE.md#backend-specifics), kept through copy and pickle → [EXCEPTIONS.md](EXCEPTIONS.md#rules). |
+| HTTP failures without a status | Plain `StorageException` for a failed request → [EXCEPTIONS.md](EXCEPTIONS.md#rules) and a refused redirect → [VALIDATION.md](VALIDATION.md#http-redirects), from every read method. |
 | HTTP redirects | Approved chains for every read method; each hostile `Location` form in `tests/helpers/http.py` never requested; credentials and cookies only where the Credentials and Cookies rows allow → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP redirect responses | Redirect bodies unread and closed, and a `HEAD` answer closed → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | HTTP redirect refusals | Refusal message and warning → [VALIDATION.md](VALIDATION.md#http-redirects). |

@@ -323,8 +323,9 @@ def test_storage_fs_list_reads_symlinks_without_following_or_failing(storage: St
     assert sorted(storage._obj_iter_rel_all()) == ["a/x", "file", "gone", "loop"]
 
 
+@pytest.mark.parametrize("in_transaction", [False, True])
 def test_storage_fs_list_sizes_follows_only_symlinks_a_read_follows(
-    storage: StorageFS, tmp_path_factory: pytest.TempPathFactory
+    storage: StorageFS, tmp_path_factory: pytest.TempPathFactory, in_transaction: bool
 ) -> None:
     """A bad link has size 0: it fails neither the listing nor the match with `list`."""
     outside = tmp_path_factory.mktemp("outside") / "big"
@@ -334,6 +335,8 @@ def test_storage_fs_list_sizes_follows_only_symlinks_a_read_follows(
     targets = {"dir": "a", "file": "a/x", "gone": "missing", "loop": "loop", "out": str(outside)}
     for name, target in targets.items():
         (root / name).symlink_to(target)
+    if in_transaction:
+        storage.transaction_begin()
 
     sizes = storage.list_sizes()
 
@@ -357,19 +360,61 @@ def test_storage_fs_list_sizes_raises_when_a_size_cannot_be_read(storage: Storag
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_storage_fs_list_sizes_gives_a_link_to_an_unreadable_target_size_0(
-    storage: StorageFS,
+@pytest.mark.parametrize("in_transaction", [False, True])
+def test_storage_fs_list_sizes_raises_for_a_link_to_an_unreadable_target(
+    storage: StorageFS, in_transaction: bool
 ) -> None:
-    """No link fails the call; the target is hidden, so its own size is not read."""
+    """The target is hidden, so only the link can report the error."""
     storage.put("a/.hidden", b"abc")
     root = Path(storage.base_dir)
     (root / "link").symlink_to("a/.hidden")
+    if in_transaction:
+        storage.transaction_begin()
     assert storage.list_sizes() == {"link": 3}
     (root / "a").chmod(0o444)
     try:
-        assert storage.list_sizes() == {"link": 0}
+        with pytest.raises(StorageException, match="Error reading the size of link") as info:
+            storage.list_sizes()
     finally:
         (root / "a").chmod(0o755)
+    assert isinstance(info.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize("target", ["target", ".hidden"])
+@pytest.mark.parametrize("change", ["overwrite", "overwrite through the link", "create", "delete"])
+def test_storage_fs_list_sizes_sees_a_link_target_staged(
+    storage: StorageFS, target: str, change: str
+) -> None:
+    root = Path(storage.base_dir)
+    (root / "link").symlink_to("middle")
+    (root / "middle").symlink_to(target)
+    if change != "create":
+        storage.put(target, b"old")
+    storage.transaction_begin()
+    if change == "delete":
+        storage.delete(target)
+    else:
+        storage.put("link" if change == "overwrite through the link" else target, b"longer")
+
+    staged = storage.list_sizes()
+
+    expected = 0 if change == "delete" else len(storage.get("link"))
+    assert staged["link"] == staged["middle"] == expected
+    storage.transaction_commit()
+    assert storage.list_sizes() == staged
+
+
+def test_storage_fs_list_sizes_gives_what_is_no_regular_file_size_0(storage: StorageFS) -> None:
+    """The directories stand for files replaced since the listing, which names no directory."""
+    storage.put("dir/x", b"abc")
+    root = Path(storage.base_dir)
+    os.mkfifo(root / "fifo")
+    (root / "to_dir").symlink_to("dir")
+    (root / "to_fifo").symlink_to("fifo")
+    listing = ["dir", "dir/x", "fifo", "to_dir", "to_fifo"]
+    with patch.object(storage, "_obj_iter_rel_all", return_value=listing):
+        sizes = storage.list_sizes()
+    assert sizes == {"dir": 0, "dir/x": 3, "fifo": 0, "to_dir": 0, "to_fifo": 0}
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])

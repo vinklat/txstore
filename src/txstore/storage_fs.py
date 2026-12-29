@@ -449,40 +449,39 @@ class StorageFS(FootmarkMixin, Storage):
         """Return the size of every file `list` names, accounting for uncommitted changes.
 
         Raises:
-            StorageException: If a directory cannot be listed or a file's size cannot be read
-                → [STORAGE.md](STORAGE.md#failure-semantics).
+            StorageException: If a directory cannot be listed
+                → [STORAGE.md](STORAGE.md#failure-semantics), or a size cannot be read
+                → [STORAGE.md](STORAGE.md#storage-abi).
         """
         logger.debug("Listing file sizes in %s", self.base_dir)
         view = self._overlay_view(self._obj_iter_rel_all())
-        return {rel: self._listed_size(listed) for rel, listed in view.items()}
+        return {rel: self._stat_size(listed) for rel, listed in view.items()}
 
-    def _listed_size(self, rel: str) -> int:
-        """Return the size of the listed file `rel`; of a symlink, that of its target.
+    def _stat_size(self, rel: str) -> int:
+        """Return the size of the listed file `rel`; of a symlink, that of the file a read gets.
 
-        A file gone since the listing has size 0. So has a symlink that resolves outside the root,
-        where a read is refused too, or whose target's size cannot be read, so no link fails the
-        whole call → [STORAGE.md](STORAGE.md#storage-abi).
+        A file gone since the listing, one that is not regular, and a symlink that leads to no
+        file or out of the root have size 0 → [STORAGE.md](STORAGE.md#storage-abi).
 
         Raises:
-            StorageException: If the size of a file that is no symlink cannot be read for any
-                reason but "not found".
+            StorageException: If the size cannot be read for any other reason.
         """
         # Not `_obj_full`: its realpath would cost an lstat per path component.
         path = os.path.join(self.base_dir, rel)
         try:
             st = os.lstat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            return 0
-        except OSError as exc:
-            raise StorageException(f"Error reading the size of {rel}: {exc}") from exc
-        if not stat.S_ISLNK(st.st_mode):
-            return st.st_size
-        try:
-            self._validate_path(rel)
-            return os.stat(path).st_size
+            if stat.S_ISLNK(st.st_mode):
+                self._validate_path(rel)
+                st = os.lstat(self._source_target(rel))  # Resolved, so a link here is a loop.
         except (OSError, StorageException) as exc:
-            logger.debug("No size for symlink %s: %s", rel, exc)
+            # A refusal, of a path outside the root or a staged delete, has no `OSError` behind it.
+            cause = exc if isinstance(exc, OSError) else exc.__cause__
+            missing = isinstance(cause, (FileNotFoundError, NotADirectoryError))
+            if isinstance(cause, OSError) and not missing and cause.errno != errno.ELOOP:
+                raise StorageException(f"Error reading the size of {rel}: {cause}") from cause
+            logger.debug("No size for %s: %s", rel, exc)
             return 0
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
 
     def get_metadata(self, path: str) -> dict[str, Any]:
         """Return extended-attribute metadata for `path`.

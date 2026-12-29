@@ -237,6 +237,10 @@ class MemoryTxnStorage(FootmarkMixin, Storage):
         """Regular objects, as the active transaction sees them."""
         return self._overlay_list()
 
+    def list_sizes(self) -> dict[str, int]:
+        """Sizes of the objects `list` names."""
+        return self._overlay_sizes({rel: len(data) for rel, data in self.root.data.items()})
+
     def get_stream(self, path: str) -> IO[bytes]:
         """Object bytes as a stream."""
         full = self._read_target(path)

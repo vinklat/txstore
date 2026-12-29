@@ -819,6 +819,7 @@ def test_storage_http_rejected_join_message_redacts_credentials() -> None:
         ("mkdir", ("d",)),
         ("rmdir", ("d",)),
         ("list", ()),
+        ("list_sizes", ()),
     ],
 )
 def test_storage_http_write_methods_raise_not_implemented(

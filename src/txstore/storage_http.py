@@ -139,8 +139,8 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
     """Read-only storage backend for HTTP/HTTPS resources.
 
     Implements `get_stream` (and so the shared `get`), `get_metadata`, `exists` against an
-    HTTP server; `list` raises `StorageNotSupportedException` (HTTP has no listing
-    API). Every write, delete, metadata, copy, move, format, mkdir, and
+    HTTP server; `list` and `list_sizes` raise `StorageNotSupportedException` (HTTP has
+    no listing API). Every write, delete, metadata, copy, move, format, mkdir, and
     rmdir method is inherited from `ReadOnlyStorageMixin` and raises
     `StorageNotSupportedException`. Transaction methods raise `StorageNotSupportedException`
     via `TransactionNotSupportedMixin`.
@@ -360,6 +360,10 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
 
     def list(self) -> list[str]:
         """List documents from HTTP server (not supported)."""
+        raise StorageNotSupportedException("HTTP servers do not provide a directory listing API.")
+
+    def list_sizes(self) -> dict[str, int]:
+        """List document sizes from HTTP server (not supported)."""
         raise StorageNotSupportedException("HTTP servers do not provide a directory listing API.")
 
     def get_metadata(self, path: str) -> dict[str, Any]:

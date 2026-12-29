@@ -5,6 +5,11 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+| Change | Migration |
+| -- | -- |
+| `Storage.list_sizes()` | New: the size in bytes of every object `list()` names, without a request per object → [STORAGE.md](STORAGE.md#storage-abi). |
+| New abstract method | A `Storage` subclass outside txstore cannot be constructed until it defines `list_sizes`; subclasses of the shipped backends inherit it → [STORAGE.md](STORAGE.md#storage-abi). |
+
 ## 0.1.8 - 2026-12-28
 
 Filesystem commits and reverts refuse a directory over an original before any write, copies and

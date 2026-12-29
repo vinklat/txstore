@@ -20,7 +20,7 @@ names the contracts behind it.
 | Guide | What you will learn |
 | -- | -- |
 | [Introduction](introduction.md) | What txstore is, the ideas behind it, and one end-to-end example. |
-| [Backends](backends.md) | The four backends, storage URLs, `make_storage`, and configuration. |
+| [Backends](backends.md) | The four backends, storage URLs, `make_storage`, configuration, and listing objects with their sizes. |
 | [Transactions](transactions.md) | Staging, committing, discarding, and reverting writes. |
 | [History and retention](history.md) | The transaction log, reverting, pruning, and the writer lock. |
 

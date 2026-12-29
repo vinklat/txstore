@@ -178,6 +178,13 @@ class Storage(ABC):
     def list(self) -> builtins.list[str]:
         """List all (regular, non-hidden) objects in the storage."""
 
+    @abstractmethod
+    def list_sizes(self) -> dict[str, int]:
+        """Return the size in bytes of every object `list` names, without a request per object.
+
+        → [STORAGE.md](STORAGE.md#storage-abi).
+        """
+
     def get(self, path: str, *, max_size: int | None = None) -> bytes:
         """Return the full content of the object at `path`, read through `get_stream`.
 

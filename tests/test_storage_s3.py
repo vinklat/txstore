@@ -510,6 +510,7 @@ def test_storage_s3_prefix_sees_no_sibling_prefix_keys(storage: StorageS3) -> No
         pkg2.put("b.deb", b"c")
 
     assert pkg.list() == ["a.deb"]
+    assert pkg.list_sizes() == {"a.deb": 1}
     assert pkg.hidden_objects() == []
     assert pkg.find_orphaned_footmarks([]) == []
 
@@ -526,6 +527,42 @@ def test_storage_s3_prefix_trailing_slash_reaches_the_same_keys(storage: Storage
     assert plain.list() == ["a.txt"]
     assert plain.get("a.txt") == b"b"
     assert plain.find_orphaned_footmarks([]) == slashed.find_orphaned_footmarks([])
+
+
+@pytest.mark.parametrize("prefix", [None, "repo"])
+@pytest.mark.parametrize("staged", [False, True])
+def test_storage_s3_list_sizes_sends_the_listing_requests_of_list(
+    storage: StorageS3, prefix: str | None, staged: bool
+) -> None:
+    """Sizes come from one paginated listing → STORAGE.md#storage-abi."""
+    rooted = s3_storage(storage.endpoint, storage.bucket, prefix=prefix)
+    expected = {f"d/{i}.deb": i for i in range(5)}
+    for path, size in expected.items():
+        rooted.put(path, b"x" * size)
+    if staged:
+        rooted.transaction_begin()
+        rooted.put("d/0.deb", b"staged")
+        expected["d/0.deb"] = 6
+    events = rooted._s3_client._client.meta.events
+    sent: list[str] = []
+
+    def two_keys_a_page(params: dict[str, Any], **_: Any) -> None:
+        params["MaxKeys"] = 2
+
+    def record(model: Any, **_: Any) -> None:
+        sent.append(model.name)
+
+    events.register("before-parameter-build.s3.ListObjects", two_keys_a_page)
+    events.register("before-call.s3", record)
+
+    assert sorted(rooted.list()) == sorted(expected)
+    listing = sent.copy()
+    sent.clear()
+
+    assert rooted.list_sizes() == expected
+    assert sent == listing
+    assert len(sent) >= 3  # Paginated.
+    assert set(sent) == {"ListObjects"}
 
 
 @pytest.mark.parametrize("prefix", ["", "/", "//"])
@@ -1750,6 +1787,13 @@ _DOWN = EndpointConnectionError(endpoint_url="http://s3")
             id="add_metadata",
         ),
         pytest.param("bucket_list", lambda s: s.list(), "Error listing S3 bucket", None, id="list"),
+        pytest.param(
+            "bucket_list",
+            lambda s: s.list_sizes(),
+            "Error listing S3 bucket",
+            None,
+            id="list_sizes",
+        ),
         pytest.param(
             "object_head",
             lambda s: s.exists("a.txt"),

@@ -1,7 +1,7 @@
 # Backends
 
-The four storage backends, how a URL picks one, and how to configure them with arguments or
-`TXSTORE_*` environment variables.
+The four storage backends, how a URL picks one, how to configure them with arguments or `TXSTORE_*`
+environment variables, and how to list objects with their sizes.
 
 ## What each backend does
 
@@ -36,6 +36,25 @@ Arguments, `TXSTORE_*` variables, and defaults → [CONFIG.md](../../CONFIG.md#s
 Percent-encode `/`, `?`, `#`, `@`, and non-ASCII characters in credentials in an `http(s)` URL: an
 unencoded `/` can parse part of a password as the host and path instead of raising →
 [CONFIG.md](../../CONFIG.md#secrets).
+
+## Listing objects with their sizes
+
+`list()` returns the object paths, and `list_sizes()` a dict of the same paths and their sizes in
+bytes. Use it to compare many objects with an index without opening them:
+
+```python
+expected = {"v1.2/app.tar.gz": 1048576}  # your index: path and size in bytes
+sizes = fs.list_sizes()
+# wrong size, not in the index, or missing from the storage
+differs = [p for p in sizes.keys() | expected.keys() if sizes.get(p) != expected.get(p)]
+```
+
+On S3 it costs the same requests as `list()`. On the filesystem it reads each file's size, not its
+content. There, size 0 can also mean that no file can be read at the path: it was deleted during the
+call, or it is a symlink that is broken or leads out of the root. If your index expects an empty
+file, read the path to check: an empty file returns `b""`, the others raise `StorageException`. If a
+size cannot be read for another reason, such as a directory you may not enter, the whole call raises
+`StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ## S3 specifics
 
@@ -144,7 +163,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi), or a history `load()` on HTTP meets a history over its cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap). |
 | `StorageLockTimeoutException` | On S3, the writer lock is not acquired within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
-| `StorageNotSupportedException` | `list`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
+| `StorageNotSupportedException` | `list`, `list_sizes`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `list_sizes`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
 
 ## FAQ
 
@@ -199,7 +218,7 @@ allows: the server chooses any path and query under it. Rules →
 ## Further reading
 
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
-  [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
+  [STORAGE.md](../../STORAGE.md#storage-abi) for reads, listing with sizes, and the size cap.
 - [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
   [STORAGE.md](../../STORAGE.md#s3-acl-rules), [STORAGE.md](../../STORAGE.md#s3-copies), and
   [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, copies, and metadata.

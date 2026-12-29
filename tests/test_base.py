@@ -39,6 +39,9 @@ class _MemoryStorage(Storage):
     def list(self) -> list[str]:
         return sorted(self.objects)
 
+    def list_sizes(self) -> dict[str, int]:
+        return {path: len(data) for path, data in self.objects.items()}
+
     def get_stream(self, path: str) -> IO[bytes]:
         try:
             return io.BytesIO(self.objects[path])

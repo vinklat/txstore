@@ -445,6 +445,44 @@ class StorageFS(FootmarkMixin, Storage):
         logger.debug("Listing files in %s", self.base_dir)
         return self._overlay_list()
 
+    def list_sizes(self) -> dict[str, int]:
+        """Return the size of every file `list` names, accounting for uncommitted changes.
+
+        Raises:
+            StorageException: If a directory cannot be listed
+                → [STORAGE.md](STORAGE.md#failure-semantics), or a size cannot be read
+                → [STORAGE.md](STORAGE.md#storage-abi).
+        """
+        logger.debug("Listing file sizes in %s", self.base_dir)
+        view = self._overlay_view(self._obj_iter_rel_all())
+        return {rel: self._stat_size(listed) for rel, listed in view.items()}
+
+    def _stat_size(self, rel: str) -> int:
+        """Return the size of the listed file `rel`; of a symlink, that of the file a read gets.
+
+        A file gone since the listing, one that is not regular, and a symlink that leads to no
+        file or out of the root have size 0 → [STORAGE.md](STORAGE.md#storage-abi).
+
+        Raises:
+            StorageException: If the size cannot be read for any other reason.
+        """
+        # Not `_obj_full`: its realpath would cost an lstat per path component.
+        path = os.path.join(self.base_dir, rel)
+        try:
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):
+                self._validate_path(rel)
+                st = os.lstat(self._source_target(rel))  # Resolved, so a link here is a loop.
+        except (OSError, StorageException) as exc:
+            # A refusal, of a path outside the root or a staged delete, has no `OSError` behind it.
+            cause = exc if isinstance(exc, OSError) else exc.__cause__
+            missing = isinstance(cause, (FileNotFoundError, NotADirectoryError))
+            if isinstance(cause, OSError) and not missing and cause.errno != errno.ELOOP:
+                raise StorageException(f"Error reading the size of {rel}: {cause}") from cause
+            logger.debug("No size for %s: %s", rel, exc)
+            return 0
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+
     def get_metadata(self, path: str) -> dict[str, Any]:
         """Return extended-attribute metadata for `path`.
 

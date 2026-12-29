@@ -453,7 +453,8 @@ class StorageFS(FootmarkMixin, Storage):
                 → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         logger.debug("Listing file sizes in %s", self.base_dir)
-        return {rel: self._listed_size(listed) for rel, listed in self._overlay_view().items()}
+        view = self._overlay_view(self._obj_iter_rel_all())
+        return {rel: self._listed_size(listed) for rel, listed in view.items()}
 
     def _listed_size(self, rel: str) -> int:
         """Return the size of the listed file `rel`; of a symlink, that of its target.

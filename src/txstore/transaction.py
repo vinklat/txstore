@@ -462,7 +462,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _categorize(
         self, footmarks: Sequence[str] | None = None, listing: Iterable[str] | None = None
     ) -> _Categories:
-        """Single backend-list pass; classify keys/paths by their footmark token.
+        """Classify keys/paths by their footmark token, in one pass over one listing.
 
         Args:
             footmarks: Tokens of the transaction whose footmarks to classify, indexed by
@@ -569,7 +569,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
     def _overlay_list(self) -> list[str]:
         """Relative paths of regular objects, as the active transaction sees them."""
-        return list(self._overlay_view())
+        return list(self._overlay_view(self._obj_iter_rel_all()))
 
     def _overlay_sizes(self, sizes: Mapping[str, int]) -> dict[str, int]:
         """Size of every object `_overlay_list` names, from a listing that carries sizes.
@@ -579,13 +579,13 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         return {rel: sizes[listed] for rel, listed in self._overlay_view(sizes).items()}
 
-    def _overlay_view(self, listing: Iterable[str] | None = None) -> dict[str, str]:
+    def _overlay_view(self, listing: Iterable[str]) -> dict[str, str]:
         """Map each object the active transaction sees to the listed path that holds its bytes.
 
         That is its staged PUT footmark, else the object itself.
 
         Args:
-            listing: Every relative path, as for `_categorize`.
+            listing: Every relative path; required, so no caller lists a second time unnoticed.
         """
         cat = self._categorize(self._active.footmarks if self._active else None, listing)
         view = {rel: rel for rel in cat.objects}

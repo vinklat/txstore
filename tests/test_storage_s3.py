@@ -530,10 +530,10 @@ def test_storage_s3_prefix_trailing_slash_reaches_the_same_keys(storage: Storage
 
 @pytest.mark.parametrize("prefix", [None, "repo"])
 @pytest.mark.parametrize("staged", [False, True])
-def test_storage_s3_list_sizes_sends_only_listing_requests(
+def test_storage_s3_list_sizes_sends_the_listing_requests_of_list(
     storage: StorageS3, prefix: str | None, staged: bool
 ) -> None:
-    """Sizes come from the paginated listing → STORAGE.md#storage-abi."""
+    """Sizes come from one paginated listing → STORAGE.md#storage-abi."""
     rooted = s3_storage(storage.endpoint, storage.bucket, prefix=prefix)
     expected = {f"d/{i}.deb": i for i in range(5)}
     for path, size in expected.items():
@@ -554,8 +554,13 @@ def test_storage_s3_list_sizes_sends_only_listing_requests(
     events.register("before-parameter-build.s3.ListObjects", two_keys_a_page)
     events.register("before-call.s3", record)
 
+    assert sorted(rooted.list()) == sorted(expected)
+    listing = sent.copy()
+    sent.clear()
+
     assert rooted.list_sizes() == expected
-    assert len(sent) >= 3
+    assert sent == listing
+    assert len(sent) >= 3  # Paginated.
     assert set(sent) == {"ListObjects"}
 
 

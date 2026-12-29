@@ -149,15 +149,11 @@ class _StagedFootmarks:
 class FootmarkMixin(ReclaimMixin, ABC):
     """Shared transaction state, overlay, and lifecycle for storage backends.
 
-    Subclasses provide the backend primitives (`_obj_*`)
-    → [STORAGE.md](STORAGE.md#backend-primitives) and route their public read, write, delete,
-    and metadata methods through the overlay helpers (`_read_target`, `_source_target`,
-    `_overlay_exists`, `_overlay_list`, `_overlay_view`, `_overlay_sizes`, `_stage_write`,
-    `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`), so the path overlay is
-    defined once; `StorageS3` keeps a per-transaction ACL overlay beside it
-    → [STORAGE.md](STORAGE.md#s3-acl-rules). The
-    reserved-path guard is the `_obj_check_reserved` primitive; its callers
-    → [STORAGE.md](STORAGE.md#backend-primitives). Footmark classification and reclamation are
+    Subclasses provide the backend primitives (`_obj_*`) and route their public read, write,
+    delete, and metadata methods through the overlay helpers, so the path overlay is defined once;
+    both lists, and the callers of the reserved-path guard `_obj_check_reserved`
+    → [STORAGE.md](STORAGE.md#backend-primitives). `StorageS3` keeps a per-transaction ACL overlay
+    beside it → [STORAGE.md](STORAGE.md#s3-acl-rules). Footmark classification and reclamation are
     inherited from `ReclaimMixin`.
 
     Thread safety:

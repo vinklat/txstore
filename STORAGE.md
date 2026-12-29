@@ -17,6 +17,10 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | -- | -- |
 | `get_type()` | Backend `StorageType` (`fs`, `s3`, `http`, `null`). |
 | `list()` | Relative paths of regular objects; footmarks and hidden objects are excluded. |
+| `list_sizes()` | Dict of each path `list()` returns → its size in bytes, taken from one listing without a request per object. |
+| `list_sizes()` in a transaction | A staged write has its staged size; a staged delete is left out. |
+| `list_sizes()` on `fs` | One `stat` per file under the root, hidden files included. It follows a symlink, also out of the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `list_sizes()` of an `fs` entry whose `stat` fails | Size 0, as for a dangling symlink, so the paths still match `list()` and one bad entry does not fail the call. |
 | `get(path, *, max_size=None)` / `get_stream(path)` | Object bytes / binary stream; missing object → `StorageNotFoundException`. |
 | `get_stream` body reads | A backend error raised while the body is read → `StorageException` chained from it. |
 | `get_stream` body encoding | On `http`, the body is decoded per its `Content-Encoding`. |
@@ -87,7 +91,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
-| `s3` listings | Listings, and so `list` and reclamation, see only keys under `<prefix>/`. |
+| `s3` listings | Listings, and so `list`, `list_sizes`, and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
 | `s3` bucket features | Use a bucket without versioning or Object Lock; txstore is not designed for either. |
 | `s3` consistency | Use an endpoint with strong read-after-write consistency for writes, overwrites, and deletes, in reads and listings alike; staged reads, commit, history, and the public probe rely on it → [Lifecycle](#lifecycle), [S3 ACL rules](#s3-acl-rules). |
@@ -95,7 +99,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `s3` `delete_bucket()` | Deletes the bucket and every key in it; with a prefix → `StorageException`, since the bucket holds keys outside the root. |
 | `http` request path | Each `+` in the base path and key is sent as `%2B`, since Amazon S3 does not serve an object at a raw `+`; a `+` in a redirect target is not re-encoded → [VALIDATION.md](VALIDATION.md#http-redirects). |
 | `http` `exists` | Any 2xx answer to `HEAD` → `True`, so the base URL (`""`) or a directory index can answer `True`; HTTP has no directories. |
-| `http` unsupported operations | `list`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
+| `http` unsupported operations | `list`, `list_sizes`, `format()`, and every write, metadata-changing, copy, move, directory, and transaction method → `StorageNotSupportedException`. |
 | `http` `in_transaction()` | Returns `False`. |
 
 ### StorageNull operations
@@ -103,7 +107,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | Operation | Behavior |
 | -- | -- |
 | Writes, metadata methods, `delete`, `format()`, `rmdir` | No-ops; a write drains its stream and counts the bytes. |
-| Every read, `list`, `copy`, `move`, `mkdir`, and transaction method except `in_transaction()`, which returns `False` | → `StorageNotSupportedException`. |
+| Every read, `list`, `list_sizes`, `copy`, `move`, `mkdir`, and transaction method except `in_transaction()`, which returns `False` | → `StorageNotSupportedException`. |
 | A capped read with an invalid `max_size` | → `ValueError` before `StorageNotSupportedException` → [VALIDATION.md](VALIDATION.md#read-size-cap). |
 
 ## Construction
@@ -240,16 +244,18 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 
 `FootmarkMixin` owns the algorithm: the lifecycle, `_categorize`, `_backup`, and the overlay that a
 backend's public methods go through (`_read_target`, `_source_target`, `_overlay_exists`,
-`_overlay_list`, `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`,
-`_move_object`), and `_reclaim_footmark(rel)`, the final per-footmark delete of reclamation and
-discard: `_obj_delete(_obj_checked_footmark(rel))`; one already gone → [Lifecycle](#lifecycle). A
-backend gains transactions by inheriting the mixin and implementing the primitives below; those
-without a default are abstract, so a backend missing one cannot be constructed:
+`_overlay_list`, `_overlay_sizes`, `_stage_write`, `_stage_delete`, `_metadata_target`,
+`_copy_object`, `_move_object`), and `_reclaim_footmark(rel)`, the final per-footmark delete of
+reclamation and discard: `_obj_delete(_obj_checked_footmark(rel))`; one already gone →
+[Lifecycle](#lifecycle). A backend gains transactions by inheriting the mixin and implementing the
+primitives below; those without a default are abstract, so a backend missing one cannot be
+constructed:
 
 | Primitive | Purpose |
 | -- | -- |
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
+| `_obj_iter_sizes() -> Iterable[tuple[str, int]]` | The paths of `_obj_iter_rel_all`, each with its size in bytes; only `list_sizes` calls it, so `list`, commit, and revert send no `stat` per file on FS. S3 serves both from one listing. |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
 | `_obj_exists` callers | Footmark probes and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
@@ -305,7 +311,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` directory left behind | A directory created for a staged write stays after a discard, a failed commit, or a revert, as one from `mkdir` does → [Storage ABI](#storage-abi); while it is there, writes below it work, and a write to its path is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
-| `fs` directory that cannot be listed, or holds an entry whose type cannot be read | `list`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |
+| `fs` directory that cannot be listed, or holds an entry whose type cannot be read | `list`, `list_sizes`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |
 | `fs` directory gone since the walk began | Skipped; the listing continues. |
 | `fs` root missing or not a directory | Lists as empty, without an exception. |
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |

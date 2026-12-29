@@ -152,9 +152,10 @@ class FootmarkMixin(ReclaimMixin, ABC):
     Subclasses provide the backend primitives (`_obj_*`)
     → [STORAGE.md](STORAGE.md#backend-primitives) and route their public read, write, delete,
     and metadata methods through the overlay helpers (`_read_target`, `_source_target`,
-    `_overlay_exists`, `_overlay_list`, `_stage_write`, `_stage_delete`, `_metadata_target`,
-    `_copy_object`, `_move_object`), so the path overlay is defined once; `StorageS3` keeps a
-    per-transaction ACL overlay beside it → [STORAGE.md](STORAGE.md#s3-acl-rules). The
+    `_overlay_exists`, `_overlay_list`, `_overlay_sizes`, `_stage_write`, `_stage_delete`,
+    `_metadata_target`, `_copy_object`, `_move_object`), so the path overlay is defined once;
+    `StorageS3` keeps a per-transaction ACL overlay beside it
+    → [STORAGE.md](STORAGE.md#s3-acl-rules). The
     reserved-path guard is the `_obj_check_reserved` primitive; its callers
     → [STORAGE.md](STORAGE.md#backend-primitives). Footmark classification and reclamation are
     inherited from `ReclaimMixin`.
@@ -291,6 +292,15 @@ class FootmarkMixin(ReclaimMixin, ABC):
     @abstractmethod
     def _obj_iter_rel_all(self) -> Iterable[str]:
         """Yield every relative path/key (regular and hidden)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def _obj_iter_sizes(self) -> Iterable[tuple[str, int]]:
+        """Yield every path `_obj_iter_rel_all` does, with its size in bytes.
+
+        Apart from it, so `list`, commit, and revert never pay for sizes a backend has to fetch
+        → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -458,12 +468,15 @@ class FootmarkMixin(ReclaimMixin, ABC):
     # Categorisation (single-pass classification of every key/path)
     # ------------------------------------------------------------------ #
 
-    def _categorize(self, footmarks: Sequence[str] | None = None) -> _Categories:
+    def _categorize(
+        self, footmarks: Sequence[str] | None = None, listing: Iterable[str] | None = None
+    ) -> _Categories:
         """Single backend-list pass; classify keys/paths by their footmark token.
 
         Args:
             footmarks: Tokens of the transaction whose footmarks to classify, indexed by
                 `ObjectOperation`; ``None`` classifies only objects and hidden paths.
+            listing: Every relative path, when the caller already listed them; ``None`` lists.
         """
         out = _Categories()
         by_operation = {
@@ -476,7 +489,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
             token: by_operation.get(ObjectOperation(i)) for i, token in enumerate(footmarks or ())
         }
 
-        for rel in self._obj_iter_rel_all():
+        for rel in self._obj_iter_rel_all() if listing is None else listing:
             if not _is_hidden(rel):
                 out.objects.add(rel)
                 continue
@@ -565,14 +578,29 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
     def _overlay_list(self) -> list[str]:
         """Relative paths of regular objects, as the active transaction sees them."""
-        if self._active is None:
-            return list(self._categorize().objects)
-        cat = self._categorize(self._active.footmarks)
+        return list(self._overlay_view())
+
+    def _overlay_sizes(self) -> dict[str, int]:
+        """Size of every object `_overlay_list` names, from one listing."""
+        sizes = dict(self._obj_iter_sizes())
+        return {rel: sizes[listed] for rel, listed in self._overlay_view(sizes).items()}
+
+    def _overlay_view(self, listing: Iterable[str] | None = None) -> dict[str, str]:
+        """Map each object the active transaction sees to the listed path that holds its bytes.
+
+        That is its staged PUT footmark, else the object itself.
+
+        Args:
+            listing: Every relative path, as for `_categorize`.
+        """
+        cat = self._categorize(self._active.footmarks if self._active else None, listing)
+        view = {rel: rel for rel in cat.objects}
         # A staged hidden original stays unlisted, as after commit; a DELETE marker wins over a
         # PUT footmark, as in `_overlay_exists`.
-        added = {rel for rel in cat.put.values() if not _is_hidden(rel)}
-        deleted = set(cat.delete.values())
-        return list((cat.objects | added) - deleted)
+        view.update((rel, put) for put, rel in cat.put.items() if not _is_hidden(rel))
+        for rel in cat.delete.values():
+            view.pop(rel, None)
+        return view
 
     @contextmanager
     def _stage_write(self, rel: str) -> Iterator[str]:

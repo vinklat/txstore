@@ -78,8 +78,8 @@ class ReadOnlyStorageMixin:
     """Default `StorageNotSupportedException` stubs for write/delete/metadata/copy/move.
 
     Backends inheriting this mixin (e.g. `StorageHTTP`) still define `get_stream`,
-    `get_metadata`, `exists`, and `list`; `get` is shared on `Storage`. A backend without a
-    listing API makes `list` raise `StorageNotSupportedException`
+    `get_metadata`, `exists`, `list`, and `list_sizes`; `get` is shared on `Storage`. A backend
+    without a listing API makes `list` and `list_sizes` raise `StorageNotSupportedException`
     → [STORAGE.md](STORAGE.md#backends).
     """
 
@@ -146,7 +146,7 @@ class ReadOnlyStorageMixin:
 
 
 class WriteOnlyStorageMixin:
-    """Default `StorageNotSupportedException` stubs for list/get_stream/exists/copy/move/mkdir.
+    """Default `StorageNotSupportedException` stubs for every read, listing, copy/move, and mkdir.
 
     Backends inheriting this mixin (e.g. `StorageNull`) only need to
     implement the write-side methods (`put`, `put_stream`, `delete`,
@@ -156,6 +156,10 @@ class WriteOnlyStorageMixin:
     """
 
     def list(self) -> builtins.list[str]:
+        """Not supported (write-only storage)."""
+        raise StorageNotSupportedException(WRITE_ONLY_MSG)
+
+    def list_sizes(self) -> dict[str, int]:
         """Not supported (write-only storage)."""
         raise StorageNotSupportedException(WRITE_ONLY_MSG)
 

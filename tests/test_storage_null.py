@@ -66,6 +66,7 @@ def test_storage_null_format_and_rmdir_are_noops(storage: StorageNull) -> None:
     ("method", "args"),
     [
         ("list", ()),
+        ("list_sizes", ()),
         ("get", ("p",)),
         ("get_digests", ("p",)),
         ("get_metadata", ("p",)),

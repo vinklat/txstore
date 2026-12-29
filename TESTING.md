@@ -76,6 +76,8 @@ not copied here.
 | `fs` fsync | File, rename, directory in that order for a history write and a copy, none for a `put` or a native `move`; a failed file fsync or directory open keeping the destination → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` directory fsync failure | A history append raising with its transaction recorded; a `revert_last` raising with only its own record dropped; a new BACKUP removed with the original intact → [STORAGE.md](STORAGE.md#failure-semantics). |
 | Stream reads | A failure while a `get_stream` body is read, and seeking where the backend seeks → [STORAGE.md](STORAGE.md#storage-abi). |
+| Listed sizes | On every transactional backend, `list_sizes` matching `list` and the bytes read, with staged writes and deletes and after their commit; on S3 only listing requests sent, across pages and under a prefix → [STORAGE.md](STORAGE.md#storage-abi). |
+| `fs` listed sizes | A dangling and a looping symlink sized 0 with the rest listed, a link sized as its target, an unreadable directory failing the call, and no size read by `list`, a commit, or a revert → [STORAGE.md](STORAGE.md#storage-abi). |
 | Size cap | `max_size` at and over its limit on every backend → [STORAGE.md](STORAGE.md#storage-abi). |
 | Capability stubs | Read-only, write-only, and non-transactional backends prove every unsupported operation raises `StorageNotSupportedException` and is caught as each of its bases → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions). |
 | Construction | URL dispatch, missing-host and empty-URL refusal, `create_path`, credential resolution and refusal, a default ACL never becoming the bucket ACL, `NO_ACL`, and URL credential redaction, chained causes included. |

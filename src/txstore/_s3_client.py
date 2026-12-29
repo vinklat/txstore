@@ -496,11 +496,14 @@ class S3Client:
             target.objects.all().delete()
         target.delete()
 
-    def bucket_list(self, bucket: str, prefix: str = "") -> Iterator[str]:
-        """Yield every key in `bucket` that starts with `prefix`, paginating lazily."""
+    def bucket_list(self, bucket: str, prefix: str = "") -> Iterator[tuple[str, int]]:
+        """Yield every key in `bucket` that starts with `prefix` with its size, paginating lazily.
+
+        The listing response carries the size, so reading it sends no further request.
+        """
         objects = self._s3.Bucket(bucket).objects
         listing = objects.filter(Prefix=prefix) if prefix else objects.all()
-        return (obj.key for obj in listing)
+        return ((obj.key, obj.size) for obj in listing)
 
     # Objects: read
 

@@ -277,6 +277,44 @@ def test_list_in_transaction_shows_what_commit_will_list(
     assert inside == sorted(storage.list())
 
 
+def test_list_sizes_reports_the_size_each_object_reads_as(
+    storage: TxnStorage, peer: TxnStorage
+) -> None:
+    """Staged writes count with their staged size, and commit changes nothing
+
+    → STORAGE.md#storage-abi.
+    """
+    for path in ("kept", "pool/changed", "deleted", "recreated", "dropped", ".hidden"):
+        storage.put(path, b"old")
+    commit_transaction(storage, "kept", b"kept!")  # Its footmarks stay in the listing.
+    before = {"kept": 5, "pool/changed": 3, "deleted": 3, "recreated": 3, "dropped": 3}
+    assert storage.list_sizes() == before
+
+    storage.transaction_begin()
+    storage.put("pool/changed", b"longer")
+    storage.put("new", b"n")
+    storage.put("empty", b"")
+    storage.put(".env", b"hidden")
+    storage.delete("deleted")
+    storage.delete("recreated")
+    storage.put("recreated", b"again")
+    storage.put("dropped", b"longer")
+    storage.delete("dropped")
+
+    expected = {"kept": 5, "pool/changed": 6, "new": 1, "empty": 0, "recreated": 5}
+    assert storage.list_sizes() == expected
+    assert sorted(storage.list()) == sorted(expected)
+    assert {path: len(storage.get(path)) for path in expected} == expected
+    assert peer.list_sizes() == before
+
+    storage.transaction_commit()
+    assert storage.list_sizes() == peer.list_sizes() == expected
+
+
+def test_list_sizes_of_an_empty_storage_is_empty(storage: TxnStorage) -> None:
+    assert storage.list_sizes() == {}
+
+
 @pytest.mark.parametrize(
     ("existing", "stage"),
     [
@@ -2282,7 +2320,16 @@ _OVERLAY_MUTATORS: dict[str, Callable[[TxnStorage], object]] = {
     "move": lambda s: s.move("a.txt", "b.txt"),
 }
 # Reads see staged changes through the overlay → STORAGE.md#footmarks.
-_OVERLAY_READS = {"exists", "get", "get_digests", "get_metadata", "get_stream", "list", "transfer"}
+_OVERLAY_READS = {
+    "exists",
+    "get",
+    "get_digests",
+    "get_metadata",
+    "get_stream",
+    "list",
+    "list_sizes",
+    "transfer",
+}
 # Verbs the overlay does not stage, each for a stated reason.
 _NOT_STAGED = {
     "get_type": "names the backend, no object",

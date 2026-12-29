@@ -204,6 +204,9 @@ class MemoryTxnStorage(FootmarkMixin, Storage):
     def _obj_iter_rel_all(self) -> Iterable[str]:
         return list(self.root.data)
 
+    def _obj_iter_sizes(self) -> Iterable[tuple[str, int]]:
+        return [(rel, len(data)) for rel, data in self.root.data.items()]
+
     def _obj_exists(self, full: str) -> bool:
         return full in self.root.data
 
@@ -236,6 +239,10 @@ class MemoryTxnStorage(FootmarkMixin, Storage):
     def list(self) -> builtins.list[str]:
         """Regular objects, as the active transaction sees them."""
         return self._overlay_list()
+
+    def list_sizes(self) -> dict[str, int]:
+        """Sizes of the objects `list` names."""
+        return self._overlay_sizes()
 
     def get_stream(self, path: str) -> IO[bytes]:
         """Object bytes as a stream."""

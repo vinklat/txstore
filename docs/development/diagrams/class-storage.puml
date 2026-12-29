@@ -5,7 +5,7 @@ abstract class Storage {
   + get(path, [max_size]) / get_digests(path, [max_size])
   + transfer(path_src, storage_dst, [path_dst], [acl], [max_size])
   -- abstract --
-  + list() / get_stream(path) / exists(path)
+  + list() / list_sizes() / get_stream(path) / exists(path)
   + put_stream(path, stream, [metadata], [acl])
   + get_metadata(path) / add_metadata(path, metadata, [acl])
   + delete(path) / delete_metadata(path) / delete_metadata_fields(path, keys)
@@ -21,11 +21,11 @@ abstract class FootmarkMixin {
   + transaction_revert(transaction) / transaction_discard()
   + hidden_objects()
   -- overlay --
-  # _read_target / _source_target / _overlay_exists / _overlay_list
+  # _read_target / _source_target / _overlay_exists / _overlay_list / _overlay_sizes
   # _stage_write / _stage_delete / _metadata_target / _copy_object / _move_object
   # _commit_listed() / _reclaim_footmark()
   -- abstract primitives --
-  # _obj_full / _obj_iter_rel_all / _obj_exists / _obj_copy / _obj_delete / _obj_touch
+  # _obj_full / _obj_iter_rel_all / _obj_iter_sizes / _obj_exists / _obj_copy / _obj_delete / _obj_touch
   # _obj_lock / _obj_lock_identity / _obj_get_reserved / _obj_put_reserved
   -- primitives with defaults --
   # _obj_is_object / _obj_is_container / _obj_same / _obj_rename / _obj_prepare_parent

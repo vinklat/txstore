@@ -260,10 +260,10 @@ def test_bucket_delete_nonempty_refused_without_flag(client: S3Client, bucket: s
 
 
 def test_bucket_list_filters_by_prefix(client: S3Client, bucket: str) -> None:
-    for key in ("a/1", "a/2", "b/1"):
-        client.object_put(bucket, key, b"")
-    assert sorted(client.bucket_list(bucket)) == ["a/1", "a/2", "b/1"]
-    assert sorted(client.bucket_list(bucket, prefix="a/")) == ["a/1", "a/2"]
+    for key, data in (("a/1", b""), ("a/2", b"22"), ("b/1", b"1")):
+        client.object_put(bucket, key, data)
+    assert sorted(client.bucket_list(bucket)) == [("a/1", 0), ("a/2", 2), ("b/1", 1)]
+    assert sorted(client.bucket_list(bucket, prefix="a/")) == [("a/1", 0), ("a/2", 2)]
 
 
 # Objects

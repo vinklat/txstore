@@ -149,6 +149,24 @@ class StorageFS(FootmarkMixin, Storage):
             for filename in filenames:
                 yield rel_dir + filename
 
+    def _obj_iter_sizes(self) -> Iterable[tuple[str, int]]:
+        """Yield every path `_obj_iter_rel_all` does with its size, one `stat` per file.
+
+        The `stat` follows a symlink; a file it fails for, such as a dangling link, has size 0,
+        so one bad entry does not fail the listing → [STORAGE.md](STORAGE.md#storage-abi).
+
+        Raises:
+            StorageException: If a directory cannot be listed.
+        """
+        for rel in self._obj_iter_rel_all():
+            try:
+                # Not `_obj_full`: its realpath would cost an lstat per path component.
+                size = os.stat(os.path.join(self.base_dir, rel)).st_size
+            except OSError as exc:
+                logger.debug("No size for %s: %s", rel, exc)
+                size = 0
+            yield rel, size
+
     def _walk(self, top: str) -> Iterator[tuple[str, builtins.list[str]]]:
         """Yield `(directory, file names)` top-down, never descending into a symlink.
 
@@ -444,6 +462,16 @@ class StorageFS(FootmarkMixin, Storage):
         """
         logger.debug("Listing files in %s", self.base_dir)
         return self._overlay_list()
+
+    def list_sizes(self) -> dict[str, int]:
+        """Return the size of every file `list` names, accounting for uncommitted changes.
+
+        Raises:
+            StorageException: If a directory cannot be listed
+                → [STORAGE.md](STORAGE.md#failure-semantics).
+        """
+        logger.debug("Listing file sizes in %s", self.base_dir)
+        return self._overlay_sizes()
 
     def get_metadata(self, path: str) -> dict[str, Any]:
         """Return extended-attribute metadata for `path`.

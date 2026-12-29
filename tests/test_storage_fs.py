@@ -24,7 +24,7 @@ from helpers.backends import (
     set_foreign_xattr,
     skip_without_user_xattrs,
 )
-from helpers.storage import FailingStream, Pipe, deadline
+from helpers.storage import FailingStream, Pipe, commit_transaction, deadline
 from urllib3.exceptions import ProtocolError
 
 from txstore import (
@@ -273,14 +273,17 @@ def test_storage_fs_existence_probes_raise_on_an_unreadable_parent(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_storage_fs_list_raises_on_an_unreadable_directory(storage: StorageFS) -> None:
+@pytest.mark.parametrize("listing", [StorageFS.list, StorageFS.list_sizes])
+def test_storage_fs_list_raises_on_an_unreadable_directory(
+    storage: StorageFS, listing: Callable[[StorageFS], object]
+) -> None:
     """A skipped directory would hide footmarks from revert → STORAGE.md#backend-primitives."""
     storage.put("a/x", b"x")
     locked = Path(storage.base_dir, "a")
     locked.chmod(0o000)
     try:
         with pytest.raises(StorageException, match="Cannot list .*/a") as info:
-            storage.list()
+            listing(storage)
     finally:
         locked.chmod(0o755)
     assert isinstance(info.value.__cause__, PermissionError)
@@ -317,6 +320,35 @@ def test_storage_fs_list_reads_symlinks_without_following_or_failing(storage: St
     for name, target in {"dir": "a", "file": "a/x", "gone": "missing", "loop": "loop"}.items():
         (root / name).symlink_to(target)
     assert sorted(storage._obj_iter_rel_all()) == ["a/x", "file", "gone", "loop"]
+
+
+def test_storage_fs_list_sizes_follows_symlinks_and_gives_an_unreadable_entry_size_0(
+    storage: StorageFS, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """One bad entry fails neither the listing nor the match with `list`."""
+    outside = tmp_path_factory.mktemp("outside") / "big"
+    outside.write_bytes(b"12345")
+    storage.put("a/x", b"abc")
+    root = Path(storage.base_dir)
+    targets = {"dir": "a", "file": "a/x", "gone": "missing", "loop": "loop", "out": str(outside)}
+    for name, target in targets.items():
+        (root / name).symlink_to(target)
+
+    sizes = storage.list_sizes()
+
+    assert sizes == {"a/x": 3, "file": 3, "gone": 0, "loop": 0, "out": 5}
+    assert sizes.keys() == set(storage.list())
+
+
+def test_storage_fs_only_list_sizes_reads_sizes(storage: StorageFS) -> None:
+    """`list`, a commit, and a revert do not pay for a `stat` per file."""
+    storage.put("a", b"old")
+    with patch.object(storage, "_obj_iter_sizes", side_effect=AssertionError("must not stat")):
+        assert storage.list() == ["a"]
+        model = commit_transaction(storage, "a", b"new")
+        storage.transaction_revert(model)
+        with pytest.raises(AssertionError, match="must not stat"):
+            storage.list_sizes()
 
 
 def test_storage_fs_list_skips_a_directory_replaced_by_a_symlink(

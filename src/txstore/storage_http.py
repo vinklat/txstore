@@ -362,6 +362,10 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
         """List documents from HTTP server (not supported)."""
         raise StorageNotSupportedException("HTTP servers do not provide a directory listing API.")
 
+    def list_sizes(self) -> dict[str, int]:
+        """List document sizes from HTTP server (not supported)."""
+        raise StorageNotSupportedException("HTTP servers do not provide a directory listing API.")
+
     def get_metadata(self, path: str) -> dict[str, Any]:
         """Get document metadata from HEAD headers at the specified path.
 

@@ -37,6 +37,19 @@ Percent-encode `/`, `?`, `#`, `@`, and non-ASCII characters in credentials in an
 unencoded `/` can parse part of a password as the host and path instead of raising →
 [CONFIG.md](../../CONFIG.md#secrets).
 
+## Listing objects with their sizes
+
+`list()` returns the object paths, and `list_sizes()` a dict of the same paths and their sizes in
+bytes. Use it to compare many objects with an index without opening them:
+
+```python
+stale = [path for path, size in fs.list_sizes().items() if size != expected.get(path, size)]
+```
+
+On S3 it costs the same requests as `list()`; on the filesystem it adds one `stat` per file. A
+filesystem entry whose size cannot be read, such as a dangling symlink, has size 0 →
+[STORAGE.md](../../STORAGE.md#storage-abi).
+
 ## S3 specifics
 
 - The URL names the endpoint host, then the bucket, then an optional key prefix. Every key you pass
@@ -144,7 +157,7 @@ unencoded `/` can parse part of a password as the host and path instead of raisi
 | `StorageTooLargeException` | `get`, `transfer`, or `get_digests` with `max_size` meets a larger object → [STORAGE.md](../../STORAGE.md#storage-abi), or a history `load()` on HTTP meets a history over its cap → [VALIDATION.md](../../VALIDATION.md#read-size-cap). |
 | `StorageLockTimeoutException` | On S3, the writer lock is not acquired within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `io.UnsupportedOperation` | `seek`, `tell`, or `fileno` on a `get_stream` body from S3 or HTTP; only a filesystem stream seeks. It is also a `ValueError` → [STORAGE.md](../../STORAGE.md#storage-abi). |
-| `StorageNotSupportedException` | `list`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
+| `StorageNotSupportedException` | `list`, `list_sizes`, a write, a metadata change, `copy`, `move`, `format()`, or a directory call on HTTP; a read, `list`, `list_sizes`, `copy`, `move`, or `mkdir` on the null sink; a transaction call on either, except `in_transaction()`, which returns `False`; also a `NotImplementedError` → [STORAGE.md](../../STORAGE.md#backends). |
 
 ## FAQ
 

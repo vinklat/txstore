@@ -351,7 +351,8 @@ class StorageHTTP(TransactionNotSupportedMixin, ReadOnlyStorageMixin, Storage):
             StorageNotFoundException: On HTTP 404.
             StorageHTTPStatusException: On any other error status, which it carries.
         """
-        if response.ok:
+        # Not `response.ok`: it takes a 1xx or a 600 and above for success.
+        if 200 <= response.status_code < 300:
             return
         response.close()
         shown = shown_url(response.url)

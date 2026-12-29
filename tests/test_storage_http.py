@@ -291,7 +291,7 @@ def test_storage_http_warns_on_url_credentials_over_plain_http(
 
 @responses.activate
 @_READ_METHODS
-@pytest.mark.parametrize("status", [403, 405, 410, 429, 503])
+@pytest.mark.parametrize("status", [101, 403, 405, 410, 429, 503, 999])
 def test_storage_http_error_status_is_on_the_exception(
     storage: StorageHTTP, method: str, verb: str, status: int
 ) -> None:
@@ -311,7 +311,7 @@ def test_storage_http_error_status_is_on_the_exception(
 
 
 @responses.activate
-@pytest.mark.parametrize("status", [403, 410, 429, 503])
+@pytest.mark.parametrize("status", [101, 403, 410, 429, 503, 999])
 def test_storage_http_transfer_raises_the_error_status_and_writes_nothing(
     storage: StorageHTTP, status: int, tmp_path: Path
 ) -> None:

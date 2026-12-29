@@ -1,7 +1,7 @@
 """StorageNull: write-only ``/dev/null``-style storage backend.
 
 Accepts writes (and bumps metrics) but discards the data. Every read /
-list / copy / move / mkdir is inherited from `WriteOnlyStorageMixin`
+listing / copy / move / mkdir is inherited from `WriteOnlyStorageMixin`
 and raises `StorageNotSupportedException`. Transaction methods raise
 `StorageNotSupportedException` via `TransactionNotSupportedMixin`.
 
@@ -31,7 +31,7 @@ class StorageNull(TransactionNotSupportedMixin, WriteOnlyStorageMixin, Storage):
 
     Implements `put_stream` (and so `put`), `delete`, `add_metadata`,
     `delete_metadata`, `delete_metadata_fields`, `format`, `rmdir` as
-    no-ops (with metrics where applicable). Every read/list/copy/move/
+    no-ops (with metrics where applicable). Every read/listing/copy/move/
     mkdir method is inherited from `WriteOnlyStorageMixin` and raises
     `StorageNotSupportedException`.
     """

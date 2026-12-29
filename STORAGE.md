@@ -212,7 +212,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Wire rejections | Groups, tags above 32 bits, field number 0, truncation, and varints over 10 bytes. |
 | Token acceptance | `parse_footmark_token` accepts a segment iff it is strict base64 of a well-formed wire message with matching `header`, positive id, known operation, and valid timestamp, and re-serializing those fields yields the segment exactly; anything else → `None`. |
 | Token strictness | Only a segment this build could have written is accepted, so an orphan sweep deletes nothing else. |
-| Overlay | Reads, `exists`, and `list` see staged changes while a transaction is active. |
+| Overlay | Reads, `exists`, `list`, and `list_sizes` see staged changes while a transaction is active. |
 | Reading a staged delete | `get` / `get_stream` of a DELETE-marked object → `StorageException` and counts a read error. |
 | Staged delete as a source | `get_metadata`, `copy`, or `move` of a DELETE-marked object → `StorageException`; no read error is counted. |
 | Metadata change of a staged delete | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` with non-empty `keys` on a DELETE-marked object → `StorageException`; no footmark is staged. |

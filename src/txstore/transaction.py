@@ -512,8 +512,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _source_target(self, rel: str) -> str:
         """Full path `rel` resolves to as a source: its staged PUT footmark, else the original.
 
-        `_read_target` and `_existing_source` wrap it; S3 `get_metadata` and `verify_public` use
-        it as is and count no read error, as outside a transaction
+        `_read_target` and `_existing_source` wrap it; S3 `get_metadata` and `verify_public`, and
+        fs `list_sizes`, use it as is and count no read error, as outside a transaction
         → [STORAGE.md](STORAGE.md#footmarks).
 
         Returns:

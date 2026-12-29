@@ -49,11 +49,12 @@ sizes = fs.list_sizes()
 differs = [p for p in sizes.keys() | expected.keys() if sizes.get(p) != expected.get(p)]
 ```
 
-On S3 it costs the same requests as `list()`; on the filesystem it reads each file's size, not its
-content. There a file deleted during the call has size 0, and so has a symlink that is broken or
-leads out of the root. If your index expects an empty file, read it to tell it from such a link: the
-read raises for the link. A size that cannot be read for another reason, as for lack of permission,
-raises `StorageException` for the whole call → [STORAGE.md](../../STORAGE.md#storage-abi).
+On S3 it costs the same requests as `list()`. On the filesystem it reads each file's size, not its
+content. There, size 0 can also mean that no file can be read at the path: it was deleted during the
+call, or it is a symlink that is broken or leads out of the root. If your index expects an empty
+file, read the path to check: an empty file returns `b""`, the others raise `StorageException`. If a
+size cannot be read for another reason, such as a directory you may not enter, the whole call raises
+`StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ## S3 specifics
 

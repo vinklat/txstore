@@ -17,12 +17,14 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | -- | -- |
 | `get_type()` | Backend `StorageType` (`fs`, `s3`, `http`, `null`). |
 | `list()` | Relative paths of regular objects; footmarks and hidden objects are excluded. |
-| `list_sizes()` | Dict of each path `list()` returns → its size in bytes, taken from one listing without a request per object. |
-| `list_sizes()` in a transaction | A staged write has its staged size; a staged delete is left out. |
-| `list_sizes()` on `fs` | One `lstat` per returned path; a symlink costs a path resolution and an `lstat` more, and two footmark probes in a transaction. |
-| `list_sizes()` of an `fs` symlink | The size of the file a read through it gets, so of its target's staged write in a transaction. |
+| `list_sizes()` | Dict of each path `list()` returns → its size in bytes, without a request per object. |
+| `list_sizes()` in a transaction | Sees staged changes, sizes included → [Footmarks](#footmarks). |
+| `list_sizes()` on `s3` | Sizes come from the listing `list()` makes; no further request is sent. |
+| `list_sizes()` on `fs` | One `lstat` per returned path; a symlink costs path resolutions and an `lstat` more, and up to two footmark probes in a transaction. |
+| Size reads on `fs` | Only `list_sizes()` reads file sizes: `list()` stats only directories and symlinks, and a commit or revert only the originals and footmarks of its own transaction. |
+| `list_sizes()` of an `fs` symlink | The size of the file a read through it gets; in a transaction, a write staged on its target counts. |
 | `list_sizes()` size 0 on `fs` | Besides an empty file: a file gone since the listing, one that is not regular, and a symlink that is broken, loops, leads to a staged delete or to no regular file, or resolves outside the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `list_sizes()` failures on `fs` | A size that cannot be read for any other reason, of a file or of a symlink's target → `StorageException`. |
+| `list_sizes()` failures on `fs` | Any other failure to read the size of a file or of a symlink's target → `StorageException`. |
 | `get(path, *, max_size=None)` / `get_stream(path)` | Object bytes / binary stream; missing object → `StorageNotFoundException`. |
 | `get_stream` body reads | A backend error raised while the body is read → `StorageException` chained from it. |
 | `get_stream` body encoding | On `http`, the body is decoded per its `Content-Encoding`. |

@@ -21,10 +21,10 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `list_sizes()` in a transaction | Sees staged changes, sizes included → [Footmarks](#footmarks). |
 | `list_sizes()` on `s3` | Sizes come from the listing `list()` makes; no further request is sent. |
 | `list_sizes()` on `fs` | One `lstat` per returned path; a symlink costs path resolutions and an `lstat` more, and up to two footmark probes in a transaction. |
-| Size reads on `fs` | Only `list_sizes()` reads file sizes: `list()` stats only directories and symlinks, and a commit or revert only the originals and footmarks of its own transaction. |
 | `list_sizes()` of an `fs` symlink | The size of the file a read through it gets; in a transaction, a write staged on its target counts. |
 | `list_sizes()` size 0 on `fs` | Besides an empty file: a file gone since the listing, one that is not regular, and a symlink that is broken, loops, leads to a staged delete or to no regular file, or resolves outside the root, where a read is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `list_sizes()` failures on `fs` | Any other failure to read the size of a file or of a symlink's target → `StorageException`. |
+| `list_sizes()` failures on `fs` | Any other failure to read the size of a file or of a symlink's target, a target name too long for the filesystem included → `StorageException`. |
+| Size reads on `fs` | Only `list_sizes()` reads file sizes; `list()`, commit, discard, and revert read none. |
 | `get(path, *, max_size=None)` / `get_stream(path)` | Object bytes / binary stream; missing object → `StorageNotFoundException`. |
 | `get_stream` body reads | A backend error raised while the body is read → `StorageException` chained from it. |
 | `get_stream` body encoding | On `http`, the body is decoded per its `Content-Encoding`. |
@@ -215,7 +215,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Wire rejections | Groups, tags above 32 bits, field number 0, truncation, and varints over 10 bytes. |
 | Token acceptance | `parse_footmark_token` accepts a segment iff it is strict base64 of a well-formed wire message with matching `header`, positive id, known operation, and valid timestamp, and re-serializing those fields yields the segment exactly; anything else → `None`. |
 | Token strictness | Only a segment this build could have written is accepted, so an orphan sweep deletes nothing else. |
-| Overlay | Reads, `exists`, `list`, and `list_sizes` see staged changes while a transaction is active. |
+| Overlay | Reads, `exists`, `list`, and `list_sizes` see staged changes while a transaction is active; `list` and `list_sizes` under an alias → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Reading a staged delete | `get` / `get_stream` of a DELETE-marked object → `StorageException` and counts a read error. |
 | Staged delete as a source | `get_metadata`, `copy`, or `move` of a DELETE-marked object → `StorageException`; no read error is counted. |
 | Metadata change of a staged delete | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` with non-empty `keys` on a DELETE-marked object → `StorageException`; no footmark is staged. |

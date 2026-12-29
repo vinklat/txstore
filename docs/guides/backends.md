@@ -218,7 +218,7 @@ allows: the server chooses any path and query under it. Rules →
 ## Further reading
 
 - [STORAGE.md](../../STORAGE.md#backends), [STORAGE.md](../../STORAGE.md#construction), and
-  [STORAGE.md](../../STORAGE.md#storage-abi) for reads and the size cap.
+  [STORAGE.md](../../STORAGE.md#storage-abi) for reads, listing with sizes, and the size cap.
 - [STORAGE.md](../../STORAGE.md#locking), [STORAGE.md](../../STORAGE.md#s3-conditional-writes),
   [STORAGE.md](../../STORAGE.md#s3-acl-rules), [STORAGE.md](../../STORAGE.md#s3-copies), and
   [STORAGE.md](../../STORAGE.md#s3-metadata-rewrites) for the S3 lock, ACLs, copies, and metadata.

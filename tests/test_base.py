@@ -113,7 +113,9 @@ def test_streaming_constants_match_the_contract() -> None:
 
 
 @pytest.mark.parametrize(
-    "clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))]
+    "clone",
+    [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))],
+    ids=["copy", "deepcopy", "pickle"],
 )
 def test_http_status_exception_survives_copy_and_pickle(
     clone: Callable[[StorageHTTPStatusException], StorageHTTPStatusException],

@@ -264,7 +264,9 @@ def test_s3_lock_past_ttl_body_is_broken_by_new_holder(
 
 
 @pytest.mark.parametrize(
-    "clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))]
+    "clone",
+    [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))],
+    ids=["copy", "deepcopy", "pickle"],
 )
 def test_lock_timeout_exception_survives_copy_and_pickle(
     clone: Callable[[StorageLockTimeoutException], StorageLockTimeoutException],

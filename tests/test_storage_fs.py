@@ -13,8 +13,9 @@ import io
 import os
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 import xattr
@@ -388,20 +389,50 @@ def test_storage_fs_list_sizes_gives_a_file_gone_since_the_listing_size_0(
         assert storage.list_sizes() == {"gone": 0, "kept": 2}
 
 
+class _UnsizedEntry:
+    """A directory entry without `stat`, so reading a size from it fails the test."""
+
+    def __init__(self, entry: os.DirEntry[str]) -> None:
+        self.name = entry.name
+        self.path = entry.path
+        self.is_dir = entry.is_dir
+        self.is_symlink = entry.is_symlink
+
+
 def test_storage_fs_only_list_sizes_reads_sizes_and_only_of_listed_files(
     storage: StorageFS,
 ) -> None:
     """`list`, a commit, and a revert read no size, and `list_sizes` none of a leftover footmark."""
     storage.put("a", b"old")
-    with patch.object(storage, "_listed_size", wraps=storage._listed_size) as size:
-        assert storage.list() == ["a"]
+    storage.put("other", b"x")
+    path, other = (os.path.join(storage.base_dir, rel) for rel in ("a", "other"))
+    real_scandir = os.scandir
+
+    @contextmanager
+    def scandir(top: str) -> Iterator[Iterator[_UnsizedEntry]]:
+        with real_scandir(top) as entries:
+            yield (_UnsizedEntry(entry) for entry in entries)
+
+    with (
+        patch("os.scandir", side_effect=scandir),
+        patch("os.stat", wraps=os.stat) as stat,
+        patch("os.lstat", wraps=os.lstat) as lstat,
+    ):
+        assert sorted(storage.list()) == ["a", "other"]
+        stat.assert_not_called()
+        lstat.assert_not_called()
+
+        # Both stat the paths they write, so only an untouched file shows a size read.
         storage.transaction_revert(commit_transaction(storage, "a", b"new"))
         commit_transaction(storage, "a", b"newer")
-        size.assert_not_called()
+        assert call(other) not in stat.mock_calls + lstat.mock_calls
 
         assert storage.hidden_objects()
-        assert storage.list_sizes() == {"a": 5}
-    size.assert_called_once_with("a")
+        stat.reset_mock()
+        lstat.reset_mock()
+        assert storage.list_sizes() == {"a": 5, "other": 1}
+        stat.assert_not_called()
+        assert sorted(lstat.mock_calls) == [call(path), call(other)]
 
 
 def test_storage_fs_list_skips_a_directory_replaced_by_a_symlink(

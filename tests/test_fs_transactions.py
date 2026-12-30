@@ -703,6 +703,7 @@ def test_revert_of_a_created_object_removes_a_directory_that_holds_no_file(
 ) -> None:
     model = commit_transaction(storage, "pool/d")
     _replace_by_directory(storage, "pool/d")
+    storage.mkdir("pool/d/x/y")
     storage.mkdir("pool/other")
 
     storage.transaction_revert(model)
@@ -751,6 +752,27 @@ def test_revert_refuses_a_directory_that_lists_no_object_but_is_not_empty(
     assert history.load() == records
 
 
+def test_a_refused_revert_keeps_the_empty_directories_at_other_originals(
+    storage: StorageFS,
+) -> None:
+    """The refused `pool/d` lists between the two others, and only its PUT names it."""
+    storage.put("a", b"file")
+    storage.put("pool/sub/z", b"file")
+    model = storage.transaction_begin()
+    for rel in ("a", "pool/d", "pool/sub/z"):
+        storage.put(rel, b"new")
+    storage.transaction_commit()
+    for rel in ("a", "pool/d", "pool/sub/z"):
+        _replace_by_directory(storage, rel)
+    storage.put("pool/d/child", b"child")
+    tree = sorted(Path(storage.base_dir).rglob("*"))
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_revert(model)
+
+    assert sorted(Path(storage.base_dir).rglob("*")) == tree
+
+
 def test_revert_refuses_a_link_to_an_empty_directory(storage: StorageFS) -> None:
     """The full path resolves to the target, which must not be removed in place of the link."""
     storage.put("d", b"file")
@@ -770,9 +792,9 @@ def test_revert_refuses_a_link_to_an_empty_directory(storage: StorageFS) -> None
     assert storage.hidden_objects() == footmarks
 
 
-@pytest.mark.parametrize("before_rmdir", [False, True], ids=["before-the-scan", "after-the-scan"])
+@pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
 def test_a_file_written_after_the_revert_check_is_kept(
-    storage: StorageFS, before_rmdir: bool
+    storage: StorageFS, after_scan: bool
 ) -> None:
     storage.put("a.deb", b"orig")
     storage.put("d", b"file")
@@ -782,7 +804,7 @@ def test_a_file_written_after_the_revert_check_is_kept(
     storage.transaction_commit()
     storage.mkdir("d")
     late = Path(storage.base_dir, "d", "late")
-    target, name = (os, "rmdir") if before_rmdir else (storage, "_obj_remove_empty_container")
+    target, name = (os, "rmdir") if after_scan else (storage, "_obj_remove_empty_container")
     remove = getattr(target, name)
 
     def write_then_remove(path: str) -> None:

@@ -40,7 +40,9 @@ dropped that writer's record, which leaves the noted one last again.
 If the commit or history write of a `maybe_transaction` block raises, some or all of its writes may
 already be applied, recorded or not. Check the history and the objects before a rerun: a `delete`
 that already applied fails, and reverting the rerun restores the objects as the failed run left them
-→ [STORAGE.md](../../STORAGE.md#failure-semantics).
+→ [STORAGE.md](../../STORAGE.md#failure-semantics). On S3, wait before this check too: a history
+write that lands later can record the block twice, or replace the history written since and drop the
+rerun's record → [ROADMAP.md](../../ROADMAP.md#known-deviations).
 
 ## Retention
 

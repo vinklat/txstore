@@ -41,6 +41,12 @@ def test_not_found_rejects_a_404_carrying_another_code() -> None:
     assert is_s3_not_found(client_error("NoSuchBucket", status=404)) is False
 
 
+@pytest.mark.parametrize("code", ["404", "NoSuchKey", "NotFound"])
+def test_not_found_rejects_a_5xx_whatever_its_code(code: str) -> None:
+    """A failing server proves nothing about the object."""
+    assert is_s3_not_found(client_error(code, status=503)) is False
+
+
 def test_found_returns_the_value_of_a_successful_call() -> None:
     assert found(lambda: "value") == "value"
 

@@ -95,6 +95,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` `exists` | Checks the exact key; the root `""` → [Storage ABI](#storage-abi). |
+| `s3` missing object | Only a 4xx not-found answer. A 5xx → `StorageException`, whatever its error code: it never reads as a missing object, an `exists` of `False`, or an empty history. |
 | `s3` listings | Listings, and so `list`, `list_sizes`, and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
 | `s3` bucket features | Use a bucket without versioning or Object Lock; txstore is not designed for either. |
@@ -279,9 +280,9 @@ cannot be constructed:
 | `_obj_check_transfer(verb, src_rel, dst_rel) -> None` | Refuses a `copy` / `move` pair the backend cannot carry; `_copy_object` and `_move_object` call it after their reserved checks and before the source check. Defaults to a no-op; FS refuses directories → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_lock() -> context manager` | The cross-process writer lock of the root; not re-entrant → [Locking](#locking). No default; abstract. |
 | `_obj_lock_identity() -> Hashable` | Equal for every instance of one root's lock; `history_lock` claims it for the thread before `_obj_lock` → [Locking](#locking). No default; abstract. |
-| `_obj_get_reserved(rel) -> bytes \| None` | Read the exact bytes of a reserved root object outside the overlay, `None` when it is missing; any other backend error → `StorageException`. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_get_reserved(rel) -> bytes \| None` | Read the exact bytes of a reserved root object outside the overlay, `None` only when it is missing. FS symlink rule → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_get_reserved` callers | `TransactionHistory` alone: `load`, and `save` after a failed write → [Failure semantics](#failure-semantics). |
-| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay → [Files](#files). Any backend error → `StorageException`, even when the write may have landed; read back and FS fsync → [Failure semantics](#failure-semantics). |
+| `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay → [Files](#files). A write that raises may have landed; read back and FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_put_reserved` caller | `TransactionHistory.save` alone, which every append, revert, pop, and prune rewrite goes through. |
 | `_obj_put_reserved` access | The backend picks it: S3 → [S3 ACL rules](#s3-acl-rules), FS → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name and object-name checks; FS replaces the object-name check with the resolved-path checks. |

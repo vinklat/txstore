@@ -48,6 +48,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   BACKUP footmarks this way (see [Revert](#revert)).
 - An empty commit (no PUT, DELETE, or BACKUP footmark) appends no record and skips the prune →
   [STORAGE.md](../../STORAGE.md#recording-rules).
+- `save`, which the append, a revert, a pop, and a prune go through, reads a failed history write
+  back once with `_history_landed`. The payload is the whole file, so equal bytes show that the
+  requested history is stored → [STORAGE.md](../../STORAGE.md#failure-semantics).
 - Auto-prune reuses the hidden-object listing the commit already made, and any prune failure is
   logged and swallowed because the commit is already applied and recorded.
 - A failing commit raises and records no history. After a failing copy or delete, a direct
@@ -93,8 +96,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 
 `tests/test_transactions.py` runs the lifecycle on the in-memory, FS, and S3 backends, with failure
 injection; `tests/test_fs_transactions.py` and `tests/test_s3_transactions.py` keep what is
-backend-specific; `tests/test_history.py` covers records, locking, retention, and the orphan sweep;
-`tests/test_transaction.py` covers `maybe_transaction` with stubs.
+backend-specific; `tests/test_history.py` covers records, the read back of a failed history write,
+locking, retention, and the orphan sweep; `tests/test_transaction.py` covers `maybe_transaction`
+with stubs.
 
 ## Related contracts
 

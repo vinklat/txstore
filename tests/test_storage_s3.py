@@ -916,6 +916,21 @@ def test_obj_get_reserved_returns_none_only_for_a_missing_key(
     assert exc_info.value.__cause__ is exc
 
 
+@pytest.mark.parametrize("read", [StorageS3.get, StorageS3.get_metadata])
+def test_a_5xx_with_a_not_found_code_is_a_failed_read_not_a_missing_object(
+    storage: StorageS3, read: Callable[[StorageS3, str], object]
+) -> None:
+    storage.put("a.txt", b"x")
+    exc = client_error("NoSuchKey", status=503)
+    with (
+        patch.object(storage._s3_client, "object_get_stream", side_effect=exc),
+        patch.object(storage._s3_client, "object_get_metadata", side_effect=exc),
+        pytest.raises(StorageException, match="Error reading S3 object") as raised,
+    ):
+        read(storage, "a.txt")
+    assert type(raised.value) is StorageException
+
+
 @pytest.mark.parametrize(
     "exc",
     [

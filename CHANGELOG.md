@@ -12,7 +12,8 @@ release steps → [SETUP.md](SETUP.md#release).
 | `StorageHTTPStatusException` | New: `StorageHTTP` raises it for an error status other than 404, with the code in `status` → [STORAGE.md](STORAGE.md#backend-specifics). It is a `StorageException` with the same message, so only code that compares the exact class needs a change. |
 | HTTP 1xx and 600+ answers | `StorageHTTP` raises `StorageHTTPStatusException` → [STORAGE.md](STORAGE.md#backend-specifics), and every read but `exists` and `get_metadata` counts a read error → [STORAGE.md](STORAGE.md#storage-abi); it took them for success, so `exists` answered `True` and `transfer` stored an empty object or the error body. |
 | History write that failed but landed | A history write found in place after a lost S3 response or a failed `fs` directory fsync succeeds with a warning in the `txstore.history` log instead of raising, so a rerun no longer drops or records one transaction more. To act on a failed fsync, watch that log for `Directory fsync failed` → [STORAGE.md](STORAGE.md#failure-semantics). |
-| S3 history and lock reads | A TLS failure while the body is read raises `StorageException` or is retried by the lock acquire, instead of escaping as a `urllib3` error → [STORAGE.md](STORAGE.md#backend-primitives). |
+| S3 history and lock reads | A TLS failure while the body is read no longer escapes as a `urllib3` error: the history read raises `StorageException` → [STORAGE.md](STORAGE.md#backend-primitives), and the lock acquire retries → [STORAGE.md](STORAGE.md#locking). |
+| S3 5xx with a not-found code | A read raises `StorageException` instead of taking the object for missing; a history read that did so let the next commit replace the whole history. Code that catches `StorageNotFoundException` no longer sees such an answer → [STORAGE.md](STORAGE.md#backend-specifics). |
 
 ## 0.1.8 - 2026-12-28
 

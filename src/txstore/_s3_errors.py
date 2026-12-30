@@ -11,7 +11,12 @@ from contextlib import contextmanager
 
 from botocore.exceptions import ClientError
 
-from txstore._s3_client import S3_BACKEND_ERRORS, is_s3_precondition_failed, s3_code_and_status
+from txstore._s3_client import (
+    S3_BACKEND_ERRORS,
+    is_s3_precondition_failed,
+    is_s3_server_error,
+    s3_code_and_status,
+)
 from txstore.base import StorageException, StorageNotFoundException
 
 _S3_NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
@@ -29,6 +34,10 @@ def is_s3_not_found(exc: BaseException) -> bool:
     DeleteObject responses. The status is only consulted when ``Code`` is
     empty: a 404 carrying ``NoSuchBucket`` must not read as a missing key.
 
+    A 5xx is never not-found, whatever its ``Code``: a failing server proves nothing about the
+    object, and a history read taken for a missing file would let the next commit replace it →
+    [STORAGE.md](STORAGE.md#backend-specifics).
+
     The conditional-write classifiers, `is_s3_conditional_conflict` and
     `txstore._s3_client.is_s3_precondition_failed`, deliberately relax that rule
     and accept the status whatever ``Code`` says; their own docstrings say why.
@@ -37,7 +46,7 @@ def is_s3_not_found(exc: BaseException) -> bool:
 
     Anything that is not a ``ClientError`` is not a not-found answer.
     """
-    if not isinstance(exc, ClientError):
+    if not isinstance(exc, ClientError) or is_s3_server_error(exc):
         return False
     code, http = s3_code_and_status(exc)
     return code in _S3_NOT_FOUND_CODES or (not code and http == 404)

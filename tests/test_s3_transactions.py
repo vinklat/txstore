@@ -903,6 +903,30 @@ def test_a_root_locked_by_this_thread_is_refused_at_once_on_s3(
     assert ".transactions.lock" not in _raw_keys(storage)
 
 
+def test_a_5xx_with_a_not_found_code_never_reads_as_an_empty_history(storage: StorageS3) -> None:
+    """Taken for a missing file, it would let the commit replace every record with its own."""
+    for body in (b"v1", b"v2"):
+        with maybe_transaction(storage):
+            storage.put("a.deb", body)
+    client = storage._s3_client._client
+    real_get = client.get_object
+
+    def get(**kwargs: Any) -> Any:
+        if kwargs["Key"] == storage._obj_full(HISTORY_FILENAME):
+            raise client_error("NoSuchKey", 503, "GetObject")
+        return real_get(**kwargs)
+
+    with (
+        patch.object(client, "get_object", side_effect=get),
+        pytest.raises(StorageException, match="Error reading S3 object"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"v3")  # pragma: no cover - the history read fails first
+
+    assert storage.get("a.deb") == b"v2"
+    assert [m.id for m in TransactionHistory(storage).load()] == [1, 2]
+
+
 def _history_write_response_lost(
     storage: StorageS3, error: Exception
 ) -> AbstractContextManager[Any]:

@@ -4,9 +4,10 @@ ACL arguments are `ObjectCannedACL` names: `StorageS3` parses the plain strings 
 passes before they reach this module.
 
 One `S3Client` per `StorageS3` instance holds a boto3 S3 service resource and exposes bucket and
-object calls by name. Errors surface as boto3 raises them (`ClientError`, `BotoCoreError`), plus
-an `OSError` for a HEAD without an ETag or content length or a malformed multipart response;
-callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
+object calls by name. Errors surface as boto3 raises them (`ClientError`, `BotoCoreError`), except
+that `object_get_with_etag` raises a body-read error botocore passes through as
+`ResponseStreamingError`, plus an `OSError` for a HEAD without an ETag or content length or a
+malformed multipart response; callers catch `S3_BACKEND_ERRORS` and map them to `StorageException`
 → [EXCEPTIONS.md](EXCEPTIONS.md#storage-exceptions).
 
 Every request conditional on an ETag (``IfMatch``) goes through `retry_bare_etag`, so a caller
@@ -109,9 +110,9 @@ def s3_error_summary(exc: ClientError) -> str:
 def is_s3_server_error(exc: ClientError) -> bool:
     """Return True iff *exc* carries a 5xx, which refuses nothing: the request may have landed.
 
-    The other classifiers match their code under any status, which suits copies: botocore reports
-    an error embedded in a 200 response as a 500, code kept. A caller that must not take a 5xx for
-    a refusal asks this first.
+    The other classifiers, `txstore._s3_errors.is_s3_not_found` aside, match their code under any
+    status, which suits copies: botocore reports an error embedded in a 200 response as a 500, code
+    kept. A caller that must not take a 5xx for a refusal asks this first.
     """
     _, http = s3_code_and_status(exc)
     return http is not None and http >= 500

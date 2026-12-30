@@ -44,6 +44,7 @@ from txstore._fs_paths import (
     NotRegularFileError,
     atomic_replace,
     copy_with_xattrs,
+    empty_tree,
     get_xattrs,
     mkdir_parent,
     regular_opener,
@@ -220,6 +221,43 @@ class StorageFS(FootmarkMixin, Storage):
         mode = self._stat_mode(full)
         return mode is not None and stat.S_ISDIR(mode)
 
+    def _leaf_full(self, rel: str) -> str:
+        """Full path of `rel` with only its directory resolved, so a link there names itself."""
+        return os.path.join(self._obj_full(os.path.dirname(rel)), os.path.basename(rel))
+
+    def _empty_dirs(self, rel: str) -> builtins.list[str] | None:
+        """`empty_tree` of the directory at `rel`; None also for a symlink to a directory.
+
+        Raises:
+            OSError: If the path or a directory below it cannot be inspected.
+        """
+        path = self._leaf_full(rel)
+        # Not `os.path.islink`, which takes a failed lstat for "no symlink".
+        return None if stat.S_ISLNK(os.lstat(path).st_mode) else empty_tree(path)
+
+    def _obj_is_empty_container(self, rel: str) -> bool:
+        """Return True iff the directory at `rel` is no symlink and its tree holds no file."""
+        return self._empty_dirs(rel) is not None
+
+    def _obj_remove_empty_container(self, rel: str) -> None:
+        """Remove the directory at `rel`, if one is there, and the empty directories below it.
+
+        `os.rmdir` refuses a directory that is not empty, so a file written since the check
+        fails the call instead of being lost.
+
+        Raises:
+            StorageException: If the path cannot be checked.
+            OSError: If the directory holds a file by now (ENOTEMPTY) or cannot be removed.
+        """
+        path = self._leaf_full(rel)
+        if not self._obj_is_container(path):
+            return
+        dirs = self._empty_dirs(rel)
+        if dirs is None:
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+        for directory in dirs:
+            os.rmdir(directory)
+
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff both paths name one file: a case or Unicode alias, or a hard link."""
         try:
@@ -284,7 +322,7 @@ class StorageFS(FootmarkMixin, Storage):
             raise StorageException(f"Refusing non-regular footmark: {rel}") from exc
         if not stat.S_ISREG(mode):
             raise StorageException(f"Refusing non-regular footmark: {rel}")
-        return os.path.join(self._obj_full(os.path.dirname(rel)), os.path.basename(rel))
+        return self._leaf_full(rel)
 
     def _obj_touch(self, full: str) -> None:
         """Create an empty marker file at `full`, refusing a link, FIFO, or device there."""

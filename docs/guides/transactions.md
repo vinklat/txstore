@@ -144,25 +144,32 @@ While a raw transaction is active, these steps fail: see [Try again](#try-again)
    Once they are saved, delete those under `d/` one by one, with
    `storage.delete("d/.child.<token>")`. Keep those of a raw transaction you may still revert.
 
-2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
-   first, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
-   there: `storage.move("d/child", "moved/child")`.
+2. If you need the path `d` itself, as a revert does, empty it; `find /srv/data/d ! -type d` lists
+   what is left, hidden files and symlinks included. Remove each symlink outside txstore first, and
+   note its target: `storage.move` never takes out the link itself. Clear each FIFO, socket, and
+   device outside txstore too: `move` refuses them. Then move each file that is no footmark, outside
+   a transaction, to a free path outside `kept/`, since `move` replaces what is there:
+   `storage.move("d/child", "moved/child")`.
 
-3. Remove the directory outside txstore, only if it is empty:
+3. Before a revert, skip this step: the revert removes an empty `d` itself. Otherwise, remove the
+   directory outside txstore, only if it is empty:
 
    ```sh
    find /srv/data/d -depth -type d -empty -delete
    ```
 
-If `d` is still there, something in it is in use: keep it, and write to another path.
+If `d` is still there after step 3, something in it is in use: keep it, and write to another path.
 
 Do not use `storage.rmdir("d")` to clear the directory: it deletes everything in `d`, follows a
 symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Try again
 
-**A refused revert:** call it again once `d` is cleared. While `d` is there it stays refused as a
-whole, and you can only copy what you need out of `kept/`.
+**A refused revert:** call it again once `d` holds nothing but directories, or, if `d` is itself a
+symlink, once that link is gone → [Clear the directory](#clear-the-directory),
+[STORAGE.md](../../STORAGE.md#lifecycle). If a later committed transaction wrote below `d`, its
+footmarks there block the revert too: revert that transaction first. Until `d` is clear, the revert
+stays refused as a whole, and you can only copy what you need out of `kept/`.
 
 **A raw `transaction_commit`:** the transaction is still active. Call `transaction_commit()` again
 if one of these is enough:
@@ -190,7 +197,7 @@ The hidden footmarks of a failed block stay until an orphan sweep, which covers 
 | Error | When |
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
-| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory, or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
+| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory (for a revert, one that holds a file, or a symlink to any directory), or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [STORAGE.md](../../STORAGE.md#lifecycle), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it. Deleting or moving the root `""` or, on S3, a path ending in `/`, `/.`, or `/..`, or moving a directory on the filesystem, raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |

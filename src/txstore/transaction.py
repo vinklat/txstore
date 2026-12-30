@@ -306,13 +306,30 @@ class FootmarkMixin(ReclaimMixin, ABC):
         return self._obj_exists(full)
 
     def _obj_is_container(self, full: str) -> bool:
-        """Return True iff `full` is a directory, which no commit or revert can write or delete.
+        """Return True iff `full` is a directory; commit refuses one, revert all but an empty one.
 
         Defaults to False without a request, since S3 keys have no containers
         → [STORAGE.md](STORAGE.md#backend-primitives).
         """
         del full
         return False
+
+    def _obj_is_empty_container(self, rel: str) -> bool:
+        """Return True iff the container at `rel` holds nothing but containers, at any depth.
+
+        Revert asks it only where `_obj_is_container` is True, so the default is False. It takes
+        the relative path: a full path is resolved, which would hide a symlink to a directory
+        → [STORAGE.md](STORAGE.md#backend-primitives).
+        """
+        del rel
+        return False
+
+    def _obj_remove_empty_container(self, rel: str) -> None:
+        """Remove the empty container at `rel`, if one is there; defaults to a no-op.
+
+        Must fail rather than remove anything but containers: `rel` was checked earlier.
+        """
+        del rel
 
     def _obj_same(self, full_a: str, full_b: str) -> bool:
         """Return True iff distinct keys `full_a` and `full_b` name one stored object.
@@ -1063,11 +1080,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
         self._active = None
         return _CommitResult(has_changes, sorted(cat.all_hidden))
 
-    def _checked_footmarks(self, footmarks: Mapping[str, str]) -> dict[str, str]:
+    def _checked_footmarks(
+        self, footmarks: Mapping[str, str], *, allow_empty: bool = False
+    ) -> dict[str, str]:
         """Return ``{footmark_full: original_full}`` for listed footmarks, both once checked.
 
         Args:
             footmarks: Listed footmark relative path → original relative path.
+            allow_empty: As for `_checked_full`.
 
         Raises:
             StorageException: If the backend refuses a footmark as a copy source or it is gone
@@ -1080,10 +1100,10 @@ class FootmarkMixin(ReclaimMixin, ABC):
             except StorageNotFoundException as exc:
                 # The caller's object is not what is missing, so the not-found signal stops here.
                 raise StorageException(f"Footmark gone since the listing: {rel}") from exc
-            checked[full] = self._checked_full(original)
+            checked[full] = self._checked_full(original, allow_empty=allow_empty)
         return checked
 
-    def _checked_full(self, original: str) -> str:
+    def _checked_full(self, original: str, *, allow_empty: bool = False) -> str:
         """Full path of `original`, the original a listed footmark stands for, once checked.
 
         `_categorize` split the listed name, never the resolved path: a footmark planted as a
@@ -1091,22 +1111,37 @@ class FootmarkMixin(ReclaimMixin, ABC):
         on `fs` also refuses a path that resolves outside the root, so a planted footmark never
         makes commit or revert touch a reserved object, a nameless path, or anything outside the
         root → [VALIDATION.md](VALIDATION.md#filename-safety). A directory there, as when
-        `d/child` is staged after `d`, is refused too: it would fail the commit or revert part-way.
+        `d/child` is staged after `d`, is refused too, unless `allow_empty` accepts it: it would
+        fail the commit or revert part-way.
+
+        Args:
+            original: Relative path of the original.
+            allow_empty: Accept a directory that holds no file, which revert removes first
+                → [STORAGE.md](STORAGE.md#lifecycle).
 
         Raises:
             StorageException: If the original is reserved, names no object, is the root, lies
-                outside it, or is a directory.
+                outside it, or is a directory that `allow_empty` does not accept.
         """
         self._obj_check_reserved(original)
         full = self._obj_full(original)
-        if self._wrap(f"Failed to check {original}", self._obj_is_container, full):
+        message = f"Failed to check {original}"
+        if self._wrap(message, self._obj_is_container, full) and not (
+            allow_empty and self._wrap(message, self._obj_is_empty_container, original)
+        ):
+            # `list` shows neither a hidden file nor a symlink to a directory, so the refusal
+            # names them.
+            hint = " (it holds a file, hidden ones count, or is a symlink)" if allow_empty else ""
             raise StorageException(
-                f"Refusing to commit or revert a path that is a directory: {original}"
+                f"Refusing to commit or revert a path that is a directory: {original}{hint}"
             )
         return full
 
     def transaction_revert(self, transaction: TransactionModel) -> None:
         """Roll back a previously committed transaction.
+
+        A directory that holds no file is removed where an original goes; any other directory
+        there refuses the revert → [STORAGE.md](STORAGE.md#lifecycle).
 
         Args:
             transaction: The handle returned by `transaction_begin`.
@@ -1121,13 +1156,21 @@ class FootmarkMixin(ReclaimMixin, ABC):
 
         cat = self._categorize(footmarks)
         # Every original and copied footmark is checked before the first write, as in commit.
-        backups = self._checked_footmarks(cat.backup)
+        backups = self._checked_footmarks(cat.backup, allow_empty=True)
         restored = set(backups.values())
-        created = [
-            full for full in map(self._checked_full, cat.put.values()) if full not in restored
-        ]
+        puts = [self._checked_full(original, allow_empty=True) for original in cat.put.values()]
+        created = [full for full in puts if full not in restored]
 
-        # 1. Remove newly created originals (PUT footmark without BACKUP).
+        # 1. Remove the empty directory a later, reverted write left at an original, which would
+        # block the walk back here. The call fails rather than remove a file written into it.
+        for original in sorted({*cat.put.values(), *cat.backup.values()}):
+            self._wrap(
+                f"Failed to remove the empty directory at {original}",
+                self._obj_remove_empty_container,
+                original,
+            )
+
+        # 2. Remove newly created originals (PUT footmark without BACKUP).
         for original_full in created:
             logger.debug("[txn %d] Removing newly created object: %s", txn_id, original_full)
             self._wrap(
@@ -1136,7 +1179,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
                 original_full,
             )
 
-        # 2. Restore from backups (covers both modify-revert and delete-revert).
+        # 3. Restore from backups (covers both modify-revert and delete-revert).
         for backup_full, original_full in backups.items():
             logger.debug(
                 "[txn %d] Restoring from backup: %s -> %s", txn_id, backup_full, original_full
@@ -1154,7 +1197,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         if not cat.footmark_paths:
             logger.warning("Transaction %d has no footmarks left; revert changed nothing", txn_id)
 
-        # 3. Best-effort cleanup of every footmark for the transaction, BACKUPs last, so a
+        # 4. Best-effort cleanup of every footmark for the transaction, BACKUPs last, so a
         # retry after a crash here restores again instead of deleting a restored original.
         self._delete_footmark_paths(cat.footmark_paths, f"txn {txn_id}", [transaction])
 

@@ -39,7 +39,8 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   path, and check every original through `_checked_full` (`_obj_check_reserved`, then
   `_obj_is_container`) before the first write, so a planted footmark naming a reserved object, the
   root, or a path outside it, or an original that became a directory on FS, raises
-  `StorageException` with nothing applied → [STORAGE.md](../../STORAGE.md#lifecycle),
+  `StorageException` with nothing applied; revert alone accepts an empty directory →
+  [Revert](#revert), [STORAGE.md](../../STORAGE.md#lifecycle),
   [VALIDATION.md](../../VALIDATION.md#filename-safety).
 - Commit also passes each listed PUT and BACKUP footmark through `_obj_checked_footmark` before the
   first write: on FS a symlink or non-regular footmark is refused, and one gone since the listing
@@ -89,6 +90,11 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - A record whose footmarks are already gone reverts as a no-op with a warning.
 - Revert checks every original before its first write, as commit does, so a planted footmark fails
   it the same way with nothing changed.
+- On FS, a directory at an original passes that check when `_obj_is_empty_container` finds nothing
+  but directories in it, as a later, reverted write leaves. `_obj_remove_empty_container` then
+  removes each one before the first other write, with `rmdir` alone, so a file written into it
+  meanwhile fails the revert instead of being lost. Commit still refuses any directory →
+  [STORAGE.md](../../STORAGE.md#lifecycle).
 - Revert only copies from its BACKUP footmarks, so only those pass `_obj_checked_footmark` up front;
   a PUT footmark is never read, only deleted in the logged best-effort cleanup, where the same check
   refuses a symlink or non-regular one → [STORAGE.md](../../STORAGE.md#lifecycle).

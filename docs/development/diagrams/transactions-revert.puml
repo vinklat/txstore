@@ -8,6 +8,6 @@ Caller -> TH : revert_last()
 TH -> TH : history_lock(), load()\ntokens rebuilt from {id, timestamp}
 TH -> FM : transaction_revert(last)
 FM -> FM : _checked_footmarks(BACKUP), _checked_full(original) of every PUT and BACKUP footmark, before any write
-FM -> Backend : delete new objects, restore BACKUP footmarks, remove footmarks
+FM -> Backend : remove empty directories at originals (FS), delete new objects, restore BACKUP footmarks, remove footmarks
 TH -> Backend : save(records without last)
 @enduml

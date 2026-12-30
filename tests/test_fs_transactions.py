@@ -614,6 +614,7 @@ def test_revert_refuses_an_original_that_became_a_directory(
     storage.put("pool/d", b"file 2")
     storage.transaction_commit()
     _replace_by_directory(storage, "pool/d")
+    storage.put("pool/d/child", b"child")
     footmarks = storage.hidden_objects()
 
     with pytest.raises(StorageException, match="that is a directory: pool/d"):
@@ -621,6 +622,7 @@ def test_revert_refuses_an_original_that_became_a_directory(
 
     assert storage.get("a.deb") == b"new"
     assert storage.get("a.new") == b"created"
+    assert storage.get("pool/d/child") == b"child"
     assert storage.hidden_objects() == footmarks
 
 
@@ -659,14 +661,170 @@ def test_revert_refuses_a_deleted_original_that_became_a_directory(storage: Stor
     storage.put("a.deb", b"new")
     storage.delete("pool/d")
     storage.transaction_commit()
-    storage.mkdir("pool/d")
+    storage.put("pool/d/child", b"child")
     footmarks = storage.hidden_objects()
 
     with pytest.raises(StorageException, match="that is a directory: pool/d"):
         storage.transaction_revert(model)
 
     assert storage.get("a.deb") == b"new"
+    assert storage.get("pool/d/child") == b"child"
     assert storage.hidden_objects() == footmarks
+
+
+_CHANGES: dict[str, Callable[[StorageFS], object]] = {
+    "modified": lambda s: s.put("pool/d", b"file 2"),
+    "deleted": lambda s: s.delete("pool/d"),
+}
+
+
+@pytest.mark.parametrize("change", _CHANGES.values(), ids=_CHANGES)
+def test_revert_restores_over_a_directory_that_holds_no_file(
+    storage: StorageFS, change: Callable[[StorageFS], object]
+) -> None:
+    """Also one `mkdir` made: nothing tells it from the directory of a reverted write."""
+    storage.put("pool/d", b"file")
+    model = storage.transaction_begin()
+    change(storage)
+    storage.transaction_commit()
+    Path(storage.base_dir, "pool/d").unlink(missing_ok=True)
+    storage.mkdir("pool/d/x/y")
+    storage.mkdir("pool/d/z")
+
+    storage.transaction_revert(model)
+
+    assert storage.list() == ["pool/d"]
+    assert storage.get("pool/d") == b"file"
+    assert storage.hidden_objects() == []
+
+
+def test_revert_of_a_created_object_removes_a_directory_that_holds_no_file(
+    storage: StorageFS,
+) -> None:
+    model = commit_transaction(storage, "pool/d")
+    _replace_by_directory(storage, "pool/d")
+    storage.mkdir("pool/d/x/y")
+    storage.mkdir("pool/other")
+
+    storage.transaction_revert(model)
+
+    assert not Path(storage.base_dir, "pool/d").exists()
+    assert Path(storage.base_dir, "pool/other").is_dir()
+    assert storage.hidden_objects() == []
+
+
+def _link_to_an_empty_directory(path: Path) -> None:
+    (path.parent / "real").mkdir()
+    path.symlink_to("real", target_is_directory=True)
+
+
+_REVERT_REFUSAL = r"that is a directory: d \(it holds a file, hidden ones count, or is a symlink\)"
+
+_LEFT_BEHIND: dict[str, Callable[[Path], object]] = {
+    "dotfile": lambda path: path.write_bytes(b"mine"),
+    "footmark": lambda path: path.with_name(
+        f".x.{_orphan_model().footmarks[ObjectOperation.BACKUP.value]}"
+    ).write_bytes(b"only copy"),
+    "link-to-directory": _link_to_an_empty_directory,
+    "fifo": os.mkfifo,
+}
+
+
+@pytest.mark.parametrize("parent", ["d", "d/sub"])
+@pytest.mark.parametrize("leave", _LEFT_BEHIND.values(), ids=_LEFT_BEHIND)
+def test_revert_refuses_a_directory_that_lists_no_object_but_is_not_empty(
+    storage: StorageFS, leave: Callable[[Path], object], parent: str
+) -> None:
+    storage.put("d", b"file")
+    storage.put("a.deb", b"orig")
+    with maybe_transaction(storage):
+        storage.put("a.deb", b"new")
+        storage.delete("d")
+    storage.mkdir(parent)
+    leave(Path(storage.base_dir, parent, ".x"))
+    history = TransactionHistory(storage)
+    records = history.load()
+    tree = sorted(Path(storage.base_dir).rglob("*"))
+
+    with pytest.raises(StorageException, match=_REVERT_REFUSAL):
+        history.revert_last()
+
+    assert sorted(Path(storage.base_dir).rglob("*")) == tree
+    assert storage.get("a.deb") == b"new"
+    assert history.load() == records
+
+
+def test_a_refused_revert_keeps_the_empty_directories_at_other_originals(
+    storage: StorageFS,
+) -> None:
+    """The refused `pool/d` lists between the two others, and only its PUT names it."""
+    storage.put("a", b"file")
+    storage.put("pool/sub/z", b"file")
+    model = storage.transaction_begin()
+    for rel in ("a", "pool/d", "pool/sub/z"):
+        storage.put(rel, b"new")
+    storage.transaction_commit()
+    for rel in ("a", "pool/d", "pool/sub/z"):
+        _replace_by_directory(storage, rel)
+    storage.put("pool/d/child", b"child")
+    tree = sorted(Path(storage.base_dir).rglob("*"))
+
+    with pytest.raises(StorageException, match="that is a directory: pool/d"):
+        storage.transaction_revert(model)
+
+    assert sorted(Path(storage.base_dir).rglob("*")) == tree
+
+
+def test_revert_refuses_a_link_to_an_empty_directory(storage: StorageFS) -> None:
+    """The full path resolves to the target, which must not be removed in place of the link."""
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("real")
+    link = Path(storage.base_dir, "d")
+    link.symlink_to("real", target_is_directory=True)
+    footmarks = storage.hidden_objects()
+
+    with pytest.raises(StorageException, match=_REVERT_REFUSAL):
+        storage.transaction_revert(model)
+
+    assert link.is_symlink()
+    assert Path(storage.base_dir, "real").is_dir()
+    assert storage.hidden_objects() == footmarks
+
+
+@pytest.mark.parametrize("after_scan", [False, True], ids=["before-the-scan", "after-the-scan"])
+def test_a_file_written_after_the_revert_check_is_kept(
+    storage: StorageFS, after_scan: bool
+) -> None:
+    storage.put("a.deb", b"orig")
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.deb", b"new")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("d")
+    late = Path(storage.base_dir, "d", "late")
+    target, name = (os, "rmdir") if after_scan else (storage, "_obj_remove_empty_container")
+    remove = getattr(target, name)
+
+    def write_then_remove(path: str) -> None:
+        late.write_bytes(b"late")
+        remove(path)
+
+    with (
+        patch.object(target, name, side_effect=write_then_remove),
+        pytest.raises(StorageException, match="Failed to remove the empty directory at d"),
+    ):
+        storage.transaction_revert(model)
+    assert late.read_bytes() == b"late"
+    assert storage.get("a.deb") == b"new"
+
+    late.unlink()
+    storage.transaction_revert(model)
+    assert storage.get("a.deb") == b"orig"
+    assert storage.get("d") == b"file"
 
 
 def _replace_by_directory_link(storage: StorageFS, rel: str) -> Path:
@@ -860,6 +1018,7 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
         finish = partial(storage.transaction_revert, model)
     original = Path(storage.base_dir, "a.deb")
     before = original.read_bytes()
+    footmarks = storage.hidden_objects()
 
     with (
         patch.object(storage, "_obj_is_container", side_effect=OSError("lib")),
@@ -869,6 +1028,104 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
 
     assert isinstance(excinfo.value.__cause__, OSError)
     assert original.read_bytes() == before
+    assert storage.hidden_objects() == footmarks
+
+
+@pytest.mark.parametrize(
+    ("primitive", "message"),
+    [
+        ("_obj_is_empty_container", "Failed to check d: lib"),
+        ("_obj_remove_empty_container", "Failed to remove the empty directory at d: lib"),
+    ],
+)
+def test_a_failing_empty_directory_step_changes_no_object(
+    storage: StorageFS, primitive: str, message: str
+) -> None:
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("z.new", b"created")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("d")
+    footmarks = storage.hidden_objects()
+
+    with (
+        patch.object(storage, primitive, side_effect=OSError("lib")),
+        pytest.raises(StorageException, match=message) as excinfo,
+    ):
+        storage.transaction_revert(model)
+
+    assert isinstance(excinfo.value.__cause__, OSError)
+    assert storage.get("z.new") == b"created"
+    assert storage.hidden_objects() == footmarks
+
+
+def test_a_stat_error_at_the_removal_fails_the_revert_before_any_change(
+    storage: StorageFS,
+) -> None:
+    """Taking the error for "no directory" would fail the revert later, with objects changed."""
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.new", b"created")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("d")
+    footmarks = storage.hidden_objects()
+    remove = storage._obj_remove_empty_container
+    real_stat = os.stat
+
+    def failing_stat(path: str, **kwargs: Any) -> os.stat_result:
+        if path == os.path.join(storage.base_dir, "d"):
+            raise OSError(errno.EIO, "io")
+        return real_stat(path, **kwargs)
+
+    def remove_with_failing_stat(rel: str) -> None:
+        with patch("os.stat", side_effect=failing_stat):
+            remove(rel)
+
+    with (
+        patch.object(storage, "_obj_remove_empty_container", side_effect=remove_with_failing_stat),
+        pytest.raises(StorageException, match="Error checking .*io"),
+    ):
+        storage.transaction_revert(model)
+
+    assert storage.get("a.new") == b"created"
+    assert storage.hidden_objects() == footmarks
+
+    storage.transaction_revert(model)
+    assert storage.list() == ["d"]
+    assert storage.get("d") == b"file"
+
+
+def test_a_failing_symlink_check_at_an_original_keeps_the_target(storage: StorageFS) -> None:
+    """Taking the error for "no symlink" would remove the empty directories in the target."""
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.new", b"created")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("real/empty")
+    link = Path(storage.base_dir, "d")
+    link.symlink_to("real", target_is_directory=True)
+    footmarks = storage.hidden_objects()
+    real_lstat = os.lstat
+
+    def failing_lstat(path: Any, **kwargs: Any) -> os.stat_result:
+        if path == str(link):
+            raise OSError(errno.EIO, "io")
+        return real_lstat(path, **kwargs)
+
+    with (
+        patch("os.lstat", side_effect=failing_lstat),
+        pytest.raises(StorageException, match="Failed to check d: .*io") as excinfo,
+    ):
+        storage.transaction_revert(model)
+
+    assert isinstance(excinfo.value.__cause__, OSError)
+    assert link.is_symlink()
+    assert Path(storage.base_dir, "real/empty").is_dir()
+    assert storage.get("a.new") == b"created"
+    assert storage.hidden_objects() == footmarks
 
 
 def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:
@@ -885,25 +1142,23 @@ def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageF
     assert storage.list() == []
 
 
-def test_walking_back_over_a_leftover_directory_needs_it_removed(storage: StorageFS) -> None:
-    """Revert removes files only, so the directory of a reverted `d/child` stays → ROADMAP.md."""
+@pytest.mark.parametrize("child", ["d/child", "d/a/b/child"])
+def test_walking_back_over_a_leftover_directory_restores_the_original(
+    storage: StorageFS, child: str
+) -> None:
+    """Revert removes files only, so the directories of a reverted write stay until needed."""
     storage.put("d", b"file")
     with maybe_transaction(storage):
         storage.delete("d")
     with maybe_transaction(storage):
-        storage.put("d/child", b"child")
+        storage.put(child, b"child")
     history = TransactionHistory(storage)
     history.revert_last()
-    records = history.load()
+    assert Path(storage.base_dir, child).parent.is_dir()
 
-    with pytest.raises(StorageException, match="that is a directory: d"):
-        history.revert_last()
-    assert len(records) == 1
-    assert history.load() == records
-
-    assert not [rel for rel in storage.list() + storage.hidden_objects() if rel.startswith("d/")]
-    storage.rmdir("d")
     history.revert_last()
+
+    assert storage.list() == ["d"]
     assert storage.get("d") == b"file"
     assert history.load() == []
 

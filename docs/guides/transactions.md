@@ -146,9 +146,10 @@ While a raw transaction is active, these steps fail: see [Try again](#try-again)
 
 2. If you need the path `d` itself, as a revert does, empty it; `find /srv/data/d ! -type d` lists
    what is left, hidden files and symlinks included. Remove each symlink outside txstore first, and
-   note its target: `storage.move` never takes out the link itself. Then move each file that is no
-   footmark, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
-   there: `storage.move("d/child", "moved/child")`.
+   note its target: `storage.move` never takes out the link itself. Clear each FIFO, socket, and
+   device outside txstore too: `move` refuses them. Then move each file that is no footmark, outside
+   a transaction, to a free path outside `kept/`, since `move` replaces what is there:
+   `storage.move("d/child", "moved/child")`.
 
 3. Before a revert, skip this step: the revert removes an empty `d` itself. Otherwise, remove the
    directory outside txstore, only if it is empty:

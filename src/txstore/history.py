@@ -527,8 +527,9 @@ class TransactionHistory:
 
         Raises:
             ValueError: If ``now`` is not a timezone-aware datetime.
-            StorageException: If the backend is not transactional, the history
-                is malformed, or a listing or rewrite fails.
+            StorageException: If the backend is not transactional, the history lock cannot be
+                taken, the history cannot be loaded, a listing fails, or the rewrite fails and is
+                not found in place → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         _check_now(now)
         storage = self._storage
@@ -565,7 +566,7 @@ class TransactionHistory:
             What was removed.
 
         Raises:
-            StorageException: If a rewrite fails.
+            StorageException: If a listing fails, or the rewrite fails and is not found in place.
         """
         plan = _plan_prune(storage, records, retention, now, orphans=False, listing=listing)
         return self._apply_prune(storage, records, plan)

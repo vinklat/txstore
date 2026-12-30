@@ -288,9 +288,11 @@ cannot be constructed:
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
 
-A failing primitive may raise its library's error, unless its row says → `StorageException`; the
-overlay helpers raise it → `StorageException`, chained and naming the operation →
-[EXCEPTIONS.md](EXCEPTIONS.md#rules).
+`_obj_copy`, `_obj_delete`, `_obj_rename`, `_obj_touch`, `_obj_is_container`, and
+`_obj_prepare_parent` may raise their library's error; the mixin raises it → `StorageException`,
+chained and naming the operation → [EXCEPTIONS.md](EXCEPTIONS.md#rules), or logs it in best-effort
+cleanup. A backend error any other primitive raises → `StorageException` already, since its callers
+do not translate it.
 
 `transaction_commit()` delegates to `_commit_listed()`, which also returns the hidden objects the
 commit listed; `maybe_transaction` calls `_commit_listed()` to pass that listing to the prune, so a
@@ -323,14 +325,18 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |
 | `fs` power loss, not fsynced | Can be lost: a `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
 | `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
-| `fs` file fsync failure | A history write or copy → `StorageException` before the rename, with the destination unchanged and no temp file left. |
-| `fs` directory that cannot be opened for its fsync, such as one without read permission | A history write or copy into it → `StorageException` before the rename, with the destination unchanged. |
+| `fs` power loss, history write whose directory fsync failed | Can restore the old history, even after `save` succeeded. |
+| `fs` file fsync failure | Raised before the rename, with the destination unchanged and no temp file left. A copy → `StorageException`; a history write is handled as a failed history write, below. |
+| `fs` directory that cannot be opened for its fsync, such as one without read permission | Raised before the rename, with the destination unchanged. A copy into it → `StorageException`; a history write is handled as a failed history write, below. |
 | `fs` directory fsync failure on a copy | → `StorageException` with the copy in place. |
 | `fs` directory fsync failure on a new staging copy | → `StorageException` with the copy removed → [Lifecycle](#lifecycle). |
-| `fs` directory fsync failure on a history write | The write is in place and handled as a failed history write, below; even after a success, a power loss can restore the old history. |
+| `fs` directory fsync failure on a history write | The write is in place and handled as a failed history write, below. |
 | `fs` directory fsync unsupported by the filesystem | Ignored; the write succeeds. |
-| Failed history write | `save` reads the file back once, after the `fs` failures above too. It holds exactly what was written, as after a lost S3 response or when the records did not change → success, logged as a warning. It does not → `StorageException` with the write's failure. |
+| Failed history write | `save` reads the file back once, after the `fs` failures above too. |
+| Failed history write found in place | The file holds exactly what was written, as after a lost S3 response or when the records did not change: `save` succeeds and logs a warning. |
+| Failed history write not found in place | File missing or holding anything else → `StorageException` with the write's failure. |
 | Failed read back of a history write | Logged as a warning; → `StorageException` with the write's failure, though the write may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
+| Interrupted history write | An interrupt, such as `KeyboardInterrupt`, during the write or its read back propagates; one during the write is not read back, though the write may have landed → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | Malformed `.transactions.json` | Read before the transaction begins, so every write aborts → `StorageException` with no change staged. Move or delete the file out of band to resume; the `Storage` API refuses reserved paths → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Recovered `.transactions.json` | Recorded transactions are lost and their objects become unrevertable; their footmarks are reclaimed by an orphan sweep → [Retention](#retention). |
 
@@ -347,9 +353,9 @@ full on every write and bounded by [Retention](#retention).
 | `.transactions.lock` | Writer lock → [Locking](#locking). | As `.transactions.json`. |
 
 Both names are reserved → [VALIDATION.md](VALIDATION.md#filename-safety), so an ordinary write
-cannot replace the lock or the audit log. Only `TransactionHistory` writes `.transactions.json`
-(through `_obj_put_reserved`); the lock object is written by the lock helpers alone, never through
-the `Storage` ABI.
+cannot replace the lock or the audit log. Writes of `.transactions.json` through `_obj_put_reserved`
+→ [Backend primitives](#backend-primitives); the lock object is written by the lock helpers alone,
+never through the `Storage` ABI.
 
 ### Record
 

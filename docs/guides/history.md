@@ -26,11 +26,13 @@ Revert is latest-only; walk back by calling it repeatedly. On the filesystem, do
 With no other writer running, note the last record in the history before `revert_last` or
 `pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
 `timestamp`, is still the last one. A failed history write is read back, and one found in place
-succeeds with a warning in the `txstore.history` log →
-[STORAGE.md](../../STORAGE.md#failure-semantics). It can still raise after it landed, when the read
-back fails too or, on S3, when it lands later, and a rerun would then drop one transaction more. The
-id alone is not enough, since the next writer reuses a dropped id →
-[ROADMAP.md](../../ROADMAP.md#known-deviations).
+succeeds with a warning in the `txstore.history` log. On the filesystem, a warning that names
+`Directory fsync failed` means a power loss can still restore the old history →
+[STORAGE.md](../../STORAGE.md#failure-semantics). The write can still raise although it landed, when
+the read back fails too. On S3 it can also land after it raised, even after your check, and a rerun
+would then drop one transaction more: wait, then load the history again just before the rerun. That
+narrows the risk but does not remove it → [ROADMAP.md](../../ROADMAP.md#known-deviations). The id
+alone is not enough, since the next writer reuses a dropped id.
 
 If another writer may have committed since the note, this check is not enough: the call may have
 dropped that writer's record, which leaves the noted one last again.

@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import boto3.session
 import pytest
@@ -26,6 +26,7 @@ from botocore.exceptions import (
     ResponseStreamingError,
     SSLError,
 )
+from botocore.response import StreamingBody
 from helpers.s3 import (
     bare_if_match_only,
     client_error,
@@ -38,6 +39,7 @@ from helpers.s3 import (
 )
 from helpers.storage import HISTORY_FILENAME, LOCK_FILENAME, FailingStream, Pipe
 from urllib3.exceptions import ProtocolError
+from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from txstore import (
     ObjectOperation,
@@ -912,6 +914,28 @@ def test_obj_get_reserved_returns_none_only_for_a_missing_key(
     with pytest.raises(StorageException, match="Error reading S3 object") as exc_info:
         storage._obj_get_reserved(".transactions.json")
     assert exc_info.value.__cause__ is exc
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        pytest.param(Urllib3SSLError("broken body"), id="tls-passed-through"),
+        pytest.param(ProtocolError("broken body"), id="protocol-translated"),
+    ],
+)
+def test_obj_get_reserved_maps_a_failure_in_the_body(storage: StorageS3, exc: Exception) -> None:
+    """botocore passes urllib3's `SSLError` through, unlike its timeouts and protocol errors."""
+    body = StreamingBody(Mock(read=Mock(side_effect=exc)), content_length=2)
+    with (
+        patch.object(
+            storage._s3_client._client, "get_object", return_value={"Body": body, "ETag": '"e"'}
+        ),
+        pytest.raises(StorageException, match="Error reading S3 object .*broken body") as raised,
+    ):
+        storage._obj_get_reserved(".transactions.json")
+    cause = raised.value.__cause__
+    assert isinstance(cause, ResponseStreamingError)
+    assert cause.kwargs["error"] is exc
 
 
 def test_obj_exists_treats_a_missing_bucket_as_a_failure(

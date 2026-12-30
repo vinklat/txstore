@@ -34,7 +34,7 @@ import botocore.session
 from boto3.s3.transfer import TransferConfig
 from boto3.session import Session
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, ResponseStreamingError
 from botocore.loaders import Loader, create_loader
 
 if TYPE_CHECKING:
@@ -637,9 +637,20 @@ class S3Client:
 
         Returns:
             ``(body, etag)``; ``etag`` is ``""`` when the endpoint omitted it.
+
+        Raises:
+            ResponseStreamingError: If the body read fails with an error botocore does not
+                translate, such as urllib3's ``SSLError``.
         """
         resp = self._client.get_object(Bucket=bucket, Key=key)
-        return resp["Body"].read(), str(resp.get("ETag") or "")
+        try:
+            body = resp["Body"].read()
+        except S3_BACKEND_ERRORS:
+            raise
+        except Exception as exc:
+            # urllib3 is never imported → [STRUCTURE.md](STRUCTURE.md#dependencies).
+            raise ResponseStreamingError(error=exc) from exc
+        return body, str(resp.get("ETag") or "")
 
     def object_delete_if_match(self, bucket: str, key: str, etag: str) -> None:
         """Delete `key` only while its ETag is still `etag` (``IfMatch``).

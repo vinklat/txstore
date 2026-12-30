@@ -165,6 +165,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | `transaction_commit()` | Applies staged PUTs over originals and removes DELETE-marked originals; footmarks stay so revert can undo. Returns `True` iff any PUT, DELETE, or BACKUP footmark existed. No active transaction → `StorageException`. |
 | Failed commit | A failing copy or delete → `StorageException`; the transaction stays active, so the commit can be retried. |
 | Staged footmark gone at commit | A footmark this transaction staged and missing from a commit attempt's listing and from storage → `StorageException` before any write, with the transaction kept, so no attempt skips its PUT, DELETE, or BACKUP. |
+| Staged footmark replaced by a directory | On `fs`, a staged footmark replaced outside txstore by a directory, or by a symlink to one, counts as gone at commit. |
 | Staged footmarks | Kept on the instance, the only stager of its transaction, and empty at `transaction_begin`. |
 | Staging per verb | A write or metadata change stages its PUT and BACKUP; a delete drops its PUT and, for an original, stages its DELETE and BACKUP. |
 | Staging cut short | A call refused by a check stages nothing, since its checks precede its first write; one failing later keeps the steps it completed: its BACKUP, a delete's dropped PUT (losing that staged write), or a move's copy leg. |
@@ -262,8 +263,8 @@ cannot be constructed:
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
-| `_obj_exists` callers | Footmark probes and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
+| `_obj_exists` callers | Footmark probes, except commit's for a staged footmark its listing lacks, and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object, and for a staged footmark the commit listing lacks. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
 | `_obj_is_container(full) -> bool` | `full` is a directory; `_checked_full` refuses such an original on commit and revert → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to `False`, which S3 keeps, sending no request; on FS, errors as `_obj_exists`. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
 | `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies); FS fsync → [Failure semantics](#failure-semantics). |

@@ -298,8 +298,9 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _obj_is_object(self, full: str) -> bool:
         """Return True iff `full` holds an object, not a container; defaults to `_obj_exists`.
 
-        Probes an original read, deleted, or metadata-changed as an object; footmark probes and
-        the write backup keep `_obj_exists`, so the first backup of a container fails at staging
+        Probes an original read, deleted, or metadata-changed as an object, and a staged footmark
+        the commit listing lacks; other footmark probes and the write backup keep `_obj_exists`,
+        so the first backup of a container fails at staging
         → [STORAGE.md](STORAGE.md#backend-primitives).
         """
         return self._obj_exists(full)
@@ -1015,11 +1016,11 @@ class FootmarkMixin(ReclaimMixin, ABC):
         # A footmark this transaction staged and that is gone would be skipped silently: its PUT
         # or DELETE dropped, its BACKUP lost to a later revert. Commit deletes no footmark, so a
         # retry checks the same set. One the listing spells differently, a case or Unicode alias,
-        # still exists.
+        # is still an object; a directory that replaced one, which no listing names, is not.
         gone = [
             full
             for full in self._staged_footmarks
-            if full not in listed and not self._obj_exists(full)
+            if full not in listed and not self._obj_is_object(full)
         ]
         if gone:
             raise StorageException(f"Cannot commit: staged footmark gone: {min(gone)}")

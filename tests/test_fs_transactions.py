@@ -9,6 +9,7 @@ import errno
 import io
 import logging
 import os
+import re
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -927,6 +928,40 @@ def test_rmdir_over_a_staged_footmark_refuses_the_commit(
             storage.transaction_commit()
         assert storage.in_transaction()
         assert not Path(storage.base_dir, "a.deb").exists()
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["directory", "link-to-directory"])
+@pytest.mark.parametrize(
+    ("rel", "operation"),
+    [
+        pytest.param("a.txt", ObjectOperation.PUT, id="put"),
+        pytest.param("a.txt", ObjectOperation.BACKUP, id="backup"),
+        pytest.param("b.txt", ObjectOperation.DELETE, id="delete"),
+    ],
+)
+def test_commit_refuses_a_staged_footmark_replaced_by_a_directory(
+    storage: StorageFS, rel: str, operation: ObjectOperation, linked: bool
+) -> None:
+    """The listing skips a directory, so taking it for the footmark would lose the change."""
+    storage.put("a.txt", b"olda")
+    storage.put("b.txt", b"oldb")
+    storage.mkdir("target")
+    storage.transaction_begin()
+    storage.put("a.txt", b"a")
+    storage.delete("b.txt")
+    footmark = Path(storage._add_footmark(storage._obj_full(rel), operation))
+    if linked:
+        footmark.unlink()
+        footmark.symlink_to(Path(storage.base_dir, "target"), target_is_directory=True)
+    else:
+        _replace_by_directory(storage, footmark.name)
+
+    with pytest.raises(StorageException, match=re.escape(f"staged footmark gone: {footmark}")):
+        storage.transaction_commit()
+
+    assert storage.in_transaction()
+    assert Path(storage.base_dir, "a.txt").read_bytes() == b"olda"
+    assert Path(storage.base_dir, "b.txt").read_bytes() == b"oldb"
 
 
 def test_a_new_object_written_again_after_rmdir_commits(storage: StorageFS) -> None:

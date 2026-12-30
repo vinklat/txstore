@@ -333,7 +333,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` directory gone since the walk began | Skipped; the listing continues. |
 | `fs` root missing or not a directory | Lists as empty, without an exception. |
 | `fs` power loss, fsynced | A history write and every `_obj_copy` (staging, commit, revert, and a plain `copy`) fsync the file before the rename and its directory after it. |
-| `fs` power loss, not fsynced | Can be lost: a `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), and a delete (including those of a commit or revert). |
+| `fs` power loss, not fsynced | Can be lost: a `put`, a metadata change, a `move` by rename, a DELETE marker, a created directory (including one created for a write), a delete (including those of a commit or revert), and a directory removal, by `rmdir` or by a revert that restores no object there. |
 | `fs` power loss, staged changes | A `put` or metadata change in a transaction reaches the original through the commit's fsynced copy. |
 | `fs` power loss, history write whose directory fsync failed | Can restore the old history, even after `save` succeeded. |
 | `fs` file fsync failure | Raised before the rename, with the destination unchanged and no temp file left. A copy → `StorageException`; a history write is handled as a failed history write, below. |

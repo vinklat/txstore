@@ -144,10 +144,11 @@ While a raw transaction is active, these steps fail: see [Try again](#try-again)
    Once they are saved, delete those under `d/` one by one, with
    `storage.delete("d/.child.<token>")`. Keep those of a raw transaction you may still revert.
 
-2. Remove any symlink inside `d` outside txstore first: `storage.move` would move its target away
-   and leave the link. Then, if `d` holds an object and you need the path `d` itself, as a revert
-   does, move the object out, outside a transaction, to a free path outside `kept/`, since `move`
-   replaces what is there: `storage.move("d/child", "moved/child")`.
+2. If you need the path `d` itself, as a revert does, empty it; `find /srv/data/d ! -type d` lists
+   what is left, hidden files and symlinks included. Remove each symlink outside txstore first, and
+   note its target: `storage.move` never takes out the link itself. Then move each file that is no
+   footmark, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
+   there: `storage.move("d/child", "moved/child")`.
 
 3. Before a revert, skip this step: the revert removes an empty `d` itself. Otherwise, remove the
    directory outside txstore, only if it is empty:
@@ -164,8 +165,9 @@ symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 ### Try again
 
 **A refused revert:** call it again once `d` holds nothing but directories, or, if `d` is itself a
-symlink, once that link is gone. Hidden files and symlinks inside `d` count too; remove such a
-symlink outside txstore, since `storage.move` does not take the link out. Until then the revert
+symlink, once that link is gone → [Clear the directory](#clear-the-directory),
+[STORAGE.md](../../STORAGE.md#lifecycle). If a later committed transaction wrote below `d`, its
+footmarks there block the revert too: revert that transaction first. Until `d` is clear, the revert
 stays refused as a whole, and you can only copy what you need out of `kept/`.
 
 **A raw `transaction_commit`:** the transaction is still active. Call `transaction_commit()` again

@@ -162,8 +162,10 @@ symlink, and cannot be reverted → [STORAGE.md](../../STORAGE.md#storage-abi).
 
 ### Try again
 
-**A refused revert:** call it again once `d` holds no file, hidden ones included, or its symlink is
-gone. Until then it stays refused as a whole, and you can only copy what you need out of `kept/`.
+**A refused revert:** call it again once `d` holds nothing but directories, or, if `d` is itself a
+symlink, once that link is gone. Hidden files and symlinks inside `d` count too; remove such a
+symlink outside txstore, since `storage.move` does not take the link out. Until then the revert
+stays refused as a whole, and you can only copy what you need out of `kept/`.
 
 **A raw `transaction_commit`:** the transaction is still active. Call `transaction_commit()` again
 if one of these is enough:
@@ -191,7 +193,7 @@ The hidden footmarks of a failed block stay until an orphan sweep, which covers 
 | Error | When |
 | -- | -- |
 | `StorageException` | Begin or revert while a transaction is active, commit or discard with none active, reading, copying, moving, or changing the metadata of an object deleted earlier in the same transaction, a malformed history file, a backend failure. |
-| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory (for a revert, one that holds a file, or a symlink to any directory), or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
+| `StorageException` (path is a directory) | On the filesystem, committing or reverting a transaction that wrote or deleted `d`, or changed its metadata, when `d` has become a directory (for a revert, one that holds a file, or a symlink to any directory), or writing to `d` while a directory is there → [A directory left by a refused commit](#a-directory-left-by-a-refused-commit), [STORAGE.md](../../STORAGE.md#lifecycle), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageLockTimeoutException` | On S3, `maybe_transaction`, `revert_last`, `pop_last`, or `prune` cannot acquire the writer lock within the acquire timeout → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |
 | `StorageNotFoundException` | Deleting an object with neither an original nor a staged write, or copying or moving a source that does not exist as the transaction sees it. Deleting or moving the root `""` or, on S3, a path ending in `/`, `/.`, or `/..`, or moving a directory on the filesystem, raises `StorageException` instead → [STORAGE.md](../../STORAGE.md#storage-abi), [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageNotSupportedException` | Transaction calls on HTTP or null storage, except `in_transaction()`, which returns `False` → [STORAGE.md](../../STORAGE.md#backends); also a `NotImplementedError` → [EXCEPTIONS.md](../../EXCEPTIONS.md#storage-exceptions). |

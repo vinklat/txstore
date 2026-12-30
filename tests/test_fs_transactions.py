@@ -1018,6 +1018,7 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
         finish = partial(storage.transaction_revert, model)
     original = Path(storage.base_dir, "a.deb")
     before = original.read_bytes()
+    footmarks = storage.hidden_objects()
 
     with (
         patch.object(storage, "_obj_is_container", side_effect=OSError("lib")),
@@ -1027,6 +1028,7 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
 
     assert isinstance(excinfo.value.__cause__, OSError)
     assert original.read_bytes() == before
+    assert storage.hidden_objects() == footmarks
 
 
 @pytest.mark.parametrize(

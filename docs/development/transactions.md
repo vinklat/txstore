@@ -89,6 +89,11 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
 - A record whose footmarks are already gone reverts as a no-op with a warning.
 - Revert checks every original before its first write, as commit does, so a planted footmark fails
   it the same way with nothing changed.
+- On FS, a directory at an original passes that check when `_obj_is_empty_container` finds nothing
+  but directories in it, as a later, reverted write leaves. `_obj_remove_empty_container` then
+  removes each one before the first other write, with `rmdir` alone, so a file written meanwhile
+  fails the revert instead of being lost. Commit still refuses any directory →
+  [STORAGE.md](../../STORAGE.md#lifecycle).
 - Revert only copies from its BACKUP footmarks, so only those pass `_obj_checked_footmark` up front;
   a PUT footmark is never read, only deleted in the logged best-effort cleanup, where the same check
   refuses a symlink or non-regular one → [STORAGE.md](../../STORAGE.md#lifecycle).

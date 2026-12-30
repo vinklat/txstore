@@ -71,6 +71,32 @@ def mkdir_parent(path: str) -> None:
         pathlib.Path(parent_dir).mkdir(parents=True, exist_ok=True)
 
 
+def empty_tree(path: str) -> list[str] | None:
+    """Return the directories of the tree at `path`, children first, or None if it holds a file.
+
+    Any entry but a real directory counts as a file, dotfiles and symlinks to a directory
+    included, so removing each returned path with `os.rmdir` loses nothing.
+
+    Args:
+        path: An existing directory; the caller rules out a symlink.
+
+    Raises:
+        OSError: If a directory cannot be listed or an entry's type cannot be read.
+    """
+    dirs: list[str] = []
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        dirs.append(current)
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    return None
+                pending.append(entry.path)
+    dirs.reverse()  # Every parent was visited before its children.
+    return dirs
+
+
 def temp_path(path: str) -> str:
     """Return an unpredictable temp-file name beside `path`.
 

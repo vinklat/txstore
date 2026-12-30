@@ -68,6 +68,8 @@ def test_a_key_under_another_key_commits_without_a_directory_check(storage: Stor
     storage.put("d/child", b"child")
     with patch.object(BaseClient, "_make_api_call") as request:
         assert not storage._obj_is_container(storage._obj_full("d"))
+        assert not storage._obj_is_empty_container("d")
+        storage._obj_remove_empty_container("d")
     request.assert_not_called()
 
     storage.transaction_commit()

@@ -56,7 +56,7 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `copy` / `move` onto itself | Paths that name one object (same key, or on `fs` a `./` segment, symlink, hard link, or case or Unicode alias the filesystem folds) make `copy` and `move` a no-op after the source check, in or out of a transaction, so a case-only rename on a case-insensitive filesystem does nothing. |
 | `copy` / `move` onto an alias in a transaction | The no-op holds only when the paths name one object as the transaction sees it; a write staged on only one of them, or a staged delete of the destination, makes the call real. |
 | `mkdir(path)` / `rmdir(path)` | Directory lifecycle; no-ops where the backend has no directories. A file at the `mkdir` path, or on `fs` a missing `rmdir` directory, → `StorageException`. |
-| `mkdir` / `rmdir` on `fs` | Both act at once, in a transaction too, and neither discard nor revert undoes them. |
+| `mkdir` / `rmdir` on `fs` | Both act at once, in a transaction too, and neither discard nor revert undoes them; a revert may remove an empty directory → [Lifecycle](#lifecycle). |
 | `rmdir` scope on `fs` | Follows a symlink at `path` and removes everything under the directory it resolves to: footmarks, other dotfiles, and, under an alias, objects that `list()` does not show under `path`. |
 | `format()` | Destructive reset of the whole storage root; see per-backend rows below. |
 | `transfer(path_src, storage_dst, path_dst=None, acl=None, *, max_size=None)` | Streams one object into another storage in a single pass and returns its digests → [Digests](#digests). |
@@ -193,7 +193,8 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
 | Failed revert | A failing restore → `StorageException` with the footmarks kept, so the revert can be retried. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
-| Directory original on revert | On `fs`, a directory left at the original by a later write or `mkdir` → `StorageException` until it is gone; how one is left behind → [Failure semantics](#failure-semantics). |
+| Directory original on revert | On `fs`, a directory at the original that holds a file at any depth, footmarks, other dotfiles, and symlinks included, or a symlink to a directory → `StorageException` until it is gone or empty; how one is left behind → [Failure semantics](#failure-semantics). |
+| Empty directory original on revert | On `fs`, a directory at the original that holds nothing but directories is removed with them after every check and before the first other write, one from `mkdir` included. A file written there meanwhile is kept and fails the revert. |
 | Moving objects out of a directory original | On `fs`, a `move` inside a transaction leaves the footmarks of an object that has an original in the directory, so it does not become empty; a `move` of an object only staged in that transaction, or one outside a transaction, leaves none. |
 | Footmark gone on commit or revert | Commit's PUT footmark or revert's BACKUP footmark gone between the listing and its copy → `StorageException` with the transaction or its footmarks kept; on `fs` before the first write, elsewhere when copying it fails. |
 | BACKUP gone on commit | On `fs`, a BACKUP footmark gone after the listing → `StorageException` before the first write; elsewhere commit goes on → [ROADMAP.md](ROADMAP.md#known-deviations). |
@@ -268,7 +269,9 @@ cannot be constructed:
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
 | `_obj_exists` callers | Footmark probes other than those `_obj_is_object` makes, and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object, and for a staged footmark the commit listing lacks. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
-| `_obj_is_container(full) -> bool` | `full` is a directory; `_checked_full` refuses such an original on commit and revert → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to `False`, which S3 keeps, sending no request; on FS, errors as `_obj_exists`. |
+| `_obj_is_container(full) -> bool` | `full` is a directory; `_checked_full` refuses such an original on commit, and on revert unless it is empty → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to `False`, which S3 keeps, sending no request; on FS, errors as `_obj_exists`. |
+| `_obj_is_empty_container(rel) -> bool` | The container at `rel` holds nothing but containers, at any depth; asked by revert alone. Defaults to `False`. Takes `rel`, since `_obj_full` resolves the symlink that FS answers `False` for. |
+| `_obj_remove_empty_container(rel) -> None` | Remove the empty container at `rel`, if one is there; one that holds an object by then fails the call and keeps it. Revert calls it for every original → [Lifecycle](#lifecycle). Defaults to a no-op, which S3 keeps. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |
 | `_obj_copy(src_full, dst_full) -> None` | True-replace copy carrying metadata and canned ACL, so a staged `delete_metadata` propagates on commit → [S3 ACL rules](#s3-acl-rules); what an S3 copy also keeps → [S3 copies](#s3-copies); FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_delete(full) -> None` | Hard delete; an absent object is no error, so commit and revert send no existence check first. |
@@ -294,11 +297,11 @@ cannot be constructed:
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |
 
-`_obj_copy`, `_obj_delete`, `_obj_rename`, `_obj_touch`, `_obj_is_container`, and
-`_obj_prepare_parent` may raise their library's error; the mixin raises it → `StorageException`,
-chained and naming the operation → [EXCEPTIONS.md](EXCEPTIONS.md#rules), or logs it in best-effort
-cleanup. A backend error any other primitive raises → `StorageException` already, since its callers
-do not translate it.
+`_obj_copy`, `_obj_delete`, `_obj_rename`, `_obj_touch`, `_obj_is_container`,
+`_obj_is_empty_container`, `_obj_remove_empty_container`, and `_obj_prepare_parent` may raise their
+library's error; the mixin raises it → `StorageException`, chained and naming the operation →
+[EXCEPTIONS.md](EXCEPTIONS.md#rules), or logs it in best-effort cleanup. A backend error any other
+primitive raises → `StorageException` already, since its callers do not translate it.
 
 `transaction_commit()` delegates to `_commit_listed()`, which also returns the hidden objects the
 commit listed; `maybe_transaction` calls `_commit_listed()` to pass that listing to the prune, so a
@@ -322,7 +325,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | Refused block over a directory original | On `fs`, the block yields no model, and its footmarks can be the only copy → [Lifecycle](#lifecycle); telling them apart → [Footmarks](#footmarks). |
 | Rerun of a refused block | On `fs`, a block that itself made an original a directory → [VALIDATION.md](VALIDATION.md#filename-safety) is refused again until it is changed. |
 | Rerun after `rmdir` | On `fs`, a block that ran `rmdir` over its own footmarks reruns without what it removed: a step that needs such an object or directory → [Storage ABI](#storage-abi), a commit that misses a footmark → [Lifecycle](#lifecycle). A rerun that meets neither error commits; the only copies left → [Lifecycle](#lifecycle). |
-| `fs` directory left behind | A directory created for a staged write stays after a discard, a failed commit, or a revert, as one from `mkdir` does → [Storage ABI](#storage-abi); while it is there, writes below it work, and a write to its path is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `fs` directory left behind | A directory created for a staged write stays after a discard, a failed commit, or a revert, as one from `mkdir` does → [Storage ABI](#storage-abi), until a revert needs its path → [Lifecycle](#lifecycle); while it is there, writes below it work, and a write to its path is refused → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | Successful body | Commit; a non-empty commit appends one history record → [Recording rules](#recording-rules), then prunes when a retention policy was passed → [Retention](#retention). |
 | Backend unreachable mid-commit or mid-discard | Remote state may be partially updated; atomicity is best-effort → [ROADMAP.md](ROADMAP.md#known-deviations). |
 | `fs` directory that cannot be listed, or holds an entry whose type cannot be read | `list`, `list_sizes`, commit, discard, revert, and footmark listing → `StorageException` before any change, so a revert keeps its history record. |

@@ -23,6 +23,7 @@ from txstore._fs_paths import (
     atomic_replace,
     cleanup_tmp_file,
     copy_with_xattrs,
+    empty_tree,
     mkdir_parent,
     regular_opener,
     remove_all_xattrs,
@@ -596,3 +597,45 @@ def test_set_xattrs_accepts_a_descriptor(tmp_path: Path) -> None:
         set_xattrs(f.fileno(), {"k": "v"})
 
     assert xattr.get(str(target), "user.k") == b"v"
+
+
+# --- empty_tree ---------------------------------------------------------------------------------
+
+
+def test_empty_tree_lists_children_before_their_parent(tmp_path: Path) -> None:
+    (tmp_path / "a/b/c").mkdir(parents=True)
+    (tmp_path / "a/d").mkdir()
+
+    dirs = empty_tree(str(tmp_path / "a"))
+
+    assert dirs is not None
+    assert sorted(dirs) == [str(tmp_path / rel) for rel in ("a", "a/b", "a/b/c", "a/d")]
+    for path in dirs:
+        os.rmdir(path)  # Fails on a parent that comes before its child.
+
+
+@pytest.mark.parametrize("parent", ["a", "a/b"])
+@pytest.mark.parametrize("linked", [False, True], ids=["dotfile", "link-to-directory"])
+def test_empty_tree_counts_any_entry_but_a_directory(
+    tmp_path: Path, parent: str, linked: bool
+) -> None:
+    (tmp_path / "a/b").mkdir(parents=True)
+    entry = tmp_path / parent / ".x"
+    if linked:
+        entry.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        entry.touch()
+
+    assert empty_tree(str(tmp_path / "a")) is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_empty_tree_raises_on_an_unreadable_directory(tmp_path: Path) -> None:
+    locked = tmp_path / "a/locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(PermissionError):
+            empty_tree(str(tmp_path / "a"))
+    finally:
+        locked.chmod(0o755)

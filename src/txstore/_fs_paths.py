@@ -2,8 +2,8 @@
 
 Path validation (rejecting absolute paths and ``..``-traversal), temp-file naming,
 exclusive no-follow opens, tmp-file cleanup, the ``atomic_replace`` every file write goes
-through, parent-directory mkdir, xattr reads, writes, and removal with their error translation,
-and a true-replace ``copy_with_xattrs`` helper.
+through, parent-directory mkdir, the listing of a tree that holds only directories, xattr reads,
+writes, and removal with their error translation, and a true-replace ``copy_with_xattrs`` helper.
 
 Kept out of `storage_fs.py` so the concrete `StorageFS` class stays
 focused on the public `Storage` surface.

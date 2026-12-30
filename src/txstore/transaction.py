@@ -306,7 +306,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         return self._obj_exists(full)
 
     def _obj_is_container(self, full: str) -> bool:
-        """Return True iff `full` is a directory, which no commit or revert can write or delete.
+        """Return True iff `full` is a directory; commit refuses one, revert all but an empty one.
 
         Defaults to False without a request, since S3 keys have no containers
         → [STORAGE.md](STORAGE.md#backend-primitives).
@@ -1111,7 +1111,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         on `fs` also refuses a path that resolves outside the root, so a planted footmark never
         makes commit or revert touch a reserved object, a nameless path, or anything outside the
         root → [VALIDATION.md](VALIDATION.md#filename-safety). A directory there, as when
-        `d/child` is staged after `d`, is refused too: it would fail the commit or revert part-way.
+        `d/child` is staged after `d`, is refused too, unless `allow_empty` accepts it: it would
+        fail the commit or revert part-way.
 
         Args:
             original: Relative path of the original.
@@ -1159,8 +1160,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         puts = [self._checked_full(original, allow_empty=True) for original in cat.put.values()]
         created = [full for full in puts if full not in restored]
 
-        # A later write below an original leaves its directory behind once it is reverted, which
-        # would block the walk back here. The check found no file in it, so nothing is lost.
+        # 1. Remove the empty directory a later, reverted write left at an original, which would
+        # block the walk back here. The call fails rather than remove a file written meanwhile.
         for original in sorted({*cat.put.values(), *cat.backup.values()}):
             self._wrap(
                 f"Failed to remove the empty directory at {original}",
@@ -1168,7 +1169,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
                 original,
             )
 
-        # 1. Remove newly created originals (PUT footmark without BACKUP).
+        # 2. Remove newly created originals (PUT footmark without BACKUP).
         for original_full in created:
             logger.debug("[txn %d] Removing newly created object: %s", txn_id, original_full)
             self._wrap(
@@ -1177,7 +1178,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
                 original_full,
             )
 
-        # 2. Restore from backups (covers both modify-revert and delete-revert).
+        # 3. Restore from backups (covers both modify-revert and delete-revert).
         for backup_full, original_full in backups.items():
             logger.debug(
                 "[txn %d] Restoring from backup: %s -> %s", txn_id, backup_full, original_full
@@ -1195,7 +1196,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         if not cat.footmark_paths:
             logger.warning("Transaction %d has no footmarks left; revert changed nothing", txn_id)
 
-        # 3. Best-effort cleanup of every footmark for the transaction, BACKUPs last, so a
+        # 4. Best-effort cleanup of every footmark for the transaction, BACKUPs last, so a
         # retry after a crash here restores again instead of deleting a restored original.
         self._delete_footmark_paths(cat.footmark_paths, f"txn {txn_id}", [transaction])
 

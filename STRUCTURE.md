@@ -24,7 +24,7 @@ Owns: directories, module ownership, the public façade, and internal import dir
 | `src/txstore/_s3_client.py` | boto3 wrapper, canned-ACL literals, `CopySource` and `S3LateTagError` → [STORAGE.md](STORAGE.md#s3-copies); `s3_code_and_status`, the 412 and invalid-argument classifiers, `s3_error_summary`, and the `retry_bare_etag` ETag-form retry → [STORAGE.md](STORAGE.md#s3-conditional-writes). |
 | `src/txstore/_s3_acl.py`, `_s3_errors.py` | S3 public-ACL probe; the not-found, bucket-not-found, conflict, access-denied, and metadata-too-large `ClientError` classifiers, the `found` not-found sentinel, and the `s3_errors` translation to `StorageException`. |
 | `src/txstore/_s3_lock.py` | S3 history lock on conditional writes → [STORAGE.md](STORAGE.md#locking). |
-| `src/txstore/_capabilities.py`, `_fs_paths.py`, `_reserved.py` | Capability stubs; FS path confinement, atomic file replacement, and xattrs; reserved root names. |
+| `src/txstore/_capabilities.py`, `_fs_paths.py`, `_reserved.py` | Capability stubs; FS path confinement, empty directory trees, atomic file replacement, and xattrs; reserved root names. |
 | `tests/` | Tests, `conftest.py` fixtures, and `helpers/` → [TESTING.md](TESTING.md#file-layout). |
 | `scripts/check_docs.py` | Contract and docs parity checker → [SETUP.md](SETUP.md#quality-gates). |
 | `scripts/check_debian_floors.py` | Runtime requirement check for the Debian job → [SETUP.md](SETUP.md#dependency-policy). |

@@ -97,7 +97,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` `exists` | Checks the exact key; a path that names no object → [Storage ABI](#storage-abi). |
-| `s3` folder markers | The key ending in `/` that a console creates for a folder is a path that names no object → [Storage ABI](#storage-abi); only `format()` and `delete_bucket()` remove it. |
+| `s3` folder markers | The key ending in `/` that a console creates for a folder is a path that names no object → [Storage ABI](#storage-abi). No txstore call removes it except a whole-bucket deletion, as the `s3` `format()` and `delete_bucket()` rows below allow. |
 | `s3` missing object | Only a 4xx not-found answer. A 5xx → `StorageException`, whatever its error code: it never reads as a missing object, an `exists` of `False`, or an empty history. |
 | `s3` listings | Listings, and so `list`, `list_sizes`, and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |

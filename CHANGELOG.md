@@ -5,18 +5,23 @@ release steps → [SETUP.md](SETUP.md#release).
 
 ## Unreleased
 
+## 0.1.9 - 2026-12-30
+
+Object sizes from one listing, the HTTP status on failed requests, safer history writes and S3
+reads, and filesystem reverts that clear empty directories. Release →
+[v0.1.9](https://github.com/vinklat/txstore/releases/tag/v0.1.9).
+
 | Change | Migration |
 | -- | -- |
-| `Storage.list_sizes()` | New: the size in bytes of every object `list()` names, without a request per object → [STORAGE.md](STORAGE.md#storage-abi). |
-| New abstract method | A `Storage` subclass outside txstore cannot be constructed until it defines `list_sizes`; subclasses of the shipped backends inherit it → [STORAGE.md](STORAGE.md#storage-abi). |
-| `StorageHTTPStatusException` | New: `StorageHTTP` raises it for an error status other than 404, with the code in `status` → [STORAGE.md](STORAGE.md#backend-specifics). It is a `StorageException` with the same message, so only code that compares the exact class needs a change. |
-| HTTP 1xx and 600+ answers | `StorageHTTP` raises `StorageHTTPStatusException` → [STORAGE.md](STORAGE.md#backend-specifics), and every read but `exists` and `get_metadata` counts a read error → [STORAGE.md](STORAGE.md#storage-abi); it took them for success, so `exists` answered `True` and `transfer` stored an empty object or the error body. |
-| History write that failed but landed | A history write found in place after a lost S3 response or a failed `fs` directory fsync succeeds with a warning in the `txstore.history` log instead of raising, so a rerun no longer drops or records one transaction more. To act on a failed fsync, watch that log for `Directory fsync failed` → [STORAGE.md](STORAGE.md#failure-semantics). |
-| S3 history and lock reads | A TLS failure while the body is read no longer escapes as a `urllib3` error: the history read raises `StorageException` → [STORAGE.md](STORAGE.md#backend-primitives), and the lock acquire retries → [STORAGE.md](STORAGE.md#locking). |
-| S3 5xx with a not-found code | A read raises `StorageException` instead of taking the object for missing; a history read that did so let the next commit replace the whole history. Code that catches `StorageNotFoundException` no longer sees such an answer → [STORAGE.md](STORAGE.md#backend-specifics). |
-| `fs` footmark replaced by a directory | A commit raises `StorageException` before any write when something outside txstore replaced a staged footmark with a directory, or a symlink to one, instead of skipping its change and succeeding. Remove the directory or symlink and run the transaction again; after your own `transaction_commit()`, call `transaction_discard()` first, which a refused `maybe_transaction` block does not need → [STORAGE.md](STORAGE.md#failure-semantics). |
-| `fs` revert over an empty directory | A revert removes a directory that holds no file, only directories, at the path of an object it restores or drops, instead of raising `StorageException`, so walking back no longer stops at the directory a later, reverted write left. One you made with `mkdir` goes too; put a file in it to keep it, which refuses the revert → [STORAGE.md](STORAGE.md#lifecycle). |
-| S3 folder markers | Breaking: a key ending in `/`, such as a console folder marker, or in a `.` or `..` segment names no object for reads, as for writes: `exists` answers `False`, reads and a `copy` source raise `StorageNotFoundException`, and `list` and `list_sizes` leave it out. The key stays in the bucket; to use data stored under one, rename it with an S3 client → [STORAGE.md](STORAGE.md#storage-abi). |
+| `Storage.list_sizes()` | New: the size in bytes of every object `list()` names. Breaking: the method is abstract, so a `Storage` subclass that extends no shipped backend must define it → [STORAGE.md](STORAGE.md#storage-abi). |
+| `StorageHTTPStatusException` | New: a `StorageException` that `StorageHTTP` raises for an error status other than 404, with the code in `status` → [STORAGE.md](STORAGE.md#backend-specifics). |
+| HTTP 1xx and 600+ answers | `StorageHTTP` raises `StorageHTTPStatusException` instead of taking them for success → [STORAGE.md](STORAGE.md#backend-specifics). |
+| History write that failed but landed | Succeeds with a warning in the `txstore.history` log instead of raising, so a rerun no longer drops or records one transaction more. To act on a failed `fs` fsync, watch that log for `Directory fsync failed` → [STORAGE.md](STORAGE.md#failure-semantics). |
+| S3 history and lock reads | A TLS failure while the body is read no longer escapes as a `urllib3` error: a history read raises `StorageException` → [STORAGE.md](STORAGE.md#backend-primitives), and the lock acquire retries → [STORAGE.md](STORAGE.md#locking). |
+| S3 5xx with a not-found code | A read raises `StorageException`, not `StorageNotFoundException`. A history read that took it for a missing file let the next commit replace the whole history → [STORAGE.md](STORAGE.md#backend-specifics). |
+| `fs` footmark replaced by a directory | A commit raises `StorageException` before any write instead of skipping the change. Remove the directory, or the symlink to one, and run the transaction again; after your own `transaction_commit()`, call `transaction_discard()` first → [STORAGE.md](STORAGE.md#lifecycle). |
+| `fs` revert over an empty directory | A revert removes a directory that holds nothing but directories at the path of an object it restores or drops, one you made with `mkdir` included, instead of raising `StorageException` → [STORAGE.md](STORAGE.md#lifecycle). |
+| S3 folder markers | Breaking: a key ending in `/`, or in a `.` or `..` segment, names no object: `exists` answers `False`, reads and a `copy` source raise `StorageNotFoundException`, and listings omit it. To use data stored under one, rename the key with an S3 client → [STORAGE.md](STORAGE.md#storage-abi). |
 
 ## 0.1.8 - 2026-12-28
 

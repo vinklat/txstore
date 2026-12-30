@@ -29,8 +29,9 @@ With no other writer running, note the last record in the history before `revert
 succeeds with a warning in the `txstore.history` log. On the filesystem, a warning that names
 `Directory fsync failed` means a power loss can still restore the old history →
 [STORAGE.md](../../STORAGE.md#failure-semantics). The write can still raise although it landed, when
-the read back fails too. On S3 it can also land after it raised, even after your check, and a rerun
-would then drop one transaction more: wait, then load the history again just before the rerun. That
+the read back fails too. On S3 it can also land after it raised, even after your check: a rerun
+would then drop one transaction more, and any history written since, by you or another writer, is
+replaced. Wait before you rerun or write again, and load the history again just before a rerun. That
 narrows the risk but does not remove it → [ROADMAP.md](../../ROADMAP.md#known-deviations). The id
 alone is not enough, since the next writer reuses a dropped id.
 

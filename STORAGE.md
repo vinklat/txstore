@@ -331,7 +331,7 @@ each list every key under the root, so a recorded write costs O(root size) under
 | `fs` directory that cannot be opened for its fsync, such as one without read permission | Raised before the rename, with the destination unchanged. A copy into it → `StorageException`; a history write is handled as a failed history write, below. |
 | `fs` directory fsync failure on a copy | → `StorageException` with the copy in place. |
 | `fs` directory fsync failure on a new staging copy | → `StorageException` with the copy removed → [Lifecycle](#lifecycle). |
-| `fs` directory fsync failure on a history write | The write is in place and handled as a failed history write, below. |
+| `fs` directory fsync failure on a history write | The write is in place and handled as a failed history write, below; the warning, in the `txstore.history` log, contains `Directory fsync failed`. |
 | `fs` directory fsync unsupported by the filesystem | Ignored; the write succeeds. |
 | Failed history write | `save` reads the file back once, after the `fs` failures above too. |
 | Failed history write found in place | The file holds exactly what was written, as after a lost S3 response or when the records did not change: `save` succeeds and logs a warning. |

@@ -718,6 +718,8 @@ def _link_to_an_empty_directory(path: Path) -> None:
     path.symlink_to("real", target_is_directory=True)
 
 
+_REVERT_REFUSAL = r"that is a directory: d \(it holds a file, hidden ones count, or is a symlink\)"
+
 _LEFT_BEHIND: dict[str, Callable[[Path], object]] = {
     "dotfile": lambda path: path.write_bytes(b"mine"),
     "footmark": lambda path: path.with_name(
@@ -744,7 +746,7 @@ def test_revert_refuses_a_directory_that_lists_no_object_but_is_not_empty(
     records = history.load()
     tree = sorted(Path(storage.base_dir).rglob("*"))
 
-    with pytest.raises(StorageException, match="that is a directory: d"):
+    with pytest.raises(StorageException, match=_REVERT_REFUSAL):
         history.revert_last()
 
     assert sorted(Path(storage.base_dir).rglob("*")) == tree
@@ -784,7 +786,7 @@ def test_revert_refuses_a_link_to_an_empty_directory(storage: StorageFS) -> None
     link.symlink_to("real", target_is_directory=True)
     footmarks = storage.hidden_objects()
 
-    with pytest.raises(StorageException, match="that is a directory: d"):
+    with pytest.raises(StorageException, match=_REVERT_REFUSAL):
         storage.transaction_revert(model)
 
     assert link.is_symlink()

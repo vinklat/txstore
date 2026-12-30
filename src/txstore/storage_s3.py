@@ -487,7 +487,7 @@ class StorageS3(FootmarkMixin, Storage):
         other read does → [STORAGE.md](STORAGE.md#s3-acl-rules).
 
         Raises:
-            StorageNotFoundException: If `path` is missing or the root `""`.
+            StorageNotFoundException: If `path` is missing or names no object.
             StorageException: If the grant is missing, the probe fails, or `path` is marked for
                 deletion in the active transaction.
         """
@@ -550,7 +550,7 @@ class StorageS3(FootmarkMixin, Storage):
             return self._s3_client.object_get_metadata(self.bucket, full_key)
 
     def exists(self, path: str) -> bool:
-        """Return True iff `path` exists in the bucket; the root ``""`` names no object → False.
+        """Return True iff `path` names an object in the bucket; a folder marker is none.
 
         → [STORAGE.md](STORAGE.md#storage-abi).
         """

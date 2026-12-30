@@ -62,6 +62,11 @@ size cannot be read for another reason, such as a directory you may not enter, t
   is placed under the prefix. A trailing slash on the prefix is ignored, so `.../releases/stable/`
   and `.../releases/stable` reach the same keys, and an empty segment (`//`) is refused →
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
+- A key ending in `/`, such as the folder marker a web console creates, or in `/.` or `/..` is not
+  an object: `list()` leaves it out, `exists()` answers `False`, and reading it raises
+  `StorageNotFoundException` → [STORAGE.md](../../STORAGE.md#storage-abi). Writing, moving, or
+  deleting it raises `StorageException`, so remove or rename it with an S3 client →
+  [VALIDATION.md](../../VALIDATION.md#filename-safety).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
   `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
   `copy` and `move` reuse the ACL the source was written with in that transaction, unless a failed
@@ -158,7 +163,7 @@ size cannot be read for another reason, such as a directory you may not enter, t
 | -- | -- |
 | `StorageException` | Empty URL, HTTP or S3 URL without a host, missing S3 credentials, or any backend failure. |
 | `StorageException` (AWS or CA settings) | AWS settings botocore rejects, at S3 construction; with `verify_ssl` true, an empty or whitespace-only CA bundle setting that wins the lookup, also at S3 construction, or a CA bundle path that does not resolve, at the request that reads it → [STORAGE.md](../../STORAGE.md#construction). |
-| `StorageNotFoundException` | A read or `delete` of a missing object, or a missing `copy` or `move` source; on HTTP, a read answered 404. `exists()` answers `False` instead. A `StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi). |
+| `StorageNotFoundException` | A read or `delete` of a missing object, or a missing `copy` or `move` source; on HTTP, a read answered 404. `exists()` answers `False` instead. It is a `StorageException` → [STORAGE.md](../../STORAGE.md#storage-abi). Deleting or moving the root `""` or an S3 folder marker, or moving a directory on the filesystem, raises plain `StorageException` → [VALIDATION.md](../../VALIDATION.md#filename-safety). |
 | `StorageHTTPStatusException` | On HTTP, the server answers an error status other than 404; `exists()` raises it too. Read `status` to tell a refusal (403, 410) from a failure worth a retry (429, 5xx); a `StorageException` → [STORAGE.md](../../STORAGE.md#backend-specifics). |
 | `StorageException` (HTTP, may pass) | A timeout or a failed connection → [EXCEPTIONS.md](../../EXCEPTIONS.md#rules), or a body cut off part-way → [STORAGE.md](../../STORAGE.md#storage-abi). It has no `status` and is often worth a retry. |
 | `StorageException` (HTTP, needs a fix) | A refused redirect → [VALIDATION.md](../../VALIDATION.md#http-redirects), a rejected key → [VALIDATION.md](../../VALIDATION.md#http-url-join-safety), or a TLS failure → [EXCEPTIONS.md](../../EXCEPTIONS.md#rules). It has no `status` either; `SSLError` in the message usually means a bad certificate or an invalid CA bundle file → [CONFIG.md](../../CONFIG.md#tls-trust). |

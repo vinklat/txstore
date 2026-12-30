@@ -30,6 +30,7 @@ abstract class FootmarkMixin {
   -- primitives with defaults --
   # _obj_is_object / _obj_is_container / _obj_same / _obj_rename / _obj_prepare_parent
   # _obj_checked_footmark / _obj_reclaim_delete_many / _obj_check_reserved / _obj_check_transfer
+  # _obj_names_object
 }
 
 class ReclaimMixin {

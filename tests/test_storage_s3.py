@@ -45,6 +45,7 @@ from txstore import (
     ObjectOperation,
     StorageException,
     StorageNotFoundException,
+    StorageNull,
     StorageS3,
     StorageTooLargeException,
     StorageType,
@@ -364,31 +365,56 @@ def test_storage_s3_exists_false_for_missing(storage: StorageS3) -> None:
 
 @pytest.mark.parametrize("prefix", [None, "a"], ids=["unprefixed", "prefixed"])
 @pytest.mark.parametrize("in_transaction", [False, True], ids=["plain", "transaction"])
+@pytest.mark.parametrize("path", ["", "pool/", "pool//", "pool/.", "pool/.."])
 @pytest.mark.parametrize(
     "call",
     [
-        pytest.param(lambda s: s.get(""), id="get"),
-        pytest.param(lambda s: s.get_stream(""), id="get_stream"),
-        pytest.param(lambda s: s.get_metadata(""), id="get_metadata"),
-        pytest.param(lambda s: s.verify_public(""), id="verify_public"),
-        pytest.param(lambda s: s.copy("", "dst"), id="copy"),
+        pytest.param(lambda s, path: s.get(path), id="get"),
+        pytest.param(lambda s, path: s.get_stream(path), id="get_stream"),
+        pytest.param(lambda s, path: s.get_metadata(path), id="get_metadata"),
+        pytest.param(lambda s, path: s.get_digests(path), id="get_digests"),
+        pytest.param(lambda s, path: s.verify_public(path), id="verify_public"),
+        pytest.param(lambda s, path: s.copy(path, "dst"), id="copy"),
+        pytest.param(lambda s, path: s.transfer(path, StorageNull(), "dst"), id="transfer"),
     ],
 )
-def test_storage_s3_the_root_names_no_object_beside_a_folder_marker(
+def test_storage_s3_a_folder_marker_names_no_object(
     moto_server: str,
     prefix: str | None,
     in_transaction: bool,
-    call: Callable[[StorageS3], object],
+    path: str,
+    call: Callable[[StorageS3, str], object],
 ) -> None:
-    """Reads agree with `exists`, even where a `<prefix>/` key would answer → STORAGE.md."""
+    """Reads agree with `exists`, even where a marker key would answer → STORAGE.md."""
     with s3_bucket(moto_server, prefix=prefix) as storage:
-        if prefix is not None:
-            storage._s3_client.object_put(storage.bucket, f"{prefix}/", b"MARKER")
+        if marker := storage._obj_full(path):
+            storage._s3_client.object_put(storage.bucket, marker, b"MARKER")
         if in_transaction:
             storage.transaction_begin()
-        assert not storage.exists("")
-        with pytest.raises(StorageNotFoundException):
-            call(storage)
+        assert not storage.exists(path)
+        with pytest.raises(StorageNotFoundException, match="names no object"):
+            call(storage, path)
+
+
+@pytest.mark.parametrize("prefix", [None, "a"], ids=["unprefixed", "prefixed"])
+def test_storage_s3_listings_leave_out_folder_markers(moto_server: str, prefix: str | None) -> None:
+    """Every listed path reads, and a commit leaves the markers alone → STORAGE.md#storage-abi."""
+    with s3_bucket(moto_server, prefix=prefix) as storage:
+        storage.put("pool/x", b"x")
+        markers = {key for path in ("", "pool/", "pool//") if (key := storage._obj_full(path))}
+        for key in markers:
+            storage._s3_client.object_put(storage.bucket, key, b"MARKER")
+        assert storage.list() == ["pool/x"]
+        assert storage.list_sizes() == {"pool/x": 1}
+
+        storage.transaction_begin()
+        storage.put("pool/y", b"yy")
+        assert storage.list_sizes() == {"pool/x": 1, "pool/y": 2}
+        assert {path: len(storage.get(path)) for path in storage.list()} == storage.list_sizes()
+        storage.transaction_commit()
+
+        assert sorted(storage.list()) == ["pool/x", "pool/y"]
+        assert markers <= {key for key, _ in storage._s3_client.bucket_list(storage.bucket)}
 
 
 def test_storage_s3_get_missing_raises(storage: StorageS3) -> None:

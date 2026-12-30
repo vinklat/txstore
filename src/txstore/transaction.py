@@ -447,21 +447,30 @@ class FootmarkMixin(ReclaimMixin, ABC):
         """
         raise NotImplementedError
 
+    def _obj_names_object(self, rel: str) -> bool:
+        """Return True iff `rel` can name an object; lexical, so it sends no request.
+
+        A last segment that is empty, `.`, or `..` names a prefix or directory, even where a key
+        of that name is stored, as an S3 folder marker is
+        → [VALIDATION.md](VALIDATION.md#filename-safety). `StorageFS` resolves such a path, so
+        there only the root `""` names none.
+        """
+        return rel.rpartition("/")[2] not in ("", ".", "..")
+
     def _obj_check_reserved(self, rel: str) -> None:
         """Refuse a mutation of `rel` when it names a reserved object or no object at all.
 
-        A last segment that is empty, `.`, or `..` names a prefix or directory, not an object:
-        its footmark has no original, so a staged change could never commit
+        The footmark of a path that names no object → `_obj_names_object` has no original, so a
+        staged change could never commit
         → [VALIDATION.md](VALIDATION.md#filename-safety). `StorageFS` replaces this check with
         resolution: `pool/`, `pool/.`, and `pool/x/..` name the object `pool`, and a path that
         resolves to the root or outside it is refused.
 
         Raises:
-            StorageException: If `rel` names a reserved object, or its last segment is empty,
-                `.`, or `..`.
+            StorageException: If `rel` names a reserved object or no object.
         """
         check_reserved_path(rel)
-        if rel.rpartition("/")[2] in ("", ".", ".."):
+        if not self._obj_names_object(rel):
             raise StorageException(f"Refusing to write a path that names no object: {rel!r}")
 
     # ------------------------------------------------------------------ #
@@ -534,12 +543,11 @@ class FootmarkMixin(ReclaimMixin, ABC):
             detects the redirect by comparing with `_obj_full(rel)`.
 
         Raises:
-            StorageNotFoundException: If `rel` is the root `""`, which names no object on any
-                backend → [STORAGE.md](STORAGE.md#storage-abi).
+            StorageNotFoundException: If `rel` names no object → `_obj_names_object`.
             StorageException: If `rel` is marked for deletion in the active transaction.
         """
-        if rel == "":
-            raise StorageNotFoundException("The storage root names no object")
+        if not self._obj_names_object(rel):
+            raise StorageNotFoundException(f"Path names no object: {rel!r}")
         full = self._obj_full(rel)
         if not self.in_transaction():
             return full
@@ -565,8 +573,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         return full
 
     def _overlay_exists(self, rel: str) -> bool:
-        """Return True iff `rel` exists, as the active transaction sees it; the root `""` never."""
-        if rel == "":
+        """Return True iff `rel` names an object that exists, as the active transaction sees it."""
+        if not self._obj_names_object(rel):
             return False
         full = self._obj_full(rel)
         if self.in_transaction():
@@ -591,13 +599,14 @@ class FootmarkMixin(ReclaimMixin, ABC):
     def _overlay_view(self, listing: Iterable[str]) -> dict[str, str]:
         """Map each object the active transaction sees to the listed path that holds its bytes.
 
-        That is its staged PUT footmark, else the object itself.
+        That is its staged PUT footmark, else the object itself. A listed key that names no
+        object, such as an S3 folder marker, is left out, since every read refuses it.
 
         Args:
             listing: Every relative path; required, so no caller lists a second time unnoticed.
         """
         cat = self._categorize(self._active.footmarks if self._active else None, listing)
-        view = {rel: rel for rel in cat.objects}
+        view = {rel: rel for rel in cat.objects if self._obj_names_object(rel)}
         # A staged hidden original stays unlisted, as after commit; a DELETE marker wins over a
         # PUT footmark, as in `_overlay_exists`.
         view.update((rel, put) for put, rel in cat.put.items() if not _is_hidden(rel))

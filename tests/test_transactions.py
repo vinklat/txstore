@@ -806,6 +806,26 @@ def test_mutation_of_a_path_naming_no_object_is_refused(
 
 
 @pytest.mark.parametrize("in_transaction", [False, True], ids=["direct", "staged"])
+@pytest.mark.parametrize("target", ["", "pool/", "pool/.", "pool/..", ".", ".."])
+def test_a_stored_key_naming_no_object_is_neither_read_nor_listed(
+    target: str, in_transaction: bool
+) -> None:
+    """A backend that does not resolve paths gets the rule from the mixin → STORAGE.md."""
+    storage = MemoryTxnStorage()
+    storage.put("pool/x", b"orig")
+    storage.root.data[target] = b"marker"
+    if in_transaction:
+        storage.transaction_begin()
+
+    assert storage.list() == ["pool/x"]
+    assert storage.list_sizes() == {"pool/x": 4}
+    assert not storage.exists(target)
+    with pytest.raises(StorageNotFoundException, match="names no object"):
+        storage.get(target)
+    assert storage.metrics.read_errors_total == 1
+
+
+@pytest.mark.parametrize("in_transaction", [False, True], ids=["direct", "staged"])
 @pytest.mark.parametrize("target", ["pool/", "pool/.", "pool/x/.."])
 def test_storage_fs_resolves_a_trailing_dot_or_slash_to_the_object(
     tmp_path: Path, target: str, in_transaction: bool
@@ -815,6 +835,8 @@ def test_storage_fs_resolves_a_trailing_dot_or_slash_to_the_object(
     if in_transaction:
         storage.transaction_begin()
     storage.put(target, b"x")
+    assert storage.exists(target)
+    assert storage.get(target) == b"x"
     if in_transaction:
         storage.transaction_commit()
     assert storage.list() == ["pool"]

@@ -32,7 +32,9 @@ Every backend implements the abstract methods; `put` is shared over `put_stream`
 | `seek`, `tell`, or `fileno` on a non-`fs` stream | → `io.UnsupportedOperation`, as on an unseekable `io` stream. |
 | `get_stream` iteration | Yields lines, as any binary `io` stream does; read a binary body in chunks with `read(n)`. |
 | `exists(path)` | Object existence probe; backend errors other than "not found" → `StorageException`; directory answers → [Backend specifics](#backend-specifics). |
-| Path that names no object on a transactional backend | The root `""`, and off `fs` the paths of the Object name row → [VALIDATION.md](VALIDATION.md#filename-safety), whether or not such a key is stored: `exists` → `False`; `get`, `get_stream`, `get_metadata`, a `copy` source, and `verify_public` → `StorageNotFoundException`; a mutator, a `move` source included, → `StorageException`. |
+| Path that names no object on a transactional backend | The root `""`, and off `fs` the paths of the Object name row → [VALIDATION.md](VALIDATION.md#filename-safety), whether or not such a key is stored. |
+| Reading a path that names no object | `exists` → `False`; `get`, `get_stream`, `get_metadata`, a `copy` source, and `verify_public` → `StorageNotFoundException`. |
+| Changing a path that names no object | Any mutator, a `move` source included → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `get_metadata(path)` | Backend metadata dict (FS xattrs, S3 user metadata; HTTP: `http_status_code` plus `Content-Type`, `Content-Length`, `Content-Encoding`, `Last-Modified`, `ETag`, `Cache-Control` when sent). |
 | `get_metadata` failures | Missing object → `StorageNotFoundException`. On `fs`, a filesystem without xattr support yields `{}`; any other xattr failure → `StorageException`. |
 | `get_metadata` on `fs` | An xattr whose name or value is not UTF-8, set outside txstore, is left out. |
@@ -95,7 +97,7 @@ mixins in `txstore/_capabilities.py` provide the stubs.
 | `fs` non-file metadata | `add_metadata`, `delete_metadata`, or `delete_metadata_fields` on a directory, FIFO, or device → `StorageException`, as for a missing object; its xattrs stay unchanged. |
 | `fs` `format()` | → `StorageException`; remove the directory out of band. |
 | `s3` `exists` | Checks the exact key; a path that names no object → [Storage ABI](#storage-abi). |
-| `s3` folder markers | A key ending in `/`, as a console creates for a folder, names no object, whatever it holds: no read or listing shows it, and no txstore call but `format()` and `delete_bucket()` removes it. |
+| `s3` folder markers | The key ending in `/` that a console creates for a folder is a path that names no object → [Storage ABI](#storage-abi); only `format()` and `delete_bucket()` remove it. |
 | `s3` missing object | Only a 4xx not-found answer. A 5xx → `StorageException`, whatever its error code: it never reads as a missing object, an `exists` of `False`, or an empty history. |
 | `s3` listings | Listings, and so `list`, `list_sizes`, and reclamation, see only keys under `<prefix>/`. |
 | `s3` directories | `mkdir` and `rmdir` are no-ops. |
@@ -287,7 +289,7 @@ cannot be constructed:
 | `_obj_put_reserved(rel, data) -> None` | Write a reserved root object outside the overlay → [Files](#files). A write that raises may have landed; read back and FS fsync → [Failure semantics](#failure-semantics). |
 | `_obj_put_reserved` caller | `TransactionHistory.save` alone, which every append, revert, pop, and prune rewrite goes through. |
 | `_obj_put_reserved` access | The backend picks it: S3 → [S3 ACL rules](#s3-acl-rules), FS → [VALIDATION.md](VALIDATION.md#filename-safety). |
-| `_obj_names_object(rel) -> bool` | `rel` can name an object → [VALIDATION.md](VALIDATION.md#filename-safety); lexical, no request. Reads, `exists`, listings, and `_obj_check_reserved` ask it. Defaults to the last-segment rule; FS, which resolves paths, refuses only the root `""`. |
+| `_obj_names_object(rel) -> bool` | `rel` can name an object → [VALIDATION.md](VALIDATION.md#filename-safety); lexical, no request. Reads, `exists`, listings, and the default `_obj_check_reserved` ask it. Defaults to the last-segment rule; FS, which resolves paths, refuses only the root `""`. |
 | `_obj_check_reserved(rel) -> None` | The reserved-path guard → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to the lexical reserved-name check and `_obj_names_object`; FS replaces the object-name check with the resolved-path checks. |
 | `_obj_check_reserved` confinement | It is the only root-confinement check commit and revert apply to a footmark's original, so an override in a backend that resolves paths refuses the root and every path resolving outside it. |
 | `_obj_check_reserved` callers | `_stage_write`, `_stage_delete`, `_metadata_target`, `_copy_object`, `_move_object`, and commit and revert through `_checked_full` call it; a backend calls it for any mutator that bypasses them (FS `mkdir`, `rmdir`); guarded operations → [VALIDATION.md](VALIDATION.md#filename-safety). |

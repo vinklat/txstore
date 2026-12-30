@@ -263,7 +263,7 @@ cannot be constructed:
 | `_obj_full(rel) -> str` | Relative path → backend full path or key. |
 | `_obj_iter_rel_all() -> Iterable[str]` | Every relative path, regular and hidden alike; a failed listing → `StorageException`, never a partial result. FS directories → [Failure semantics](#failure-semantics). |
 | `_obj_exists(full) -> bool` | "Not found" → `False`; any other backend error → `StorageException`. |
-| `_obj_exists` callers | Footmark probes, except commit's for a staged footmark its listing lacks, and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
+| `_obj_exists` callers | Footmark probes other than those `_obj_is_object` makes, and the write backup, so the first backup of a container → `StorageException` at staging. Refusal of a write onto a directory → [VALIDATION.md](VALIDATION.md#filename-safety). |
 | `_obj_is_object(full) -> bool` | As `_obj_exists`, for an original read, deleted, or metadata-changed as an object, and for a staged footmark the commit listing lacks. Defaults to `_obj_exists`; `fs` → [Backend specifics](#backend-specifics). |
 | `_obj_is_container(full) -> bool` | `full` is a directory; `_checked_full` refuses such an original on commit and revert → [VALIDATION.md](VALIDATION.md#filename-safety). Defaults to `False`, which S3 keeps, sending no request; on FS, errors as `_obj_exists`. |
 | `_obj_same(full_a, full_b) -> bool` | Distinct keys name one stored object (an alias or a hard link); a missing one → `False`. Defaults to `False`; FS uses `os.path.samefile`. |

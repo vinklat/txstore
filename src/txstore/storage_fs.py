@@ -226,9 +226,14 @@ class StorageFS(FootmarkMixin, Storage):
         return os.path.join(self._obj_full(os.path.dirname(rel)), os.path.basename(rel))
 
     def _empty_dirs(self, rel: str) -> builtins.list[str] | None:
-        """`empty_tree` of the directory at `rel`; None also for a symlink to a directory."""
+        """`empty_tree` of the directory at `rel`; None also for a symlink to a directory.
+
+        Raises:
+            OSError: If the path or a directory below it cannot be inspected.
+        """
         path = self._leaf_full(rel)
-        return None if os.path.islink(path) else empty_tree(path)
+        # Not `os.path.islink`, which takes a failed lstat for "no symlink".
+        return None if stat.S_ISLNK(os.lstat(path).st_mode) else empty_tree(path)
 
     def _obj_is_empty_container(self, rel: str) -> bool:
         """Return True iff the directory at `rel` is no symlink and its tree holds no file."""

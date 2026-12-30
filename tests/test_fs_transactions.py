@@ -1097,6 +1097,37 @@ def test_a_stat_error_at_the_removal_fails_the_revert_before_any_change(
     assert storage.get("d") == b"file"
 
 
+def test_a_failing_symlink_check_at_an_original_keeps_the_target(storage: StorageFS) -> None:
+    """Taking the error for "no symlink" would remove the empty directories in the target."""
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.new", b"created")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("real/empty")
+    link = Path(storage.base_dir, "d")
+    link.symlink_to("real", target_is_directory=True)
+    footmarks = storage.hidden_objects()
+    real_lstat = os.lstat
+
+    def failing_lstat(path: Any, **kwargs: Any) -> os.stat_result:
+        if path == str(link):
+            raise OSError(errno.EIO, "io")
+        return real_lstat(path, **kwargs)
+
+    with (
+        patch("os.lstat", side_effect=failing_lstat),
+        pytest.raises(StorageException, match="Failed to check d: .*io") as excinfo,
+    ):
+        storage.transaction_revert(model)
+
+    assert isinstance(excinfo.value.__cause__, OSError)
+    assert link.is_symlink()
+    assert Path(storage.base_dir, "real/empty").is_dir()
+    assert storage.get("a.new") == b"created"
+    assert storage.hidden_objects() == footmarks
+
+
 def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:
     storage.put("a.deb", b"orig")
     storage.transaction_begin()

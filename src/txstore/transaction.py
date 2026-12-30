@@ -1162,7 +1162,7 @@ class FootmarkMixin(ReclaimMixin, ABC):
         created = [full for full in puts if full not in restored]
 
         # 1. Remove the empty directory a later, reverted write left at an original, which would
-        # block the walk back here. The call fails rather than remove a file written meanwhile.
+        # block the walk back here. The call fails rather than remove a file written into it.
         for original in sorted({*cat.put.values(), *cat.backup.values()}):
             self._wrap(
                 f"Failed to remove the empty directory at {original}",

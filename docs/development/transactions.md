@@ -92,8 +92,8 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   it the same way with nothing changed.
 - On FS, a directory at an original passes that check when `_obj_is_empty_container` finds nothing
   but directories in it, as a later, reverted write leaves. `_obj_remove_empty_container` then
-  removes each one before the first other write, with `rmdir` alone, so a file written meanwhile
-  fails the revert instead of being lost. Commit still refuses any directory →
+  removes each one before the first other write, with `rmdir` alone, so a file written into it
+  meanwhile fails the revert instead of being lost. Commit still refuses any directory →
   [STORAGE.md](../../STORAGE.md#lifecycle).
 - Revert only copies from its BACKUP footmarks, so only those pass `_obj_checked_footmark` up front;
   a PUT footmark is never read, only deleted in the logged best-effort cleanup, where the same check

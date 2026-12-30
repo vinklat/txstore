@@ -144,9 +144,10 @@ While a raw transaction is active, these steps fail: see [Try again](#try-again)
    Once they are saved, delete those under `d/` one by one, with
    `storage.delete("d/.child.<token>")`. Keep those of a raw transaction you may still revert.
 
-2. If `d` holds an object and you need the path `d` itself, as a revert does, move the object out
-   first, outside a transaction, to a free path outside `kept/`, since `move` replaces what is
-   there: `storage.move("d/child", "moved/child")`.
+2. Remove any symlink inside `d` outside txstore first: `storage.move` would move its target away
+   and leave the link. Then, if `d` holds an object and you need the path `d` itself, as a revert
+   does, move the object out, outside a transaction, to a free path outside `kept/`, since `move`
+   replaces what is there: `storage.move("d/child", "moved/child")`.
 
 3. Before a revert, skip this step: the revert removes an empty `d` itself. Otherwise, remove the
    directory outside txstore, only if it is empty:

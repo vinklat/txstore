@@ -1129,7 +1129,8 @@ class FootmarkMixin(ReclaimMixin, ABC):
         if self._wrap(message, self._obj_is_container, full) and not (
             allow_empty and self._wrap(message, self._obj_is_empty_container, original)
         ):
-            # `list` shows neither a hidden file nor a symlink, so the refusal names them.
+            # `list` shows neither a hidden file nor a symlink to a directory, so the refusal
+            # names them.
             hint = " (it holds a file, hidden ones count, or is a symlink)" if allow_empty else ""
             raise StorageException(
                 f"Refusing to commit or revert a path that is a directory: {original}{hint}"

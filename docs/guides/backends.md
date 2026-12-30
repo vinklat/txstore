@@ -62,6 +62,9 @@ size cannot be read for another reason, such as a directory you may not enter, t
   is placed under the prefix. A trailing slash on the prefix is ignored, so `.../releases/stable/`
   and `.../releases/stable` reach the same keys, and an empty segment (`//`) is refused →
   [VALIDATION.md](../../VALIDATION.md#s3-url-path-split).
+- A key ending in `/`, such as the folder marker a web console creates, is not an object: `list()`
+  leaves it out, `exists()` answers `False`, and reading it raises `StorageNotFoundException` →
+  [STORAGE.md](../../STORAGE.md#backend-specifics).
 - `put`, `put_stream`, and `transfer` apply `s3_default_acl` unless the call passes `acl=`;
   `add_metadata` keeps the object's group canned ACL unless it passes one. Inside a transaction,
   `copy` and `move` reuse the ACL the source was written with in that transaction, unless a failed

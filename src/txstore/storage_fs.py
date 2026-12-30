@@ -290,6 +290,13 @@ class StorageFS(FootmarkMixin, Storage):
         """Create an empty marker file at `full`, refusing a link, FIFO, or device there."""
         os.close(regular_opener(full, os.O_WRONLY | os.O_CREAT))
 
+    def _obj_names_object(self, rel: str) -> bool:
+        """Return False only for the root `""`: `pool/` resolves to the object `pool`.
+
+        → [VALIDATION.md](VALIDATION.md#filename-safety).
+        """
+        return rel != ""
+
     def _obj_check_reserved(self, rel: str) -> None:
         """Refuse a mutation of a reserved object or of the root, also through a symlink.
 

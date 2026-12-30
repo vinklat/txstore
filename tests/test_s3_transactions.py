@@ -29,6 +29,7 @@ from helpers.s3 import (
     tag_write_failures,
 )
 from helpers.storage import (
+    HISTORY_FILENAME,
     abandon_transaction,
     commit_transaction,
     footmarks_of,
@@ -46,6 +47,7 @@ from txstore import (
     StorageS3,
     Timestamp,
     TransactionHistory,
+    TransactionModel,
     maybe_transaction,
 )
 
@@ -899,6 +901,103 @@ def test_a_root_locked_by_this_thread_is_refused_at_once_on_s3(
 
     assert [m.id for m in TransactionHistory(storage).load()] == [1]
     assert ".transactions.lock" not in _raw_keys(storage)
+
+
+def test_a_5xx_with_a_not_found_code_never_reads_as_an_empty_history(storage: StorageS3) -> None:
+    """Taken for a missing file, it would let the commit replace every record with its own."""
+    for body in (b"v1", b"v2"):
+        with maybe_transaction(storage):
+            storage.put("a.deb", body)
+    client = storage._s3_client._client
+    real_get = client.get_object
+
+    def get(**kwargs: Any) -> Any:
+        if kwargs["Key"] == storage._obj_full(HISTORY_FILENAME):
+            raise client_error("NoSuchKey", 503, "GetObject")
+        return real_get(**kwargs)
+
+    with (
+        patch.object(client, "get_object", side_effect=get),
+        pytest.raises(StorageException, match="Error reading S3 object"),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"v3")  # pragma: no cover - the history read fails first
+
+    assert storage.get("a.deb") == b"v2"
+    assert [m.id for m in TransactionHistory(storage).load()] == [1, 2]
+
+
+def _history_write_response_lost(
+    storage: StorageS3, error: Exception
+) -> AbstractContextManager[Any]:
+    """Store every history write, then raise *error*; lock and object writes pass through."""
+    client = storage._s3_client._client
+    real_put = client.put_object
+
+    def put(**kwargs: Any) -> Any:
+        resp = real_put(**kwargs)
+        if kwargs["Key"] == storage._obj_full(HISTORY_FILENAME):
+            raise error
+        return resp
+
+    return patch.object(client, "put_object", side_effect=put)
+
+
+_LOST_RESPONSES = [
+    pytest.param(EndpointConnectionError(endpoint_url="https://s3.invalid"), id="transport"),
+    pytest.param(client_error("InternalError", 500, "PutObject"), id="500"),
+]
+
+
+@pytest.mark.parametrize("error", _LOST_RESPONSES)
+def test_a_history_append_whose_response_is_lost_is_recorded_with_a_warning(
+    storage: StorageS3, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    with maybe_transaction(storage):
+        storage.put("a.deb", b"old")
+
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore.history"),
+        _history_write_response_lost(storage, error),
+        maybe_transaction(storage),
+    ):
+        storage.put("a.deb", b"new")
+
+    assert storage.get("a.deb") == b"new"
+    assert [m.id for m in TransactionHistory(storage).load()] == [1, 2]
+    assert "failed but is in place" in caplog.text
+
+
+@pytest.mark.parametrize("error", _LOST_RESPONSES)
+@pytest.mark.parametrize(
+    ("drop", "body"),
+    [
+        pytest.param(TransactionHistory.revert_last, b"v2", id="revert"),
+        pytest.param(TransactionHistory.pop_last, b"v3", id="pop"),
+    ],
+)
+def test_a_drop_whose_history_response_is_lost_returns_the_one_record_it_dropped(
+    storage: StorageS3,
+    caplog: pytest.LogCaptureFixture,
+    drop: Callable[[TransactionHistory], TransactionModel | None],
+    body: bytes,
+    error: Exception,
+) -> None:
+    for version in (b"v1", b"v2", b"v3"):
+        with maybe_transaction(storage):
+            storage.put("a.deb", version)
+    history = TransactionHistory(storage)
+    last = history.load()[-1]
+
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore.history"),
+        _history_write_response_lost(storage, error),
+    ):
+        assert drop(history) == last
+
+    assert storage.get("a.deb") == body
+    assert [m.id for m in history.load()] == [1, 2]
+    assert "failed but is in place" in caplog.text
 
 
 def test_prune_with_orphans_sweeps_residue_on_s3(storage: StorageS3) -> None:

@@ -297,6 +297,24 @@ def history_lock(storage: Storage) -> Iterator[None]:
         yield
 
 
+def _history_landed(storage: FootmarkMixin, payload: bytes) -> bool:
+    """Return True iff the history holds *payload*, read back once after a failed write.
+
+    The payload is the whole file, so equal bytes mean the requested history is stored. A failed
+    read is logged and counts as not landed, so the caller raises the write's own error
+    → [STORAGE.md](STORAGE.md#failure-semantics).
+    """
+    try:
+        return storage._obj_get_reserved(HISTORY_FILENAME) == payload
+    except StorageException as exc:
+        logger.warning(
+            "Cannot tell whether the failed write of %s landed; reading it back failed: %s",
+            HISTORY_FILENAME,
+            exc,
+        )
+        return False
+
+
 class TransactionHistory:
     """Read/write the transaction history array through a Storage instance.
 
@@ -388,6 +406,10 @@ class TransactionHistory:
             model: The TransactionModel returned by transaction_begin.
             records: Pre-loaded history to extend; not modified. When ``None``, loads from
                 storage first. Under ``history_lock`` the begin-time list is safe to reuse.
+
+        Raises:
+            StorageException: If the backend is not transactional, the history cannot be loaded,
+                or the history write fails and is not found in place.
         """
         if records is None:
             records = self.load()
@@ -426,7 +448,10 @@ class TransactionHistory:
             The reverted transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert, or the history is malformed.
+            StorageException: If the backend cannot revert, the history lock cannot be taken, the
+                history cannot be loaded, the revert fails, or the history write fails and is not
+                found in place; the objects are already reverted in that last case
+                → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         return self._drop_last(revert=True)
 
@@ -441,7 +466,9 @@ class TransactionHistory:
             The removed transaction, or None if history is empty.
 
         Raises:
-            StorageException: If the backend records no history, or the history is malformed.
+            StorageException: If the backend records no history, the history lock cannot be taken,
+                the history cannot be loaded, or the history write fails and is not found in place
+                → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         return self._drop_last(revert=False)
 
@@ -452,8 +479,8 @@ class TransactionHistory:
             The dropped transaction, or ``None`` if history was empty.
 
         Raises:
-            StorageException: If the backend cannot revert or records no history, or the history
-                is malformed.
+            StorageException: If the backend cannot revert or records no history, or the lock,
+                load, revert, or history write fails → `revert_last`, `pop_last`.
         """
         storage = self._storage
         if not is_transactional(storage):
@@ -500,8 +527,9 @@ class TransactionHistory:
 
         Raises:
             ValueError: If ``now`` is not a timezone-aware datetime.
-            StorageException: If the backend is not transactional, the history
-                is malformed, or a listing or rewrite fails.
+            StorageException: If the backend is not transactional, the history lock cannot be
+                taken, the history cannot be loaded, a listing fails, or the rewrite fails and is
+                not found in place → [STORAGE.md](STORAGE.md#failure-semantics).
         """
         _check_now(now)
         storage = self._storage
@@ -538,7 +566,7 @@ class TransactionHistory:
             What was removed.
 
         Raises:
-            StorageException: If a rewrite fails.
+            StorageException: If a listing fails, or the rewrite fails and is not found in place.
         """
         plan = _plan_prune(storage, records, retention, now, orphans=False, listing=listing)
         return self._apply_prune(storage, records, plan)
@@ -584,13 +612,16 @@ class TransactionHistory:
         Uses compact JSON (no pretty-print) to keep the rewrite payload small; every write
         replaces the full file. A `TransactionModel` holds only an id ``load()`` accepts, so a
         write never leaves a history it rejects. The file is a reserved object written through
-        `_obj_put_reserved` → [STORAGE.md](STORAGE.md#files).
+        `_obj_put_reserved` → [STORAGE.md](STORAGE.md#files). A failed write found in place, such
+        as one whose response was lost, is logged and succeeds: raising would invite a rerun that
+        drops or records one transaction more → [STORAGE.md](STORAGE.md#failure-semantics).
 
         Args:
             records: The full history to persist.
 
         Raises:
-            StorageException: If the backend is not transactional or the write fails.
+            StorageException: If the backend is not transactional, or the write fails and is not
+                found in place.
         """
         storage = self._storage
         if not is_transactional(storage):
@@ -599,7 +630,12 @@ class TransactionHistory:
             [{"id": m.id, "timestamp": m.timestamp.to_json()} for m in records],
             separators=(",", ":"),
         ).encode("utf-8")
-        storage._obj_put_reserved(HISTORY_FILENAME, payload)
+        try:
+            storage._obj_put_reserved(HISTORY_FILENAME, payload)
+        except StorageException as exc:
+            if not _history_landed(storage, payload):
+                raise
+            logger.warning("Write of %s failed but is in place: %s", HISTORY_FILENAME, exc)
 
 
 @contextmanager

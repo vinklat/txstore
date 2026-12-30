@@ -25,9 +25,15 @@ Revert is latest-only; walk back by calling it repeatedly. On the filesystem, do
 
 With no other writer running, note the last record in the history before `revert_last` or
 `pop_last`. If the call raises, load the history again and rerun only if that same record, `id` and
-`timestamp`, is still the last one. The history write may have landed although it raised, and a
-rerun would then drop one transaction more; the id alone is not enough, since the next writer reuses
-a dropped id → [ROADMAP.md](../../ROADMAP.md#known-deviations).
+`timestamp`, is still the last one. A failed history write is read back, and one found in place
+succeeds with a warning in the `txstore.history` log. On the filesystem, a warning that names
+`Directory fsync failed` means a power loss can still restore the old history →
+[STORAGE.md](../../STORAGE.md#failure-semantics). The write can still raise although it landed, when
+the read back fails too. On S3 it can also land after it raised, even after your check: a rerun
+would then drop one transaction more, and any history written since, by you or another writer, is
+replaced. Wait before you rerun or write again, and load the history again just before a rerun. That
+narrows the risk but does not remove it → [ROADMAP.md](../../ROADMAP.md#known-deviations). The id
+alone is not enough, since the next writer reuses a dropped id.
 
 If another writer may have committed since the note, this check is not enough: the call may have
 dropped that writer's record, which leaves the noted one last again.
@@ -35,7 +41,9 @@ dropped that writer's record, which leaves the noted one last again.
 If the commit or history write of a `maybe_transaction` block raises, some or all of its writes may
 already be applied, recorded or not. Check the history and the objects before a rerun: a `delete`
 that already applied fails, and reverting the rerun restores the objects as the failed run left them
-→ [STORAGE.md](../../STORAGE.md#failure-semantics).
+→ [STORAGE.md](../../STORAGE.md#failure-semantics). On S3, wait before this check too: a history
+write that lands later can record the block twice, or replace the history written since and drop the
+rerun's record → [ROADMAP.md](../../ROADMAP.md#known-deviations).
 
 ## Retention
 
@@ -81,7 +89,7 @@ root (on S3, with the same endpoint spelling) → [STORAGE.md](../../STORAGE.md#
 
 | Error | When |
 | -- | -- |
-| `StorageException` | Malformed history file or record, a failed history write (which may still have landed → [The log](#the-log)), lock failure, a nested lock on the same root, revert on a non-transactional backend. |
+| `StorageException` | Malformed history file or record, a failed history write (which, rarely, may still have landed → [The log](#the-log)), lock failure, a nested lock on the same root, revert on a non-transactional backend. |
 | `StorageException` (unlistable directory) | On the filesystem, a call that lists footmarks meets a directory it cannot list, such as a root-owned `lost+found`; no object changes, but `maybe_transaction` leaves its footmarks to an orphan sweep. Make it readable, or use a subdirectory as the root → [STORAGE.md](../../STORAGE.md#failure-semantics). |
 | `StorageException` (path is a directory) | On the filesystem, reverting a transaction that wrote, moved, or deleted `d`, or changed its metadata, while a directory `d` is there, left by `mkdir("d")`, by a write to `d/child` outside a transaction, by a later one that was reverted or whose block failed, or by another program, which can also leave a symlink to a directory. If a block failed, first [save what exists only once](transactions.md#save-what-exists-only-once). Then [clear the directory](transactions.md#clear-the-directory) and revert again. Do not sweep orphans: that also deletes backups you may need → [STORAGE.md](../../STORAGE.md#lifecycle). |
 | `StorageLockTimeoutException` | The S3 writer lock is not acquired within the acquire timeout; `key` names the lock object → [STORAGE.md](../../STORAGE.md#locking); a `StorageException`. |

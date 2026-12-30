@@ -521,7 +521,9 @@ def test_atomic_replace_ignores_only_an_unsupported_directory_fsync(
     ignored = err != errno.EIO
     with (
         patch("txstore._fs_paths.os.fsync", side_effect=[None, OSError(err, "dir")]),
-        contextlib.nullcontext() if ignored else pytest.raises(OSError, match="dir"),
+        contextlib.nullcontext()
+        if ignored
+        else pytest.raises(OSError, match="Directory fsync failed"),
         atomic_replace(str(dst), durable=True) as f,
     ):
         f.write(b"new")

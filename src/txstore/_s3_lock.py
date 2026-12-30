@@ -394,7 +394,7 @@ def _read_state(lock: _LockObject) -> _LockState | None:
         try:
             raw, etag = lock.client.object_get_with_etag(lock.bucket, lock.key)
         except ClientError as exc:
-            if is_s3_not_found(exc) and not is_s3_server_error(exc):
+            if is_s3_not_found(exc):
                 return None
             raise
     etag = _require_etag(lock, etag)

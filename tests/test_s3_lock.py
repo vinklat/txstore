@@ -30,6 +30,7 @@ from helpers.s3 import (
     s3_storage,
 )
 from helpers.storage import LOCK_FILENAME, put_then_fail
+from urllib3.exceptions import SSLError
 
 from txstore import (
     StorageException,
@@ -212,6 +213,31 @@ def test_s3_lock_transient_read_does_not_count_as_expired(storage: StorageS3) ->
         # Byte-identical: the failed read must not have issued any take-over.
         assert storage.get(LOCK_FILENAME) == before
         assert json.loads(before)["owner"]
+
+
+def test_s3_lock_retries_a_read_whose_body_fails_in_tls(
+    storage: StorageS3, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """botocore passes urllib3's `SSLError` through; it is a failed read, not an escaping error."""
+    monkeypatch.setattr("txstore._s3_lock.LOCK_RETRY_SLEEP_S", 0.0)
+    storage._obj_put_reserved(LOCK_FILENAME, expired_lock_body())
+    client = storage._s3_client._client
+    real_get = client.get_object
+    broken = {"Body": Mock(read=Mock(side_effect=SSLError("bad record mac"))), "ETag": '"e"'}
+    answers = iter([broken])
+
+    def get(**kwargs: Any) -> Any:
+        return next(answers, None) or real_get(**kwargs)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore._s3_lock"),
+        patch.object(client, "get_object", side_effect=get) as reads,
+        history_lock(storage),
+    ):
+        pass
+
+    assert reads.call_count == 2
+    assert "bad record mac" in caplog.text
 
 
 @pytest.mark.parametrize(

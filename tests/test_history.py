@@ -1027,6 +1027,123 @@ def test_save_rejects_a_non_transactional_backend() -> None:
         TransactionHistory(StorageNull()).save([])
 
 
+def test_save_reads_nothing_back_after_a_clean_write(
+    storage: StorageFS, history: TransactionHistory
+) -> None:
+    with patch.object(storage, "_obj_get_reserved") as read:
+        history.save([])
+    read.assert_not_called()
+
+
+def test_save_raises_when_the_history_was_not_replaced(
+    storage: StorageFS, history: TransactionHistory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The write's own error surfaces, and nothing claims the write is in place."""
+    seed_old_and_new(storage)
+    before = history.load()
+
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore.history"),
+        patch.object(storage, "_obj_put_reserved", side_effect=StorageException("refused")),
+        patch.object(storage, "_obj_get_reserved", wraps=storage._obj_get_reserved) as read,
+        pytest.raises(StorageException, match="refused"),
+    ):
+        history.save(before[:-1])
+
+    read.assert_called_once_with(HISTORY_FILENAME)
+    assert history.load() == before
+    assert caplog.text == ""
+
+
+def test_save_raises_the_write_error_when_the_read_back_fails(
+    storage: StorageFS, history: TransactionHistory, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        caplog.at_level(logging.WARNING, logger="txstore.history"),
+        patch.object(storage, "_obj_put_reserved", side_effect=StorageException("write lost")),
+        patch.object(
+            storage, "_obj_get_reserved", side_effect=StorageException("read lost")
+        ) as read,
+        pytest.raises(StorageException, match="write lost"),
+    ):
+        history.save([])
+
+    read.assert_called_once_with(HISTORY_FILENAME)
+    assert "Cannot tell whether the failed write" in caplog.text
+    assert "read lost" in caplog.text
+
+
+def test_save_does_not_swallow_an_interrupt(
+    storage: StorageFS, history: TransactionHistory
+) -> None:
+    with (
+        patch.object(storage, "_obj_put_reserved", side_effect=KeyboardInterrupt),
+        patch.object(storage, "_obj_get_reserved") as read,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        history.save([])
+    read.assert_not_called()
+
+
+def _put_third_version(storage: StorageFS) -> None:
+    with maybe_transaction(storage):
+        storage.put("a/x", b"v3")
+
+
+@pytest.mark.parametrize(
+    ("operation", "body"),
+    [
+        pytest.param(_put_third_version, b"v3", id="append"),
+        pytest.param(lambda s: TransactionHistory(s).revert_last(), b"v1", id="revert"),
+        pytest.param(lambda s: TransactionHistory(s).pop_last(), b"v2", id="pop"),
+        pytest.param(
+            lambda s: TransactionHistory(s).prune(
+                HistoryRetention(keep=1, max_age_days=90), now=_later(400)
+            ),
+            b"v2",
+            id="prune",
+        ),
+    ],
+)
+def test_a_history_write_that_did_not_land_fails_its_caller(
+    storage: StorageFS,
+    history: TransactionHistory,
+    operation: Callable[[StorageFS], object],
+    body: bytes,
+) -> None:
+    """The records stay as they were; a commit or revert has already changed the object."""
+    for version in (b"v1", b"v2"):
+        with maybe_transaction(storage):
+            storage.put("a/x", version)
+    before = history.load()
+
+    with (
+        patch.object(storage, "_obj_put_reserved", side_effect=StorageException("refused")),
+        pytest.raises(StorageException, match="refused"),
+    ):
+        operation(storage)
+
+    assert history.load() == before
+    assert storage.get("a/x") == body
+
+
+def test_prune_whose_rewrite_landed_reports_what_it_removed(storage: StorageFS) -> None:
+    old_model, new_model = seed_old_and_new(storage)
+    history = TransactionHistory(storage)
+    real_put = storage._obj_put_reserved
+
+    def land_then_fail(rel: str, data: bytes) -> None:
+        real_put(rel, data)
+        raise StorageException("response lost")
+
+    with patch.object(storage, "_obj_put_reserved", side_effect=land_then_fail):
+        result = history.prune(HistoryRetention(keep=1, max_age_days=90), now=_later(400))
+
+    assert result.records == [old_model]
+    assert result.footmark_paths
+    assert history.load() == [new_model]
+
+
 def test_prune_sweeps_orphans_left_by_a_crashed_transaction(storage: StorageFS) -> None:
     recorded = commit_transaction(storage, "kept.deb", b"kept")
     history = TransactionHistory(storage)

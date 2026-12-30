@@ -241,10 +241,11 @@ class StorageFS(FootmarkMixin, Storage):
         fails the call instead of being lost.
 
         Raises:
+            StorageException: If the path cannot be checked.
             OSError: If the directory holds a file by now (ENOTEMPTY) or cannot be removed.
         """
         path = self._leaf_full(rel)
-        if not os.path.isdir(path):
+        if not self._obj_is_container(path):
             return
         dirs = self._empty_dirs(rel)
         if dirs is None:

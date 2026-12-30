@@ -191,7 +191,7 @@ written, and `NOOP` keeps the tokens aligned with the wire schema → [Footmarks
 | `transaction_revert(transaction)` | Reverses a committed transaction: drops new objects, restores backups, removes its footmarks. Active transaction → `StorageException`. |
 | Revert cleanup order | Revert and `transaction_forget` remove BACKUP footmarks after every other footmark of their original, and keep one whose sibling resisted, so a revert retried after a crash never takes a restored original for a created one. |
 | Revert without footmarks | A transaction with no footmarks left in storage reverts as a no-op and logs a warning. |
-| Failed revert | A failing restore → `StorageException` with the footmarks kept, so the revert can be retried. |
+| Failed revert | A failing directory removal, delete, or restore → `StorageException` with the footmarks kept, so the revert can be retried; empty directories already removed stay removed. |
 | Refused original on revert | Revert checks the original of every PUT and BACKUP footmark → [VALIDATION.md](VALIDATION.md#filename-safety) before its first write; a refused original → `StorageException` with nothing reverted and the footmarks kept. |
 | Directory original on revert | On `fs`, a directory at the original that holds a file at any depth, footmarks, other dotfiles, and symlinks included, or a symlink to a directory → `StorageException` until it is gone or empty; how one is left behind → [Failure semantics](#failure-semantics). |
 | Empty directory original on revert | On `fs`, a directory at the original that holds nothing but directories is removed with them after every check and before the first other write, one from `mkdir` included. A file written there meanwhile is kept and fails the revert. |

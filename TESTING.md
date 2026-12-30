@@ -71,7 +71,7 @@ not copied here.
 | `fs` `rmdir` through a symlink | The directory it resolves to removed with its objects and dotfiles → [STORAGE.md](STORAGE.md#storage-abi). |
 | `fs` revert after `rmdir` | A revert whose committed footmarks `rmdir` removed restoring the rest, and warning only when none is left → [STORAGE.md](STORAGE.md#lifecycle). |
 | `fs` moved write dropped | A commit refused over a directory at a `move` destination succeeding, with the source deleted, once the destination's write is deleted → [STORAGE.md](STORAGE.md#lifecycle). |
-| Failing directory check | A library error of the check on commit and revert, and of the empty-directory check and removal on revert → `StorageException` chained from it, with nothing changed → [STORAGE.md](STORAGE.md#backend-primitives). |
+| Failing directory check | A library error of the check on commit and revert, and of the empty-directory check and removal on revert → `StorageException` chained from it, with no object or footmark changed → [STORAGE.md](STORAGE.md#backend-primitives). |
 | S3 key under another key | A commit writing `d` and `d/child`, with no request sent for the directory check → [STORAGE.md](STORAGE.md#backend-primitives). |
 | `fs` directory left behind | The directory of a failed or refused block staying, with a write to its path refused and one below it working → [STORAGE.md](STORAGE.md#failure-semantics). |
 | `fs` read-only mode | Metadata and mode kept by a put, commit, and revert of an object without owner-write, and by a write with an octal `acl` under a umask that masks owner-write → [STORAGE.md](STORAGE.md#storage-abi). |

@@ -1034,7 +1034,7 @@ def test_a_failing_directory_check_raises_storage_exception(storage: StorageFS, 
         ("_obj_remove_empty_container", "Failed to remove the empty directory at d: lib"),
     ],
 )
-def test_a_failing_empty_directory_step_changes_nothing(
+def test_a_failing_empty_directory_step_changes_no_object(
     storage: StorageFS, primitive: str, message: str
 ) -> None:
     storage.put("d", b"file")
@@ -1054,6 +1054,43 @@ def test_a_failing_empty_directory_step_changes_nothing(
     assert isinstance(excinfo.value.__cause__, OSError)
     assert storage.get("z.new") == b"created"
     assert storage.hidden_objects() == footmarks
+
+
+def test_a_stat_error_at_the_removal_fails_the_revert_before_any_change(
+    storage: StorageFS,
+) -> None:
+    """Taking the error for "no directory" would fail the revert later, with objects changed."""
+    storage.put("d", b"file")
+    model = storage.transaction_begin()
+    storage.put("a.new", b"created")
+    storage.delete("d")
+    storage.transaction_commit()
+    storage.mkdir("d")
+    footmarks = storage.hidden_objects()
+    remove = storage._obj_remove_empty_container
+    real_stat = os.stat
+
+    def failing_stat(path: str, **kwargs: Any) -> os.stat_result:
+        if path == os.path.join(storage.base_dir, "d"):
+            raise OSError(errno.EIO, "io")
+        return real_stat(path, **kwargs)
+
+    def remove_with_failing_stat(rel: str) -> None:
+        with patch("os.stat", side_effect=failing_stat):
+            remove(rel)
+
+    with (
+        patch.object(storage, "_obj_remove_empty_container", side_effect=remove_with_failing_stat),
+        pytest.raises(StorageException, match="Error checking .*io"),
+    ):
+        storage.transaction_revert(model)
+
+    assert storage.get("a.new") == b"created"
+    assert storage.hidden_objects() == footmarks
+
+    storage.transaction_revert(model)
+    assert storage.list() == ["d"]
+    assert storage.get("d") == b"file"
 
 
 def test_dropping_a_moved_write_keeps_the_delete_of_its_source(storage: StorageFS) -> None:

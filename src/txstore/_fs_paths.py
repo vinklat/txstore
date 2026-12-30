@@ -90,6 +90,15 @@ class NotRegularFileError(OSError):
     """
 
 
+class DirectoryFsyncError(OSError):
+    """`atomic_replace` landed its rename, but the directory fsync after it failed.
+
+    Unlike a plain `OSError`, a subclass never becomes `PermissionError` or `FileNotFoundError` by
+    its errno, so no caller takes it for a refused or missing file and drops its message, which
+    the history warning needs → [STORAGE.md](STORAGE.md#failure-semantics).
+    """
+
+
 def regular_opener(path: str, flags: int) -> int:
     """Open `path` with `flags`, refusing anything but a regular file and never blocking on one.
 
@@ -153,7 +162,8 @@ def _synced_dir(path: str) -> Iterator[None]:
     read permission, fails before the block changes anything.
 
     Raises:
-        OSError: If the directory cannot be opened, or the flush fails after the block ran.
+        DirectoryFsyncError: If the flush fails after the block ran.
+        OSError: If the directory cannot be opened.
     """
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -163,7 +173,7 @@ def _synced_dir(path: str) -> Iterator[None]:
         except OSError as exc:
             if exc.errno not in _DIR_FSYNC_UNSUPPORTED_ERRNOS:
                 message = f"Directory fsync failed after the rename: {exc.strerror}"
-                raise OSError(exc.errno, message, path) from exc
+                raise DirectoryFsyncError(exc.errno, message, path) from exc
     finally:
         os.close(fd)
 
@@ -188,9 +198,9 @@ def atomic_replace(
         The temp file, open for binary writing.
 
     Raises:
-        OSError: If a step fails. The temp file is removed, and `dst` is unchanged unless only
-            the directory fsync failed
+        DirectoryFsyncError: If only the directory fsync failed, with `dst` replaced
             → [STORAGE.md](STORAGE.md#failure-semantics).
+        OSError: If any other step fails. The temp file is removed, and `dst` is unchanged.
     """
     tmp = temp_path(dst)
     try:

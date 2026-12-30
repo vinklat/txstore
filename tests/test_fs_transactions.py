@@ -1342,29 +1342,37 @@ def test_commit_and_discard_with_an_entry_of_unknown_type_change_nothing(
 
 
 @contextmanager
-def _failing_directory_fsync(directory: Path) -> Iterator[None]:
-    """Fail the fsync of `directory` itself, after the rename into it landed."""
+def _failing_directory_fsync(directory: Path, err: int = errno.EIO) -> Iterator[None]:
+    """Fail the fsync of `directory` itself with `err`, after the rename into it landed."""
     target = directory.stat()
 
     def fsync(fd: int) -> None:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode) and os.path.samestat(st, target):
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
+            raise OSError(err, os.strerror(err))
 
     with patch("txstore._fs_paths.os.fsync", side_effect=fsync):
         yield
 
 
+@pytest.mark.parametrize(
+    "err",
+    [errno.EIO, errno.EACCES, errno.EPERM, errno.ENOENT],
+    ids=["EIO", "EACCES", "EPERM", "ENOENT"],
+)
 def test_a_history_append_whose_directory_fsync_fails_is_recorded_with_a_warning(
-    storage: StorageFS, caplog: pytest.LogCaptureFixture
+    storage: StorageFS, caplog: pytest.LogCaptureFixture, err: int
 ) -> None:
-    """Objects lie below the root, so only the history write fails → STORAGE.md."""
+    """Objects lie below the root, so only the history write fails → STORAGE.md.
+
+    The warning names the fsync whatever its errno, those of a refused or missing file included.
+    """
     with maybe_transaction(storage):
         storage.put("a/x", b"old")
 
     with (
         caplog.at_level(logging.WARNING, logger="txstore.history"),
-        _failing_directory_fsync(Path(storage.base_dir)),
+        _failing_directory_fsync(Path(storage.base_dir), err),
         maybe_transaction(storage),
     ):
         storage.put("a/x", b"new")

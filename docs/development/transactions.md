@@ -55,8 +55,9 @@ and auto-prune sit. Behavior is owned by [STORAGE.md](../../STORAGE.md#transacti
   logged and swallowed because the commit is already applied and recorded.
 - A failing commit raises and records no history. After a failing copy or delete, a direct
   `transaction_commit()` keeps the transaction active for a retry. Every attempt checks the listing
-  against `_staged_footmarks`, the instance's ledger of what it staged, so a footmark gone from
-  storage refuses the commit instead of being skipped; a refused original applies nothing →
+  against `_staged_footmarks`, the instance's ledger of what it staged, and probes what the listing
+  lacks with `_obj_is_object`, so a footmark gone from storage, or on FS replaced by a directory,
+  refuses the commit instead of being skipped; a refused original applies nothing →
   [STORAGE.md](../../STORAGE.md#lifecycle). `maybe_transaction` abandons a failed commit instead,
   keeping the footmarks (BACKUPs included) for an orphan sweep, so the instance can begin again →
   [STORAGE.md](../../STORAGE.md#failure-semantics).
